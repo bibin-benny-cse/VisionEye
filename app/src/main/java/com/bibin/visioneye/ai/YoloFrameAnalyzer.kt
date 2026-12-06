@@ -4,13 +4,17 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.bibin.visioneye.camera.FrameAnalyzer
+import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import com.bibin.visioneye.fusion.decision.DecisionEngine
 import com.bibin.visioneye.fusion.decision.DefaultDecisionEngine
 import com.bibin.visioneye.speech.SpeechEventArbitrator
 import com.bibin.visioneye.speech.DefaultSpeechEventArbitrator
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
+import com.bibin.visioneye.speech.toSpeechPriority
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,7 +113,15 @@ class YoloFrameAnalyzer(
                 speechEventArbitrator.submit(alertsToSubmit)
             } else {
                 decisionResult.newAlertEvent?.let { newAlert ->
-                    speechController?.speak(newAlert.message, SpeechPriority.NORMAL)
+                    speechController?.submit(
+                        SpeechEvent(
+                            message = newAlert.message,
+                            source = SpeechSource.OBSTACLE,
+                            priority = newAlert.priority.toSpeechPriority(),
+                            mode = VisionMode.NAVIGATE,
+                            deduplicationKey = newAlert.deduplicationKey
+                        )
+                    )
                 }
             }
 
@@ -178,8 +190,11 @@ class YoloFrameAnalyzer(
      */
     fun reset() {
         decisionEngine.resetCooldowns()
-        speechEventArbitrator?.clear(stopActiveSpeech = true)
-        speechController?.stop()
+        if (speechEventArbitrator != null) {
+            speechEventArbitrator.clear(stopActiveSpeech = true)
+        } else {
+            speechController?.stopForSource(SpeechSource.OBSTACLE)
+        }
         val state = detector.state.value
         _yoloState.value = YoloDebugState(
             isReady = state is DetectorState.Ready,

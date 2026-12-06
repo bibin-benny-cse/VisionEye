@@ -6,7 +6,9 @@ import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.navigation.location.LocationEngine
 import com.bibin.visioneye.navigation.location.LocationFix
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -102,7 +104,7 @@ class DefaultEmergencyController(
             _state.value = EmergencyState.Idle
             lastSpokenText = null
             lastSpokenTimeMs = 0L
-            speechController?.stop()
+            speechController?.stopForSource(SpeechSource.SOS)
             Log.d(TAG, "EmergencyController deactivated.")
         }
     }
@@ -244,7 +246,15 @@ class DefaultEmergencyController(
         }
         lastSpokenText = message
         lastSpokenTimeMs = now
-        speechController?.speak(message, priority)
+        speechController?.submit(
+            SpeechEvent(
+                message = message,
+                source = SpeechSource.SOS,
+                priority = priority,
+                mode = VisionMode.SOS,
+                isIntentionalRepeat = true
+            )
+        )
     }
 
     companion object {

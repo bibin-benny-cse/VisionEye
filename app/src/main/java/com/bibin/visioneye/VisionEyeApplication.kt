@@ -85,8 +85,9 @@ class VisionEyeApplication : Application() {
         val mm = DefaultModeManager()
         modeManager = mm
 
-        val sc = DefaultSpeechController(this)
+        val sc = DefaultSpeechController(this, initialMode = mm.getMode())
         speechController = sc
+        mm.addListener(sc)
 
         val cm = CameraManager(this, speechController = sc)
         cameraController = cm

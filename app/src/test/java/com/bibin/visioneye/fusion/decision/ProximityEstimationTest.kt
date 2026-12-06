@@ -309,8 +309,13 @@ class ProximityEstimationTest {
      */
     private class FakeSpeechController : SpeechController {
         val spoken = mutableListOf<String>()
+        var lastUtteranceId: String = "test1"
         override fun speak(utterance: String, priority: SpeechPriority) {
             spoken.add(utterance)
+        }
+        override fun speak(utterance: String, priority: SpeechPriority, utteranceId: String) {
+            lastUtteranceId = utteranceId
+            speak(utterance, priority)
         }
         override fun stop() {}
     }
@@ -341,7 +346,7 @@ class ProximityEstimationTest {
         assertTrue("MEDIUM alert accepted", arbitrator.submit(chairMed))
         assertEquals(1, fakeSpeech.spoken.size)
         assertEquals("chair, medium, ahead", fakeSpeech.spoken.first())
-        arbitrator.onUtteranceCompleted("test1")
+        arbitrator.onUtteranceCompleted(fakeSpeech.lastUtteranceId)
 
         // 2. Submit duplicate MEDIUM -> rejected
         assertFalse("Duplicate MEDIUM alert rejected", arbitrator.submit(chairMed))
@@ -350,7 +355,7 @@ class ProximityEstimationTest {
         assertTrue("Escalated NEAR alert accepted", arbitrator.submit(chairNear))
         assertEquals(2, fakeSpeech.spoken.size)
         assertEquals("chair, close, ahead", fakeSpeech.spoken[1])
-        arbitrator.onUtteranceCompleted("test2")
+        arbitrator.onUtteranceCompleted(fakeSpeech.lastUtteranceId)
 
         // 4. Duplicate NEAR alert submitted -> rejected
         assertFalse("Duplicate NEAR alert rejected", arbitrator.submit(chairNear))

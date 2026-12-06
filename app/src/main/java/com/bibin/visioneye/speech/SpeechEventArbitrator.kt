@@ -1,6 +1,7 @@
 package com.bibin.visioneye.speech
 
 import android.util.Log
+import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +12,7 @@ import java.util.ArrayDeque
  * Representation of a speech alert queued for sequential vocalization.
  *
  * @property alert The candidate navigation alert.
- * @property semanticKey Stable unique deduplication key (e.g. "chair|LEFT").
+ * @property semanticKey Stable unique deduplication key (e.g. "chair|LEFT|MEDIUM").
  * @property enqueuedTimestampMs Epoch millisecond when the alert was enqueued.
  */
 data class QueuedSpeechAlert(
@@ -36,69 +37,41 @@ data class SpeechArbitratorState(
 )
 
 /**
- * Authoritative single-channel speech arbitrator.
+ * Authoritative single-channel speech arbitrator for obstacle alerts.
  *
- * Ensures only ONE navigation message is vocalized at any time:
- * - Arbitrates multiple selected alerts by enqueueing them and speaking sequentially
- *   upon utterance completion callbacks from [SpeechUtteranceListener].
- * - Deduplicates incoming alerts against active and pending semantic keys ("className|position").
- * - Drops stale queued alerts that exceed [pendingAlertMaxAgeMs] before they reach playback.
- * - Cleanses pending queues and cancels active speech on lifecycle actions (camera stop/mode change).
+ * Ensures only ONE obstacle message is vocalized at any time:
+ * - Correlates utterance callbacks strictly with [activeUtteranceId] (ignoring unrelated callbacks).
+ * - Arbitrates multiple selected alerts sequentially upon completion callbacks.
+ * - Deduplicates incoming alerts against active, pending, and recently spoken keys.
+ * - Drops stale queued alerts exceeding [pendingAlertMaxAgeMs] before playback.
+ * - Handles interruption, cancellation, errors, and missing-callback timeout recovery cleanly.
  */
 interface SpeechEventArbitrator {
-    /**
-     * Submits an alert candidate to the arbitrator.
-     * Returns true if accepted (spoken immediately or queued), false if rejected as duplicate.
-     */
     fun submit(alert: AlertCandidate): Boolean
 
-    /**
-     * Submits multiple alert candidates in prioritized order.
-     */
     fun submit(alerts: List<AlertCandidate>) {
         for (alert in alerts) {
             submit(alert)
         }
     }
 
-    /**
-     * Number of alerts currently waiting in the pending queue.
-     */
     val queuedCount: Int
-
-    /**
-     * True if an utterance is currently being spoken.
-     */
     val isSpeaking: Boolean
-
-    /**
-     * The alert currently being spoken, if any.
-     */
     val activeAlert: AlertCandidate?
-
-    /**
-     * Observable state for HUD diagnostics and status inspection.
-     */
     val state: StateFlow<SpeechArbitratorState>
 
-    /**
-     * Clears all pending queued alerts and cancels active speech if [stopActiveSpeech] is true.
-     */
     fun clear(stopActiveSpeech: Boolean = true)
 }
 
 /**
  * Production implementation of [SpeechEventArbitrator].
  *
- * Thread-safe, single-channel speech queue coordinated with TextToSpeech utterance completion.
- *
- * @param speechController Underlying speech controller responsible for native TTS.
- * @param pendingAlertMaxAgeMs Maximum duration an alert may wait in queue before being dropped as stale (default 4000ms).
- * @param clock Time provider for deterministic testing.
+ * Thread-safe, single-channel speech queue correlated by unique utterance IDs.
  */
 class DefaultSpeechEventArbitrator(
     private val speechController: SpeechController,
     val pendingAlertMaxAgeMs: Long = 4000L,
+    val activeUtteranceTimeoutMs: Long = 10000L,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) : SpeechEventArbitrator, SpeechUtteranceListener {
 
@@ -108,6 +81,7 @@ class DefaultSpeechEventArbitrator(
     private val spokenSemanticKeys = mutableSetOf<String>()
     private var _activeAlert: AlertCandidate? = null
     private var activeUtteranceId: String? = null
+    private var activeUtteranceStartedAtMs: Long = 0L
     private var lastCompletedMessage: String? = null
 
     private val _state = MutableStateFlow(SpeechArbitratorState())
@@ -127,13 +101,16 @@ class DefaultSpeechEventArbitrator(
     }
 
     override fun submit(alert: AlertCandidate): Boolean = synchronized(lock) {
+        val now = clock()
+
+        // Recover automatically if a previous utterance's completion callback never arrived
+        recoverFromMissingCallbackLocked(now)
+
         val key = getSemanticKey(alert)
 
-        // Deduplication:
-        // Do not add if identical semantic alert is currently active, pending in queue,
-        // or already spoken in this continuous session
+        // Do not add if identical semantic alert is currently active, pending, or already spoken in session
         if (activeOrPendingKeys.contains(key) || spokenSemanticKeys.contains(key)) {
-            Log.d(TAG, "Duplicate alert rejected (already active, queued, or spoken): $key")
+            Log.d(TAG, "Duplicate alert rejected (active/queued/spoken): $key")
             return false
         }
 
@@ -148,7 +125,6 @@ class DefaultSpeechEventArbitrator(
             }
         }
 
-        val now = clock()
         val queued = QueuedSpeechAlert(
             alert = alert,
             semanticKey = key,
@@ -158,102 +134,172 @@ class DefaultSpeechEventArbitrator(
         activeOrPendingKeys.add(key)
 
         if (_activeAlert == null) {
-            // Channel is idle -> speak immediately
-            startSpeaking(queued)
+            startSpeakingLocked(queued, now)
         } else {
-            // Channel is busy -> enqueue for sequential delivery
             pendingQueue.addLast(queued)
-            updateState()
+            updateStateLocked()
             Log.d(TAG, "Alert queued ($key). Queue size: ${pendingQueue.size}")
         }
         return true
     }
 
-    private fun startSpeaking(item: QueuedSpeechAlert) {
-        _activeAlert = item.alert
-        val now = clock()
-        val utteranceId = "visioneye_arb_${now}_${item.semanticKey}"
-        activeUtteranceId = utteranceId
-        spokenSemanticKeys.add(item.semanticKey)
-        updateState()
+    /**
+     * Checks whether an active utterance has exceeded [activeUtteranceTimeoutMs] without a
+     * completion/error callback and recovers cleanly by advancing the queue.
+     */
+    fun checkActiveTimeout(): Boolean = synchronized(lock) {
+        recoverFromMissingCallbackLocked(clock())
+    }
 
-        Log.d(TAG, "Speaking alert: ${item.alert.message} (utteranceId: $utteranceId)")
-        speechController.speak(item.alert.message, SpeechPriority.NORMAL, utteranceId)
+    private fun recoverFromMissingCallbackLocked(now: Long): Boolean {
+        val currentId = activeUtteranceId ?: return false
+        if ((now - activeUtteranceStartedAtMs) >= activeUtteranceTimeoutMs) {
+            Log.w(TAG, "Active utterance callback missing after ${now - activeUtteranceStartedAtMs}ms; recovering id=$currentId")
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
+            return true
+        }
+        return false
+    }
+
+    private fun startSpeakingLocked(item: QueuedSpeechAlert, now: Long) {
+        _activeAlert = item.alert
+        val utteranceId = SpeechIdGenerator.nextUtteranceId("visioneye_arb")
+        activeUtteranceId = utteranceId
+        activeUtteranceStartedAtMs = now
+        spokenSemanticKeys.add(item.semanticKey)
+        updateStateLocked()
+
+        val priority = item.alert.priority.toSpeechPriority()
+        val event = SpeechEvent(
+            id = utteranceId,
+            message = item.alert.message,
+            source = SpeechSource.OBSTACLE,
+            priority = priority,
+            createdAtMs = item.enqueuedTimestampMs,
+            ttlMs = pendingAlertMaxAgeMs,
+            deduplicationKey = item.semanticKey,
+            mode = VisionMode.NAVIGATE
+        )
+
+        Log.d(TAG, "Speaking obstacle alert id=$utteranceId priority=$priority")
+        val submission = speechController.submit(event)
+        if (!submission.accepted && activeUtteranceId == utteranceId) {
+            // Rejected immediately (e.g. engine unavailable or suspended for listening): do not stay stuck
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = false)
+        }
     }
 
     override fun onUtteranceStarted(utteranceId: String) {
-        // State updated during startSpeaking
+        synchronized(lock) {
+            if (utteranceId != activeUtteranceId) return
+            activeUtteranceStartedAtMs = clock()
+        }
     }
 
     override fun onUtteranceCompleted(utteranceId: String) {
         synchronized(lock) {
-            Log.d(TAG, "Utterance completed: $utteranceId")
-            handleUtteranceFinished()
+            if (utteranceId != activeUtteranceId) {
+                return
+            }
+            Log.d(TAG, "Obstacle utterance completed: $utteranceId")
+            handleUtteranceFinishedLocked(recordCompleted = true, advanceQueue = true)
+        }
+    }
+
+    override fun onUtteranceInterrupted(utteranceId: String) {
+        synchronized(lock) {
+            if (utteranceId != activeUtteranceId) {
+                return
+            }
+            Log.d(TAG, "Obstacle utterance interrupted: $utteranceId")
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
+        }
+    }
+
+    override fun onUtteranceCancelled(utteranceId: String) {
+        synchronized(lock) {
+            if (utteranceId != activeUtteranceId) {
+                return
+            }
+            Log.d(TAG, "Obstacle utterance cancelled: $utteranceId")
+            // Do not advance queue on explicit cancellation
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = false)
         }
     }
 
     override fun onUtteranceError(utteranceId: String, errorCode: Int?) {
         synchronized(lock) {
-            Log.w(TAG, "Utterance error: $errorCode for utteranceId: $utteranceId")
-            handleUtteranceFinished()
+            if (utteranceId != activeUtteranceId) {
+                return
+            }
+            Log.w(TAG, "Obstacle utterance error: $errorCode for utteranceId: $utteranceId")
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
         }
     }
 
-    private fun handleUtteranceFinished() {
+    private fun handleUtteranceFinishedLocked(recordCompleted: Boolean, advanceQueue: Boolean) {
         val completed = _activeAlert
-        lastCompletedMessage = completed?.message
+        if (recordCompleted && completed != null) {
+            lastCompletedMessage = completed.message
+        }
         completed?.let {
             val key = getSemanticKey(it)
             activeOrPendingKeys.remove(key)
-            spokenSemanticKeys.add(key)
+            if (recordCompleted) {
+                spokenSemanticKeys.add(key)
+            }
         }
         _activeAlert = null
         activeUtteranceId = null
+        activeUtteranceStartedAtMs = 0L
 
-        // Process next valid, non-stale queued alert
+        if (!advanceQueue) {
+            updateStateLocked()
+            return
+        }
+
         val now = clock()
         while (pendingQueue.isNotEmpty()) {
             val candidate = pendingQueue.removeFirst()
             val ageMs = now - candidate.enqueuedTimestampMs
             if (ageMs <= pendingAlertMaxAgeMs) {
-                // Alert is fresh -> speak sequentially
-                startSpeaking(candidate)
+                startSpeakingLocked(candidate, now)
                 return
             } else {
-                // Stale alert -> drop without speaking
-                Log.d(TAG, "Dropping stale alert: ${candidate.alert.message} (age: ${ageMs}ms > ${pendingAlertMaxAgeMs}ms)")
+                Log.d(TAG, "Dropping stale alert: age=${ageMs}ms > ${pendingAlertMaxAgeMs}ms")
                 activeOrPendingKeys.remove(candidate.semanticKey)
             }
         }
 
-        updateState()
+        updateStateLocked()
     }
 
     override fun clear(stopActiveSpeech: Boolean) {
+        var shouldStopController = false
         synchronized(lock) {
+            shouldStopController = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
             pendingQueue.clear()
             activeOrPendingKeys.clear()
             spokenSemanticKeys.clear()
-            if (stopActiveSpeech && _activeAlert != null) {
-                speechController.stop()
-            }
             _activeAlert = null
             activeUtteranceId = null
-            updateState()
+            activeUtteranceStartedAtMs = 0L
+            updateStateLocked()
             Log.d(TAG, "SpeechEventArbitrator cleared.")
+        }
+        // Call outside lock so synchronous cancellation callbacks from SpeechController cannot deadlock
+        if (shouldStopController) {
+            speechController.stopForSource(SpeechSource.OBSTACLE)
         }
     }
 
-    /**
-     * Removes an object from session tracking when it has disappeared from view.
-     */
     fun onObjectDisappeared(className: String) {
         synchronized(lock) {
             spokenSemanticKeys.removeAll { it.startsWith("$className|", ignoreCase = true) }
         }
     }
 
-    private fun updateState() {
+    private fun updateStateLocked() {
         _state.value = SpeechArbitratorState(
             isSpeaking = _activeAlert != null,
             activeAlertMessage = _activeAlert?.message,

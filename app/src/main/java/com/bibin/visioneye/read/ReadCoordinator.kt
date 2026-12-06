@@ -7,7 +7,10 @@ import androidx.camera.core.ImageProxy
 import com.bibin.visioneye.camera.FrameAnalyzer
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
+import com.bibin.visioneye.speech.SpeechIdGenerator
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import com.bibin.visioneye.speech.SpeechUtteranceListener
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -131,7 +134,7 @@ class ReadCoordinator(
         activeJob?.cancel()
         activeJob = null
         stabilityTracker.reset()
-        speechController?.stop()
+        speechController?.stopForSource(SpeechSource.OCR)
         _readState.value = ReadState.Searching
     }
 
@@ -147,7 +150,7 @@ class ReadCoordinator(
         lastSearchGuidanceTimeMs = 0L
         lastMovingGuidanceTimeMs = 0L
         stabilityTracker.reset()
-        speechController?.stop()
+        speechController?.stopForSource(SpeechSource.OCR)
         _readState.value = ReadState.Searching
         speechController?.speak("Scanning again. Align text in camera view.", SpeechPriority.HIGH)
     }
@@ -355,15 +358,27 @@ class ReadCoordinator(
         }
 
         // Flush any pending preview guidance ("Page in view...", "Processing page...") from TTS queue
-        controller.stop()
+        controller.stopForSource(SpeechSource.OCR)
         delay(50L)
 
         // Announce that reading is beginning
-        controller.speak("Reading.", SpeechPriority.NORMAL)
+        controller.submit(
+            SpeechEvent(
+                message = "Reading.",
+                source = SpeechSource.OCR,
+                priority = SpeechPriority.NORMAL,
+                mode = VisionMode.READ,
+                ttlMs = 3000L
+            )
+        )
         delay(120L)
 
+        var abortedByInterruption = false
         for (i in chunks.indices) {
-            if (!scope.isActive || !isCoordinatorActive) break
+            if (!scope.isActive || !isCoordinatorActive) {
+                abortedByInterruption = true
+                break
+            }
 
             val chunk = chunks[i]
             _readState.value = ReadState.Reading(
@@ -373,30 +388,55 @@ class ReadCoordinator(
                 totalChunks = chunks.size
             )
 
-            val targetUtteranceId = "visioneye_read_chunk_${System.currentTimeMillis()}_$i"
-            val completionDeferred = CompletableDeferred<Unit>()
+            val targetUtteranceId = SpeechIdGenerator.nextUtteranceId("visioneye_read_chunk_$i")
+            val completionDeferred = CompletableDeferred<Boolean>()
 
             val listener = object : SpeechUtteranceListener {
                 override fun onUtteranceCompleted(utteranceId: String) {
                     if (utteranceId == targetUtteranceId) {
-                        completionDeferred.complete(Unit)
+                        completionDeferred.complete(true)
+                    }
+                }
+
+                override fun onUtteranceInterrupted(utteranceId: String) {
+                    if (utteranceId == targetUtteranceId) {
+                        completionDeferred.complete(false)
+                    }
+                }
+
+                override fun onUtteranceCancelled(utteranceId: String) {
+                    if (utteranceId == targetUtteranceId) {
+                        completionDeferred.complete(false)
                     }
                 }
 
                 override fun onUtteranceError(utteranceId: String, errorCode: Int?) {
                     if (utteranceId == targetUtteranceId) {
-                        completionDeferred.complete(Unit)
+                        completionDeferred.complete(true)
                     }
                 }
             }
 
             controller.addUtteranceListener(listener)
             try {
-                controller.speak(chunk, SpeechPriority.HIGH, targetUtteranceId)
+                controller.submit(
+                    SpeechEvent(
+                        id = targetUtteranceId,
+                        message = chunk,
+                        source = SpeechSource.OCR,
+                        priority = SpeechPriority.USER_REQUESTED,
+                        mode = VisionMode.READ,
+                        isIntentionalRepeat = true
+                    )
+                )
                 // Wait for utterance completion with adaptive timeout
                 val timeoutMs = max(6000L, chunk.length * 120L)
-                withTimeoutOrNull(timeoutMs) {
+                val shouldContinue = withTimeoutOrNull(timeoutMs) {
                     completionDeferred.await()
+                } ?: true
+                if (!shouldContinue) {
+                    abortedByInterruption = true
+                    break
                 }
                 delay(180L) // Small natural acoustic pause between sentences
             } finally {
@@ -405,9 +445,17 @@ class ReadCoordinator(
         }
 
         isCaptureInProgress = false
-        if (isCoordinatorActive) {
+        if (isCoordinatorActive && !abortedByInterruption) {
             _readState.value = ReadState.Completed(fullText)
-            speechController?.speak("Reading complete.", SpeechPriority.NORMAL)
+            speechController?.submit(
+                SpeechEvent(
+                    message = "Reading complete.",
+                    source = SpeechSource.OCR,
+                    priority = SpeechPriority.USER_REQUESTED,
+                    mode = VisionMode.READ,
+                    isIntentionalRepeat = true
+                )
+            )
         }
     }
 

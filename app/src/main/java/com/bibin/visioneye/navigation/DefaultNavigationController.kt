@@ -24,6 +24,7 @@ import com.bibin.visioneye.navigation.routing.RoutePoint
 import com.bibin.visioneye.navigation.routing.RoutingResult
 import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -532,7 +533,7 @@ class DefaultNavigationController(
                 accuracyMeters = currentFix?.accuracyMeters
             )
             lastSpokenMessage = null
-            speechController?.stop()
+            speechController?.stopForSource(SpeechSource.NAVIGATION)
             Log.d(TAG, "Route search and guidance cancelled.")
         }
     }
@@ -578,7 +579,7 @@ class DefaultNavigationController(
                 guidanceProgress = GuidanceProgress()
             )
 
-            speechController?.stop()
+            speechController?.stopForSource(SpeechSource.NAVIGATION)
             Log.d(TAG, "NavigationController cleanly deactivated; GPS, compass, routing, and guidance jobs stopped.")
         }
     }

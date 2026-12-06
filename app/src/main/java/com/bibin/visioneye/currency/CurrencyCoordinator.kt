@@ -9,7 +9,9 @@ import com.bibin.visioneye.ai.DetectorStatusCode
 import com.bibin.visioneye.camera.FrameAnalyzer
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,7 +78,14 @@ class CurrencyCoordinator(
             // 3. Trigger voice announcement when a new confirmed state is reached
             decisionResult.spokenAlert?.let { alertText ->
                 Log.i(TAG, "Vocalizing confirmed currency announcement: '$alertText'")
-                speechController?.speak(alertText, SpeechPriority.NORMAL)
+                speechController?.submit(
+                    SpeechEvent(
+                        message = alertText,
+                        source = SpeechSource.CURRENCY,
+                        priority = SpeechPriority.NORMAL,
+                        mode = VisionMode.CURRENCY
+                    )
+                )
             }
 
             // 4. Update observable UI state
@@ -128,7 +137,7 @@ class CurrencyCoordinator(
         synchronized(lock) {
             isCoordinatorActive = false
             decisionEngine.reset()
-            speechController?.stop()
+            speechController?.stopForSource(SpeechSource.CURRENCY)
             _currencyState.value = CurrencyState(
                 isReady = false,
                 statusCode = DetectorStatusCode.INITIALIZING,
@@ -145,7 +154,7 @@ class CurrencyCoordinator(
     fun reset() {
         synchronized(lock) {
             decisionEngine.reset()
-            speechController?.stop()
+            speechController?.stopForSource(SpeechSource.CURRENCY)
             updateStatusFromDetector(detector.state.value is DetectorState.Ready)
         }
     }

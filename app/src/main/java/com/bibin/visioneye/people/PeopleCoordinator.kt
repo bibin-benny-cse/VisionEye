@@ -9,7 +9,9 @@ import androidx.camera.core.ImageProxy
 import com.bibin.visioneye.camera.FrameAnalyzer
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,7 +140,14 @@ class PeopleCoordinator(
             // 4. Vocalize alert if confirmed and not suppressed
             decisionResult.spokenAlert?.let { alert ->
                 Log.d(TAG, "PEOPLE mode vocalizing: '$alert'")
-                speechController?.speak(alert, SpeechPriority.NORMAL)
+                speechController?.submit(
+                    SpeechEvent(
+                        message = alert,
+                        source = SpeechSource.PEOPLE,
+                        priority = SpeechPriority.NORMAL,
+                        mode = VisionMode.PEOPLE
+                    )
+                )
             }
 
             synchronized(lock) {
@@ -179,7 +188,7 @@ class PeopleCoordinator(
     fun deactivate() = synchronized(lock) {
         isCoordinatorActive = false
         decisionEngine.reset()
-        speechController?.stop()
+        speechController?.stopForSource(SpeechSource.PEOPLE)
         _peopleState.value = PeopleState(
             status = PeopleScanStatus.LOOKING_FOR_PEOPLE,
             isActive = false

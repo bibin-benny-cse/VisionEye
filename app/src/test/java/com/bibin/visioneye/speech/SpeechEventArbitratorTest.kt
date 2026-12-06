@@ -338,12 +338,92 @@ class SpeechEventArbitratorTest {
         assertEquals(0, arbitrator.queuedCount)
     }
 
+    // 11. Unrelated utterance completion does not advance active alert queue.
+    @Test
+    fun unrelatedUtteranceCompletionDoesNotAdvanceQueue() {
+        val chairLeft = createAlert("chair", HorizontalPosition.LEFT, "Chair on your left")
+        val chairAhead = createAlert("chair", HorizontalPosition.CENTER, "Chair ahead")
+
+        arbitrator.submit(chairLeft)
+        arbitrator.submit(chairAhead)
+
+        val realId = fakeSpeech.spokenUtteranceIds.single()
+        fakeSpeech.fireCompleted("unrelated_ocr_utterance_99")
+
+        assertTrue("Original alert must remain active", arbitrator.isSpeaking)
+        assertEquals(1, arbitrator.queuedCount)
+        assertEquals(1, fakeSpeech.spokenUtterances.size)
+
+        fakeSpeech.completeCurrentUtterance(realId)
+        assertEquals(2, fakeSpeech.spokenUtterances.size)
+        assertEquals("Chair ahead", fakeSpeech.spokenUtterances[1])
+    }
+
+    // 12. Interrupted or cancelled callbacks for stale utterance IDs do not advance active alert.
+    @Test
+    fun interruptedAndCancelledCallbacksVerifyActiveUtteranceId() {
+        val chairLeft = createAlert("chair", HorizontalPosition.LEFT, "Chair on your left")
+        val chairAhead = createAlert("chair", HorizontalPosition.CENTER, "Chair ahead")
+
+        arbitrator.submit(chairLeft)
+        arbitrator.submit(chairAhead)
+
+        val realId = fakeSpeech.spokenUtteranceIds.single()
+        fakeSpeech.fireInterrupted("unrelated_utt_1")
+        fakeSpeech.fireCancelled("unrelated_utt_2")
+
+        assertTrue(arbitrator.isSpeaking)
+        assertEquals(1, arbitrator.queuedCount)
+
+        fakeSpeech.fireInterrupted(realId)
+        assertEquals("Interrupted active utterance advances to next queued alert", 2, fakeSpeech.spokenUtterances.size)
+        assertEquals("Chair ahead", fakeSpeech.spokenUtterances[1])
+    }
+
+    // 13. Missing callback watchdog timeout clears stuck active utterance and advances queue.
+    @Test
+    fun missingCallbackTimeoutRecoversAndAdvancesQueue() {
+        val timeoutArbitrator = DefaultSpeechEventArbitrator(
+            speechController = fakeSpeech,
+            pendingAlertMaxAgeMs = 15000L,
+            activeUtteranceTimeoutMs = 5000L,
+            clock = { currentTimeMs }
+        )
+        val first = createAlert("chair", HorizontalPosition.LEFT, "Chair on your left")
+        val second = createAlert("person", HorizontalPosition.CENTER, "Person ahead")
+
+        timeoutArbitrator.submit(first)
+        timeoutArbitrator.submit(second)
+        assertEquals(1, fakeSpeech.spokenUtterances.size)
+
+        // Advance past timeout without calling completion listener
+        currentTimeMs += 6000L
+        assertTrue(timeoutArbitrator.checkActiveTimeout())
+        assertEquals(2, fakeSpeech.spokenUtterances.size)
+        assertEquals("Person ahead", fakeSpeech.spokenUtterances[1])
+    }
+
+    // 14. Collision warning obstacle alert maps to IMMEDIATE_SAFETY priority.
+    @Test
+    fun collisionWarningSubmitsWithImmediateSafetyPriority() {
+        val carWarning = createAlert(
+            className = "car",
+            position = HorizontalPosition.CENTER,
+            message = "Warning, car very close ahead",
+            priority = AlertPriority.COLLISION_WARNING
+        )
+
+        arbitrator.submit(carWarning)
+        assertEquals(SpeechPriority.IMMEDIATE_SAFETY, fakeSpeech.spokenPriorities.single())
+    }
+
     /**
      * Fake [SpeechController] tracking playback state and firing utterance listener callbacks.
      */
     private class FakeSpeechController : SpeechController {
         val spokenUtterances = mutableListOf<String>()
         val spokenUtteranceIds = mutableListOf<String>()
+        val spokenPriorities = mutableListOf<SpeechPriority>()
         var stopCallCount = 0
         private val listeners = mutableListOf<SpeechUtteranceListener>()
         var activeUtteranceId: String? = null
@@ -364,6 +444,7 @@ class SpeechEventArbitratorTest {
         override fun speak(utterance: String, priority: SpeechPriority, utteranceId: String) {
             spokenUtterances.add(utterance)
             spokenUtteranceIds.add(utteranceId)
+            spokenPriorities.add(priority)
             activeUtteranceId = utteranceId
             for (l in listeners) {
                 l.onUtteranceStarted(utteranceId)
@@ -380,6 +461,26 @@ class SpeechEventArbitratorTest {
             activeUtteranceId = null
             for (l in listeners) {
                 l.onUtteranceCompleted(id)
+            }
+        }
+
+        fun fireCompleted(utteranceId: String) {
+            for (l in listeners) {
+                l.onUtteranceCompleted(utteranceId)
+            }
+        }
+
+        fun fireInterrupted(utteranceId: String) {
+            if (activeUtteranceId == utteranceId) activeUtteranceId = null
+            for (l in listeners) {
+                l.onUtteranceInterrupted(utteranceId)
+            }
+        }
+
+        fun fireCancelled(utteranceId: String) {
+            if (activeUtteranceId == utteranceId) activeUtteranceId = null
+            for (l in listeners) {
+                l.onUtteranceCancelled(utteranceId)
             }
         }
 
