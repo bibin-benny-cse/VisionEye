@@ -12,3 +12,12 @@ app/build/
 ml/
 app/src/main/assets/models/currency_yolov8n.tflite
 /best.tflite
+
+# Generated local Gradle user-home / cache directories (root-anchored to preserve gradle/wrapper/)
+/android/
+/caches/
+/daemon/
+/jdks/
+/kotlin-profile/
+/native/
+/wrapper/
