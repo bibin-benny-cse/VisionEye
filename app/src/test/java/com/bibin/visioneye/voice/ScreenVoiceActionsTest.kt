@@ -355,10 +355,10 @@ class ScreenVoiceActionsTest {
         // 1. Initially disabled because name and consent are missing
         assertFalse(captureAction.isAvailable())
 
-        // 2. Set name via suggestion chip
-        val arunChip = actions.first { it.visibleLabel == "Arun" }
-        arunChip.onExecute()
-        assertEquals("Arun", personName)
+        // 2. Set name via dictation action / name entry
+        val nameAction = actions.first { it.visibleLabel == "Person Name" }
+        assertTrue(nameAction.onExecute() is VoiceActionResult.StartDictation)
+        personName = "Arun"
         assertFalse(captureAction.isAvailable())
 
         // 3. Confirm consent

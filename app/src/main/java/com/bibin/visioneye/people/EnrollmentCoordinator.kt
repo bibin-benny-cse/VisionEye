@@ -5,8 +5,11 @@ import android.graphics.Matrix
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.bibin.visioneye.camera.FrameAnalyzer
+import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
+import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
+import com.bibin.visioneye.speech.SpeechSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -353,6 +356,7 @@ class EnrollmentCoordinator(
             _enrollmentState.value = _enrollmentState.value.copy(
                 isCameraScanning = false
             )
+            speechController?.stopForSource(SpeechSource.PEOPLE)
         }
     }
 
@@ -361,7 +365,16 @@ class EnrollmentCoordinator(
         if (force || (msg != lastSpokenGuidance && now - lastGuidanceSpokenTime > 2500L)) {
             lastSpokenGuidance = msg
             lastGuidanceSpokenTime = now
-            speechController?.speak(msg, SpeechPriority.HIGH)
+            speechController?.submit(
+                SpeechEvent(
+                    message = msg,
+                    source = SpeechSource.PEOPLE,
+                    priority = SpeechPriority.HIGH,
+                    mode = VisionMode.PEOPLE,
+                    ttlMs = 3000L,
+                    isIntentionalRepeat = force
+                )
+            )
         }
     }
 

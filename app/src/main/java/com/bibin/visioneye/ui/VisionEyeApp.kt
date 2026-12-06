@@ -12,39 +12,56 @@ import androidx.compose.ui.Modifier
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.core.mode.ModeManager
 import com.bibin.visioneye.core.mode.VisionMode
+import com.bibin.visioneye.emergency.EmergencyController
 import com.bibin.visioneye.navigation.NavigationController
 import com.bibin.visioneye.ui.screens.CameraAssistanceScreen
 import com.bibin.visioneye.ui.screens.EnrollPersonScreen
 import com.bibin.visioneye.ui.screens.MainScreen
 import com.bibin.visioneye.ui.screens.ManagePeopleScreen
 import com.bibin.visioneye.ui.screens.NavigationGpsScreen
-import com.bibin.visioneye.ui.theme.HighContrastBlack
+import com.bibin.visioneye.ui.screens.SosScreen
 import com.bibin.visioneye.ui.theme.VisionEyeTheme
+import com.bibin.visioneye.voice.VoiceController
 
 /**
  * Root Composable for VisionEye.
  *
- * Coordinates navigation between the mode selection dashboard ([MainScreen]),
- * the live vision scanning HUD ([CameraAssistanceScreen]), the face enrollment flow ([EnrollPersonScreen]),
- * the locally enrolled profiles manager ([ManagePeopleScreen]), and the outdoor GPS wayfinding diagnostics ([NavigationGpsScreen]).
+ * Coordinates navigation between the home dashboard ([MainScreen]),
+ * live camera assistance ([CameraAssistanceScreen]), consolidated Saved People ([ManagePeopleScreen]),
+ * guided face enrollment ([EnrollPersonScreen]), GPS wayfinding ([NavigationGpsScreen]), and SOS ([SosScreen]).
  */
 @Composable
 fun VisionEyeApp(
     modeManager: ModeManager,
     cameraController: CameraController,
     navigationController: NavigationController,
-    emergencyController: com.bibin.visioneye.emergency.EmergencyController,
-    voiceController: com.bibin.visioneye.voice.VoiceController? = null
+    emergencyController: EmergencyController,
+    voiceController: VoiceController? = null
 ) {
     val currentMode by modeManager.currentMode.collectAsState()
     var isCameraActive by rememberSaveable { mutableStateOf(false) }
     var isEnrollingPerson by rememberSaveable { mutableStateOf(false) }
     var isManagingPeople by rememberSaveable { mutableStateOf(false) }
+    var returnToSavedPeopleAfterEnroll by rememberSaveable { mutableStateOf(false) }
+    var returnToPeopleCameraAfterManage by rememberSaveable { mutableStateOf(false) }
+
+    fun navigateHome() {
+        cameraController.stopPersonEnrollment()
+        cameraController.stopCamera()
+        navigationController.deactivate()
+        emergencyController.deactivate()
+        isEnrollingPerson = false
+        isManagingPeople = false
+        isCameraActive = false
+        returnToSavedPeopleAfterEnroll = false
+        returnToPeopleCameraAfterManage = false
+        modeManager.setMode(VisionMode.NAVIGATE)
+    }
 
     VisionEyeTheme {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = HighContrastBlack
+            color = VisionEyeTheme.colors.background
         ) {
             when {
                 isEnrollingPerson -> {
@@ -52,10 +69,21 @@ fun VisionEyeApp(
                         cameraController = cameraController,
                         onEnrollmentComplete = {
                             isEnrollingPerson = false
+                            if (returnToSavedPeopleAfterEnroll) {
+                                isManagingPeople = true
+                                returnToSavedPeopleAfterEnroll = false
+                            } else {
+                                isManagingPeople = true
+                            }
                         },
                         onCancel = {
                             isEnrollingPerson = false
+                            if (returnToSavedPeopleAfterEnroll) {
+                                isManagingPeople = true
+                                returnToSavedPeopleAfterEnroll = false
+                            }
                         },
+                        onHome = ::navigateHome,
                         voiceController = voiceController
                     )
                 }
@@ -64,11 +92,20 @@ fun VisionEyeApp(
                         repository = cameraController.peopleRepository,
                         onBack = {
                             isManagingPeople = false
+                            if (returnToPeopleCameraAfterManage) {
+                                returnToPeopleCameraAfterManage = false
+                                modeManager.setMode(VisionMode.PEOPLE)
+                                isCameraActive = true
+                            }
                         },
                         onAddNewPerson = {
-                            isManagingPeople = false
-                            isEnrollingPerson = true
+                            if (!isEnrollingPerson) {
+                                isManagingPeople = false
+                                returnToSavedPeopleAfterEnroll = true
+                                isEnrollingPerson = true
+                            }
                         },
+                        onHome = ::navigateHome,
                         voiceController = voiceController
                     )
                 }
@@ -78,6 +115,12 @@ fun VisionEyeApp(
                         cameraController = cameraController,
                         onStopCamera = {
                             isCameraActive = false
+                        },
+                        onOpenSavedPeople = {
+                            cameraController.stopCamera()
+                            isCameraActive = false
+                            returnToPeopleCameraAfterManage = true
+                            isManagingPeople = true
                         },
                         voiceController = voiceController
                     )
@@ -92,7 +135,7 @@ fun VisionEyeApp(
                     )
                 }
                 currentMode == VisionMode.SOS -> {
-                    com.bibin.visioneye.ui.screens.SosScreen(
+                    SosScreen(
                         emergencyController = emergencyController,
                         onExitSos = {
                             modeManager.setMode(VisionMode.NAVIGATE)
@@ -107,26 +150,40 @@ fun VisionEyeApp(
                             modeManager.setMode(selectedMode)
                         },
                         onStartCamera = {
-                            modeManager.setMode(VisionMode.NAVIGATE)
-                            isCameraActive = true
+                            if (!isCameraActive) {
+                                modeManager.setMode(VisionMode.NAVIGATE)
+                                isCameraActive = true
+                            }
                         },
                         onStartReadMode = {
-                            modeManager.setMode(VisionMode.READ)
-                            isCameraActive = true
+                            if (!isCameraActive) {
+                                modeManager.setMode(VisionMode.READ)
+                                isCameraActive = true
+                            }
                         },
                         onStartCurrencyMode = {
-                            modeManager.setMode(VisionMode.CURRENCY)
-                            isCameraActive = true
+                            if (!isCameraActive) {
+                                modeManager.setMode(VisionMode.CURRENCY)
+                                isCameraActive = true
+                            }
                         },
                         onStartPeopleMode = {
-                            modeManager.setMode(VisionMode.PEOPLE)
-                            isCameraActive = true
+                            if (!isCameraActive) {
+                                modeManager.setMode(VisionMode.PEOPLE)
+                                isCameraActive = true
+                            }
                         },
                         onSavePerson = {
-                            isEnrollingPerson = true
+                            if (!isEnrollingPerson) {
+                                returnToSavedPeopleAfterEnroll = true
+                                isEnrollingPerson = true
+                            }
                         },
                         onManagePeople = {
-                            isManagingPeople = true
+                            if (!isManagingPeople) {
+                                returnToPeopleCameraAfterManage = false
+                                isManagingPeople = true
+                            }
                         },
                         voiceController = voiceController
                     )

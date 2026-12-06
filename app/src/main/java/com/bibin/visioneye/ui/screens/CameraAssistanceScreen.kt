@@ -5,35 +5,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import com.bibin.visioneye.ui.components.VoiceControlButton
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,30 +31,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
+import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
 import com.bibin.visioneye.core.mode.VisionMode
@@ -72,37 +58,43 @@ import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.currency.CurrencyState
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import com.bibin.visioneye.people.PeopleState
-import com.bibin.visioneye.ui.theme.CurrencyGold
-import com.bibin.visioneye.ui.theme.EmergencyRed
-import com.bibin.visioneye.ui.theme.HighContrastBlack
-import com.bibin.visioneye.ui.theme.HighContrastBorder
-import com.bibin.visioneye.ui.theme.HighContrastCard
-import com.bibin.visioneye.ui.theme.HighContrastCyan
-import com.bibin.visioneye.ui.theme.HighContrastSurface
-import com.bibin.visioneye.ui.theme.HighContrastTextMuted
-import com.bibin.visioneye.ui.theme.HighContrastWhite
-import com.bibin.visioneye.ui.theme.HighContrastYellow
-import com.bibin.visioneye.ui.theme.NavigateBlue
-import com.bibin.visioneye.ui.theme.PeoplePurple
-import com.bibin.visioneye.ui.theme.ReadGreen
+import com.bibin.visioneye.read.ReadState
+import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
+import com.bibin.visioneye.ui.components.VisionHomeAndVoiceBar
+import com.bibin.visioneye.ui.components.VisionIconType
+import com.bibin.visioneye.ui.components.VisionPrimaryButton
+import com.bibin.visioneye.ui.components.VisionScreenHeader
+import com.bibin.visioneye.ui.components.VisionSecondaryButton
+import com.bibin.visioneye.ui.components.VisionStatusIndicator
+import com.bibin.visioneye.ui.components.VisionStatusSeverity
+import com.bibin.visioneye.ui.theme.PaletteAmberPrimary
+import com.bibin.visioneye.ui.theme.PaletteObsidianBackground
+import com.bibin.visioneye.ui.theme.VisionEyeTheme
+import com.bibin.visioneye.ui.theme.VisionEyeTokens
+import com.bibin.visioneye.voice.ScreenVoiceActions
+import com.bibin.visioneye.voice.VoiceController
+import com.bibin.visioneye.voice.VoiceScreenContext
 
 /**
- * Live Camera Assistance Screen for VisionEye.
+ * Shared Live Camera Assistance Screen serving:
+ * - [VisionMode.NAVIGATE] (Obstacle Detection)
+ * - [VisionMode.READ] (Read Text / OCR)
+ * - [VisionMode.CURRENCY] (Identify Money)
+ * - [VisionMode.PEOPLE] (Recognize People)
  *
- * Provides:
- * - Real-time rear camera preview via CameraX and Compose [AndroidView]
- * - Runtime CAMERA permission request handling
- * - Clean shutdown of camera resources via BackHandler and onDispose
- * - Accessible high-contrast status overlays and controls
+ * Preserves rear CameraX preview, optional bounding-box overlay, centralized speech coordination,
+ * voice action registration, and accessible TalkBack hierarchy.
  */
 @Composable
 fun CameraAssistanceScreen(
     currentMode: VisionMode,
     cameraController: CameraController,
     onStopCamera: () -> Unit,
-    voiceController: com.bibin.visioneye.voice.VoiceController? = null,
+    onOpenSavedPeople: () -> Unit = {},
+    voiceController: VoiceController? = null,
     modifier: Modifier = Modifier
 ) {
+    val colors = VisionEyeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
     val cameraState by cameraController.state.collectAsState()
     val diagnostics by cameraController.diagnostics.collectAsState()
@@ -111,27 +103,35 @@ fun CameraAssistanceScreen(
     val peopleState by cameraController.peopleState.collectAsState()
     val currencyState by cameraController.currencyState.collectAsState()
 
-    var showDebugOverlay by remember {
-        mutableStateOf(true) // Development-only bounding-box overlay active in dev
+    var showDebugOverlay by remember { mutableStateOf(true) }
+
+    val screenTitle = when (currentMode) {
+        VisionMode.NAVIGATE -> "Obstacle Detection"
+        VisionMode.READ -> "Read Text"
+        VisionMode.CURRENCY -> "Identify Money"
+        VisionMode.PEOPLE -> "Recognize People"
+        else -> currentMode.displayName
+    }
+
+    fun exitToHome() {
+        cameraController.stopCamera()
+        onStopCamera()
     }
 
     DisposableEffect(currentMode, showDebugOverlay, voiceController) {
         val screenContext = when (currentMode) {
-            VisionMode.NAVIGATE -> com.bibin.visioneye.voice.VoiceScreenContext.CAMERA_NAVIGATE
-            VisionMode.READ -> com.bibin.visioneye.voice.VoiceScreenContext.CAMERA_READ
-            VisionMode.CURRENCY -> com.bibin.visioneye.voice.VoiceScreenContext.CAMERA_CURRENCY
-            VisionMode.PEOPLE -> com.bibin.visioneye.voice.VoiceScreenContext.CAMERA_PEOPLE
-            else -> com.bibin.visioneye.voice.VoiceScreenContext.CAMERA_NAVIGATE
+            VisionMode.NAVIGATE -> VoiceScreenContext.CAMERA_NAVIGATE
+            VisionMode.READ -> VoiceScreenContext.CAMERA_READ
+            VisionMode.CURRENCY -> VoiceScreenContext.CAMERA_CURRENCY
+            VisionMode.PEOPLE -> VoiceScreenContext.CAMERA_PEOPLE
+            else -> VoiceScreenContext.CAMERA_NAVIGATE
         }
         if (voiceController != null) {
             voiceController.setScreenContext(screenContext)
-            val actions = com.bibin.visioneye.voice.ScreenVoiceActions.createCameraAssistanceActions(
+            val actions = ScreenVoiceActions.createCameraAssistanceActions(
                 currentMode = currentMode,
                 cameraController = cameraController,
-                onStopCamera = {
-                    cameraController.stopCamera()
-                    onStopCamera()
-                },
+                onStopCamera = ::exitToHome,
                 getShowDebugOverlay = { showDebugOverlay },
                 onToggleOverlay = { showDebugOverlay = !showDebugOverlay }
             )
@@ -155,967 +155,403 @@ fun CameraAssistanceScreen(
         }
     }
 
-    // Intercept hardware back button to safely unbind camera and return
     BackHandler {
-        cameraController.stopCamera()
-        onStopCamera()
+        exitToHome()
     }
 
-    // Safely unbind and release camera whenever this screen leaves composition
     DisposableEffect(lifecycleOwner) {
         onDispose {
             cameraController.unbindCamera()
         }
     }
 
+    if (!hasCameraPermission) {
+        CameraPermissionScreen(
+            title = screenTitle,
+            onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+            onBack = ::exitToHome,
+            voiceController = voiceController,
+            modifier = modifier
+        )
+        return
+    }
+
     Surface(
         modifier = modifier.fillMaxSize(),
-        color = HighContrastBlack
+        color = colors.background
     ) {
-        if (!hasCameraPermission) {
-            // Permission request screen
-            CameraPermissionPrompt(
-                onRequestPermission = {
-                    permissionLauncher.launch(Manifest.permission.CAMERA)
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 1. Live CameraX preview
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                        cameraController.bindCamera(lifecycleOwner, this.surfaceProvider)
+                    }
                 },
-                onCancel = {
-                    cameraController.stopCamera()
-                    onStopCamera()
+                update = { previewView ->
+                    if (cameraState is CameraState.Idle) {
+                        cameraController.bindCamera(lifecycleOwner, previewView.surfaceProvider)
+                    }
                 }
             )
-        } else {
-            // Live camera view and HUD
-            Box(modifier = Modifier.fillMaxSize()) {
-                // 1. CameraX Live Preview
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PreviewView(ctx).apply {
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
-                            // Bind camera when PreviewView surface provider is available
-                            cameraController.bindCamera(lifecycleOwner, this.surfaceProvider)
-                        }
-                    },
-                    update = { previewView ->
-                        // Re-bind if necessary when state changes
-                        if (cameraState is CameraState.Idle) {
-                            cameraController.bindCamera(lifecycleOwner, previewView.surfaceProvider)
-                        }
-                    }
-                )
 
-                // 2. Development-only Bounding-Box Overlay (NAVIGATE, CURRENCY, and PEOPLE modes)
-                if (showDebugOverlay) {
-                    if (currentMode == VisionMode.NAVIGATE && yoloState.isReady && yoloState.detections.isNotEmpty()) {
-                        DetectionOverlay(
-                            detections = yoloState.detections,
-                            streamWidth = diagnostics.imageWidth,
-                            streamHeight = diagnostics.imageHeight,
-                            selectedAlerts = yoloState.selectedAlerts
-                        )
-                    } else if (currentMode == VisionMode.CURRENCY && currencyState.isReady && currencyState.detections.isNotEmpty()) {
-                        DetectionOverlay(
-                            detections = currencyState.detections.map { it.toGenericDetection() },
-                            streamWidth = diagnostics.imageWidth,
-                            streamHeight = diagnostics.imageHeight
-                        )
-                    } else if (currentMode == VisionMode.PEOPLE && peopleState.detections.isNotEmpty()) {
-                        DetectionOverlay(
-                            detections = peopleState.detections,
-                            streamWidth = diagnostics.imageWidth,
-                            streamHeight = diagnostics.imageHeight
-                        )
-                    }
+            // 2. Preserved detection overlays for low-vision & visual debugging
+            if (showDebugOverlay) {
+                if (currentMode == VisionMode.NAVIGATE && yoloState.isReady && yoloState.detections.isNotEmpty()) {
+                    DetectionOverlay(
+                        detections = yoloState.detections,
+                        streamWidth = diagnostics.imageWidth,
+                        streamHeight = diagnostics.imageHeight,
+                        selectedAlerts = yoloState.selectedAlerts
+                    )
+                } else if (currentMode == VisionMode.CURRENCY && currencyState.isReady && currencyState.detections.isNotEmpty()) {
+                    DetectionOverlay(
+                        detections = currencyState.detections.map { it.toGenericDetection() },
+                        streamWidth = diagnostics.imageWidth,
+                        streamHeight = diagnostics.imageHeight
+                    )
+                } else if (currentMode == VisionMode.PEOPLE && peopleState.detections.isNotEmpty()) {
+                    DetectionOverlay(
+                        detections = peopleState.detections,
+                        streamWidth = diagnostics.imageWidth,
+                        streamHeight = diagnostics.imageHeight
+                    )
                 }
+            }
 
-                // 3. High-Contrast Overlay HUD
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(14.dp)
+            // 3. Structured accessible HUD layout
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(
+                        horizontal = VisionEyeTokens.ScreenHorizontalPadding,
+                        vertical = VisionEyeTokens.ScreenVerticalPadding
+                    ),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Header with Back button and live status chip
+                Surface(
+                    shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+                    color = colors.background.copy(alpha = 0.88f)
                 ) {
-                    val isSpaceConstrained = maxHeight < 520.dp
-
                     Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Top Bar: Back/Stop button and Mode/State indicator
-                        TopBarControls(
-                            currentMode = currentMode,
-                            cameraState = cameraState,
-                            onStopCamera = {
-                                cameraController.stopCamera()
-                                onStopCamera()
+                        VisionScreenHeader(
+                            title = screenTitle,
+                            onBack = ::exitToHome,
+                            backLabel = "Back to Home",
+                            trailingAction = {
+                                val (statusText, severity) = when (cameraState) {
+                                    is CameraState.Streaming -> "Live" to VisionStatusSeverity.SUCCESS
+                                    is CameraState.Initializing -> "Starting" to VisionStatusSeverity.WARNING
+                                    is CameraState.Error -> "Error" to VisionStatusSeverity.ERROR
+                                    is CameraState.Paused -> "Paused" to VisionStatusSeverity.NEUTRAL
+                                    else -> "Ready" to VisionStatusSeverity.NEUTRAL
+                                }
+                                VisionStatusIndicator(
+                                    text = statusText,
+                                    severity = severity
+                                )
                             }
                         )
-
-                        // Bottom Group: Floating Voice Button (lower-right) immediately above BottomStatusOverlay
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (voiceController != null && !isSpaceConstrained) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) {
-                                    VoiceControlButton(
-                                        voiceController = voiceController,
-                                        isCompact = true
-                                    )
-                                }
-                            }
-
-                            // Bottom Bar: Status information, diagnostics, and YOLO dev status
-                            BottomStatusOverlay(
-                                currentMode = currentMode,
-                                cameraState = cameraState,
-                                diagnostics = diagnostics,
-                                yoloState = yoloState,
-                                readState = readState,
-                                peopleState = peopleState,
-                                currencyState = currencyState,
-                                showDebugOverlay = showDebugOverlay,
-                                onToggleOverlay = { showDebugOverlay = !showDebugOverlay },
-                                onScanAgain = { cameraController.scanAgain() },
-                                onCapturePageNow = { cameraController.capturePageNow() }
-                            )
-                        }
-                    }
-
-                    // Fallback corner for constrained vertical layouts (e.g. landscape or small displays)
-                    // Placed below Mode Badge at TopEnd, avoiding stop camera button and camera center
-                    if (voiceController != null && isSpaceConstrained) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 64.dp)
-                        ) {
-                            VoiceControlButton(
-                                voiceController = voiceController,
-                                isCompact = true
-                            )
-                        }
                     }
                 }
-            }
-        }
-    }
-}
 
-@Composable
-private fun TopBarControls(
-    currentMode: VisionMode,
-    cameraState: CameraState,
-    onStopCamera: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Stop / Back Action Button
-        Box(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(HighContrastBlack.copy(alpha = 0.85f))
-                .border(2.dp, HighContrastYellow, RoundedCornerShape(12.dp))
-                .clickable(onClick = onStopCamera)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Stop camera assistance and return to mode selection"
-                }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "◀",
-                    color = HighContrastYellow,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    modifier = Modifier.semantics { hideFromAccessibility() }
-                )
-                Text(
-                    text = "STOP CAMERA",
-                    color = HighContrastYellow,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
-                )
-            }
-        }
-
-        // Mode and Live Status Badge
-        val badgeBorderColor = when (currentMode) {
-            VisionMode.CURRENCY -> CurrencyGold
-            VisionMode.PEOPLE -> PeoplePurple
-            VisionMode.READ -> ReadGreen
-            else -> NavigateBlue
-        }
-
-        Box(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(HighContrastBlack.copy(alpha = 0.85f))
-                .border(2.dp, badgeBorderColor, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val statusDotColor = when (cameraState) {
-                    is CameraState.Streaming -> ReadGreen
-                    is CameraState.Initializing -> HighContrastYellow
-                    is CameraState.Error -> Color.Red
-                    else -> HighContrastTextMuted
-                }
-
-                Box(
+                // Bottom structured status, result, primary/secondary actions, and Voice + Home bar
+                Column(
                     modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor)
-                )
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ModeResultAndActionPanel(
+                        currentMode = currentMode,
+                        cameraState = cameraState,
+                        yoloState = yoloState,
+                        readState = readState,
+                        currencyState = currencyState,
+                        peopleState = peopleState,
+                        showDebugOverlay = showDebugOverlay,
+                        onToggleOverlay = { showDebugOverlay = !showDebugOverlay },
+                        onCapturePageNow = { cameraController.capturePageNow() },
+                        onScanAgain = { cameraController.scanAgain() },
+                        onOpenSavedPeople = onOpenSavedPeople
+                    )
 
-                Text(
-                    text = currentMode.displayName.uppercase(),
-                    color = HighContrastWhite,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.sp
-                )
+                    Surface(
+                        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+                        color = colors.background.copy(alpha = 0.92f)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        ) {
+                            VisionHomeAndVoiceBar(
+                                onHomeClick = ::exitToHome,
+                                voiceController = voiceController
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BottomStatusOverlay(
+private fun ModeResultAndActionPanel(
     currentMode: VisionMode,
     cameraState: CameraState,
-    diagnostics: com.bibin.visioneye.camera.FrameAnalysisDiagnostics,
-    yoloState: com.bibin.visioneye.ai.YoloDebugState,
-    readState: com.bibin.visioneye.read.ReadState = com.bibin.visioneye.read.ReadState.Searching,
-    peopleState: PeopleState = PeopleState(),
-    currencyState: CurrencyState = CurrencyState(),
-    showDebugOverlay: Boolean = true,
-    onToggleOverlay: () -> Unit = {},
-    onScanAgain: () -> Unit = {},
-    onCapturePageNow: () -> Unit = {},
-    modifier: Modifier = Modifier
+    yoloState: YoloDebugState,
+    readState: ReadState,
+    currencyState: CurrencyState,
+    peopleState: PeopleState,
+    showDebugOverlay: Boolean,
+    onToggleOverlay: () -> Unit,
+    onCapturePageNow: () -> Unit,
+    onScanAgain: () -> Unit,
+    onOpenSavedPeople: () -> Unit
 ) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .border(1.dp, HighContrastBorder, RoundedCornerShape(16.dp)),
-        colors = CardDefaults.cardColors(
-            containerColor = HighContrastBlack.copy(alpha = 0.88f)
-        ),
-        shape = RoundedCornerShape(16.dp)
+    val colors = VisionEyeTheme.colors
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.background.copy(alpha = 0.92f),
+        border = BorderStroke(VisionEyeTokens.BorderWidthStandard, colors.border)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "CAMERA FEED (REAR)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = HighContrastCyan,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    text = when (cameraState) {
-                        is CameraState.Streaming -> "LIVE SCANNING"
-                        is CameraState.Initializing -> "INITIALIZING..."
-                        is CameraState.Paused -> "PAUSED"
-                        is CameraState.Error -> "ERROR"
-                        is CameraState.Idle -> "IDLE"
-                        is CameraState.PermissionRequired -> "PERMISSION REQUIRED"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when (cameraState) {
-                        is CameraState.Streaming -> ReadGreen
-                        is CameraState.Error -> Color.Red
-                        else -> HighContrastYellow
-                    },
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
             if (cameraState is CameraState.Error) {
+                Text(
+                    text = "Camera unavailable",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.emergencyAccent,
+                    modifier = Modifier.semantics { heading() }
+                )
                 Text(
                     text = cameraState.message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.Red
+                    color = colors.primaryText
                 )
-            } else {
-                Text(
-                    text = when (currentMode) {
-                        VisionMode.PEOPLE -> "Scanning forward path for saved people using on-device face recognition."
-                        VisionMode.CURRENCY -> "Scanning for Indian banknotes using on-device YOLO11n."
-                        VisionMode.READ -> "Scanning for printed text and documents using on-device OCR."
-                        else -> "Scanning forward path. Obstacle detection pipeline connected."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = HighContrastWhite
-                )
-
-                // Lightweight development frame-analysis status
-                if (cameraState is CameraState.Streaming) {
-                    val analysisText = if (diagnostics.analyzedFrameCount > 0L) {
-                        val fpsFormatted = String.format(java.util.Locale.US, "%.1f", diagnostics.approximateFps)
-                        "Analysis: $fpsFormatted FPS (target: 5.0) • Frame #${diagnostics.analyzedFrameCount} (${diagnostics.imageWidth}×${diagnostics.imageHeight})"
-                    } else {
-                        "Analysis: Initializing frame pipeline (5.0 FPS target)..."
-                    }
-                    Text(
-                        text = analysisText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HighContrastCyan,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    // Development-only YOLO status (NAVIGATE mode)
-                    if (currentMode == VisionMode.NAVIGATE) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(HighContrastCard, RoundedCornerShape(8.dp))
-                                .padding(8.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "DEV: YOLOv8n STATUS",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = HighContrastYellow,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (yoloState.isReady) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .defaultMinSize(minHeight = 44.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(if (showDebugOverlay) HighContrastYellow else HighContrastSurface)
-                                                    .border(1.dp, HighContrastBorder, RoundedCornerShape(6.dp))
-                                                    .clickable { onToggleOverlay() }
-                                                    .semantics {
-                                                        role = Role.Button
-                                                        contentDescription = "Toggle detection bounding boxes. Currently ${if (showDebugOverlay) "on" else "off"}"
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = if (showDebugOverlay) "BOXES: ON" else "BOXES: OFF",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (showDebugOverlay) HighContrastBlack else HighContrastWhite,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = if (yoloState.isReady) "READY (${yoloState.inferenceTimeMs} ms)" else yoloState.statusMessage,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (yoloState.isReady) ReadGreen else HighContrastYellow,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                if (yoloState.isReady) {
-                                    if (yoloState.detections.isNotEmpty()) {
-                                        Text(
-                                            text = "Objects (${yoloState.detections.size})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = HighContrastCyan,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            yoloState.detections.take(4).forEach { det ->
-                                                val matchingAlert = yoloState.selectedAlerts.find {
-                                                    it.className.equals(det.className, ignoreCase = true) && it.position == det.position
-                                                }
-                                                val proximityTag = matchingAlert?.let { " • ${it.proximity.name}" } ?: ""
-                                                Text(
-                                                    text = "${det.className} ${(det.confidence * 100).toInt()}% ${det.position.name}$proximityTag",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = HighContrastWhite,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                        }
-
-                                        // Context-Aware Decision Engine: Selected Prioritized Alerts
-                                        if (yoloState.selectedAlerts.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "SELECTED ALERTS (${yoloState.selectedAlerts.size})",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = HighContrastYellow,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                yoloState.selectedAlerts.forEach { alert ->
-                                                    Text(
-                                                        text = "• ${alert.message} [${alert.proximity.name}]",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = HighContrastWhite,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                }
-                                                if (yoloState.suppressedAlertCount > 0) {
-                                                    Text(
-                                                        text = "Suppressed: ${yoloState.suppressedAlertCount} detection(s)",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = HighContrastTextMuted
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        Text(
-                                            text = "Objects: 0 detected",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastTextMuted
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = yoloState.statusMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = HighContrastTextMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Development & Status Display (READ mode)
-                    if (currentMode == VisionMode.READ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(HighContrastCard, RoundedCornerShape(8.dp))
-                                .border(1.dp, ReadGreen.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                .padding(12.dp)
-                                .semantics {
-                                    val stateMsg = when (readState) {
-                                        is com.bibin.visioneye.read.ReadState.Searching -> "Searching for text in view"
-                                        is com.bibin.visioneye.read.ReadState.PageDetected -> "Page detected. Hold steady."
-                                        is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected -> readState.message
-                                        is com.bibin.visioneye.read.ReadState.Capturing -> "Capturing page"
-                                        is com.bibin.visioneye.read.ReadState.ProcessingOcr -> "Extracting text from page"
-                                        is com.bibin.visioneye.read.ReadState.Reading -> "Reading text aloud"
-                                        is com.bibin.visioneye.read.ReadState.Completed -> "Reading completed"
-                                        is com.bibin.visioneye.read.ReadState.Error -> "Reading error: ${(readState as com.bibin.visioneye.read.ReadState.Error).message}"
-                                    }
-                                    contentDescription = "Document text reader. Status: $stateMsg"
-                                }
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "DOCUMENT OCR SCANNER",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ReadGreen,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.sp
-                                    )
-                                    Text(
-                                        text = when (readState) {
-                                            is com.bibin.visioneye.read.ReadState.Searching -> "SEARCHING..."
-                                            is com.bibin.visioneye.read.ReadState.PageDetected -> "PAGE DETECTED"
-                                            is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected -> "PAGE BOUNDARY NOT DETECTED"
-                                            is com.bibin.visioneye.read.ReadState.Capturing -> "CAPTURING PAGE..."
-                                            is com.bibin.visioneye.read.ReadState.ProcessingOcr -> "PROCESSING OCR..."
-                                            is com.bibin.visioneye.read.ReadState.Reading -> "READING ALOUD"
-                                            is com.bibin.visioneye.read.ReadState.Completed -> "READING COMPLETE"
-                                            is com.bibin.visioneye.read.ReadState.Error -> "ERROR"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = when (readState) {
-                                            is com.bibin.visioneye.read.ReadState.Completed -> ReadGreen
-                                            is com.bibin.visioneye.read.ReadState.Reading,
-                                            is com.bibin.visioneye.read.ReadState.PageDetected -> HighContrastCyan
-                                            is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected -> HighContrastYellow
-                                            is com.bibin.visioneye.read.ReadState.Error -> EmergencyRed
-                                            else -> HighContrastYellow
-                                        },
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                when (readState) {
-                                    is com.bibin.visioneye.read.ReadState.Searching -> {
-                                        Text(
-                                            text = "Align printed text, storefront signs, or documents within camera view.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastWhite
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.PageDetected -> {
-                                        Text(
-                                            text = "Page aligned. Hold device steady for automatic high-resolution capture.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastCyan,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected -> {
-                                        Text(
-                                            text = readState.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastYellow,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.Capturing -> {
-                                        Text(
-                                            text = "Capturing high-resolution page photo...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastYellow
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.ProcessingOcr -> {
-                                        Text(
-                                            text = "Rectifying document perspective and extracting text...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastCyan
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.Reading -> {
-                                        val s = readState as com.bibin.visioneye.read.ReadState.Reading
-                                        Text(
-                                            text = "Speaking phrase ${s.chunkIndex + 1} of ${s.totalChunks}: \"${s.currentChunk}\"",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = HighContrastWhite,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.Completed -> {
-                                        Text(
-                                            text = "Finished reading text aloud.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ReadGreen,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    is com.bibin.visioneye.read.ReadState.Error -> {
-                                        val s = readState as com.bibin.visioneye.read.ReadState.Error
-                                        Text(
-                                            text = s.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = EmergencyRed,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                if (readState is com.bibin.visioneye.read.ReadState.Searching ||
-                                    readState is com.bibin.visioneye.read.ReadState.PageDetected ||
-                                    readState is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 50.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(HighContrastYellow)
-                                            .clickable(onClick = onCapturePageNow)
-                                            .semantics {
-                                                role = Role.Button
-                                                contentDescription = "capture page now"
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "CAPTURE PAGE NOW",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = HighContrastBlack,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-
-                                if (readState is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected ||
-                                    readState is com.bibin.visioneye.read.ReadState.Completed ||
-                                    readState is com.bibin.visioneye.read.ReadState.Error
-                                ) {
-                                    val retryLabel = if (readState is com.bibin.visioneye.read.ReadState.PageBoundaryNotDetected) {
-                                        "RETRY SCANNING"
-                                    } else {
-                                        "SCAN ANOTHER DOCUMENT"
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 50.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(ReadGreen)
-                                            .clickable(onClick = onScanAgain)
-                                            .semantics {
-                                                role = Role.Button
-                                                contentDescription = retryLabel.lowercase()
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = retryLabel,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = HighContrastBlack,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Development & Status Display (CURRENCY mode)
-                    if (currentMode == VisionMode.CURRENCY) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(HighContrastCard, RoundedCornerShape(8.dp))
-                                .border(1.dp, CurrencyGold.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                .padding(12.dp)
-                                .semantics {
-                                    contentDescription = "Currency recognition active. Status: ${currencyState.statusMessage}"
-                                }
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "CURRENCY SCANNER ACTIVE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CurrencyGold,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.sp
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (currencyState.isReady) {
-                                            Text(
-                                                text = if (currencyState.isConfirmed) "CONFIRMED" else "SCANNING...",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (currencyState.isConfirmed) ReadGreen else HighContrastYellow,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        } else {
-                                            Text(
-                                                text = currencyState.statusMessage,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = HighContrastYellow,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Text(
-                                    text = currencyState.statusMessage,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (currencyState.isConfirmed) ReadGreen else HighContrastYellow,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                if (currencyState.isConfirmed && currencyState.confirmedDenominations.isNotEmpty()) {
-                                    val summary = CurrencyDenomination.formatSpokenAnnouncement(currencyState.confirmedDenominations)
-                                    Text(
-                                        text = "$summary confirmed in camera view",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = HighContrastWhite,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Hold Indian banknote (₹10 - ₹500) flat in front of camera. On-device YOLO11n verifies notes across frames.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = HighContrastTextMuted
-                                    )
-                                }
-
-                                if (currencyState.detections.isNotEmpty()) {
-                                    val detectionLabels = currencyState.detections.joinToString { det ->
-                                        "${det.spokenName} (${(det.confidence * 100).toInt()}%)"
-                                    }
-                                    Text(
-                                        text = "Notes in view: $detectionLabels",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = HighContrastCyan
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Development & Status Display (PEOPLE mode)
-                    if (currentMode == VisionMode.PEOPLE) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(HighContrastCard, RoundedCornerShape(8.dp))
-                                .border(1.dp, PeoplePurple.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                .padding(12.dp)
-                                .semantics {
-                                    contentDescription = "Face recognition active. Status: ${peopleState.statusMessage}"
-                                }
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "FACE RECOGNITION ACTIVE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = PeoplePurple,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.sp
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (peopleState.isConfirmed) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(if (showDebugOverlay) HighContrastYellow else HighContrastSurface)
-                                                    .border(1.dp, HighContrastBorder, RoundedCornerShape(6.dp))
-                                                    .clickable { onToggleOverlay() }
-                                                    .semantics {
-                                                        role = Role.Button
-                                                        contentDescription = "Toggle face detection bounding boxes. Currently ${if (showDebugOverlay) "on" else "off"}"
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (showDebugOverlay) "BOXES: ON" else "BOXES: OFF",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (showDebugOverlay) HighContrastBlack else HighContrastWhite,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = if (peopleState.isConfirmed) "CONFIRMED" else "SCANNING...",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (peopleState.isConfirmed) ReadGreen else HighContrastYellow,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                Text(
-                                    text = peopleState.statusMessage,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (peopleState.isConfirmed) ReadGreen else HighContrastYellow,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                if (peopleState.isConfirmed) {
-                                    val summary = when {
-                                        peopleState.recognizedNames.isNotEmpty() ->
-                                            "${PeopleState.formatNames(peopleState.recognizedNames)} recognized ahead in camera view"
-                                        peopleState.hasUnknownPerson ->
-                                            "Unknown person detected ahead in camera view"
-                                        else -> "1 person confirmed ahead"
-                                    }
-                                    Text(
-                                        text = summary,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = HighContrastWhite,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Scanning forward path. On-device MobileFaceNet identifies saved people after temporal verification.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = HighContrastTextMuted
-                                    )
-                                }
-
-                                if (peopleState.candidates.isNotEmpty()) {
-                                    val candidateLabels = peopleState.candidates.joinToString { cand ->
-                                        if (cand.isKnown) "${cand.displayName} (${(cand.similarity * 100).toInt()}%)" else "Unknown (${(cand.similarity * 100).toInt()}%)"
-                                    }
-                                    Text(
-                                        text = "Faces in view: $candidateLabels",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = HighContrastCyan
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                return@Column
             }
 
-            Text(
-                text = "⚠️ White cane recommended. Prototype assistive system.",
-                style = MaterialTheme.typography.labelSmall,
-                color = HighContrastTextMuted
-            )
+            when (currentMode) {
+                VisionMode.NAVIGATE -> {
+                    val primaryAlert = yoloState.selectedAlerts.firstOrNull()?.message
+                        ?: if (yoloState.isReady) "Scanning path ahead" else yoloState.statusMessage
+                    Text(
+                        text = primaryAlert,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.primaryText,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    Text(
+                        text = if (yoloState.detections.isNotEmpty()) {
+                            "${yoloState.detections.size} object(s) detected in view"
+                        } else {
+                            "Point rear camera forward"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.supportingText
+                    )
+                    if (yoloState.isReady) {
+                        VisionSecondaryButton(
+                            text = if (showDebugOverlay) "Hide visual boxes" else "Show visual boxes",
+                            onClick = onToggleOverlay,
+                            accessibilityLabel = "Toggle visual detection boxes. Currently ${if (showDebugOverlay) "shown" else "hidden"}."
+                        )
+                    }
+                }
+
+                VisionMode.READ -> {
+                    val statusHeading = when (readState) {
+                        is ReadState.Searching -> "Searching for printed text"
+                        is ReadState.PageDetected -> "Page detected — hold steady"
+                        is ReadState.PageBoundaryNotDetected -> "Page boundary not clear"
+                        is ReadState.Capturing -> "Capturing page"
+                        is ReadState.ProcessingOcr -> "Reading text"
+                        is ReadState.Reading -> "Reading aloud (${readState.chunkIndex + 1} of ${readState.totalChunks})"
+                        is ReadState.Completed -> "Reading complete"
+                        is ReadState.Error -> "Could not read text"
+                    }
+                    Text(
+                        text = statusHeading,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.primaryText,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    val detailText = when (readState) {
+                        is ReadState.Searching -> "Align a page, sign, or label in front of the camera."
+                        is ReadState.PageDetected -> "Hold steady for capture, or select Capture page."
+                        is ReadState.PageBoundaryNotDetected -> readState.message
+                        is ReadState.Capturing -> "Taking high-resolution photo."
+                        is ReadState.ProcessingOcr -> "Extracting text from image."
+                        is ReadState.Reading -> readState.currentChunk
+                        is ReadState.Completed -> "Select Scan again to read another page."
+                        is ReadState.Error -> readState.message
+                    }
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.supportingText
+                    )
+
+                    if (readState is ReadState.Searching ||
+                        readState is ReadState.PageDetected ||
+                        readState is ReadState.PageBoundaryNotDetected
+                    ) {
+                        VisionPrimaryButton(
+                            text = "Capture page",
+                            iconType = VisionIconType.READ_TEXT,
+                            onClick = onCapturePageNow
+                        )
+                    }
+                    if (readState is ReadState.PageBoundaryNotDetected ||
+                        readState is ReadState.Completed ||
+                        readState is ReadState.Error
+                    ) {
+                        VisionSecondaryButton(
+                            text = "Scan again",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onScanAgain
+                        )
+                    }
+                }
+
+                VisionMode.CURRENCY -> {
+                    val resultText = if (currencyState.isConfirmed && currencyState.confirmedDenominations.isNotEmpty()) {
+                        CurrencyDenomination.formatSpokenAnnouncement(currencyState.confirmedDenominations)
+                    } else if (currencyState.isReady) {
+                        "Hold banknote flat in view"
+                    } else {
+                        currencyState.statusMessage
+                    }
+                    Text(
+                        text = resultText,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (currencyState.isConfirmed) colors.successAccent else colors.primaryText,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    Text(
+                        text = "Supports Indian Rupee banknotes (10 to 500).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.supportingText
+                    )
+                }
+
+                VisionMode.PEOPLE -> {
+                    val resultText = when {
+                        peopleState.isConfirmed && peopleState.recognizedNames.isNotEmpty() ->
+                            PeopleState.formatNames(peopleState.recognizedNames)
+                        peopleState.isConfirmed && peopleState.hasUnknownPerson ->
+                            "Unknown person detected"
+                        else -> "Scanning for saved people"
+                    }
+                    Text(
+                        text = resultText,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (peopleState.isConfirmed && peopleState.recognizedNames.isNotEmpty()) {
+                            colors.successAccent
+                        } else {
+                            colors.primaryText
+                        },
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    Text(
+                        text = "Matches locally saved face profiles.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.supportingText
+                    )
+                    VisionSecondaryButton(
+                        text = "Saved People",
+                        iconType = VisionIconType.MANAGE_PEOPLE,
+                        accessibilityLabel = "Open Saved People",
+                        onClick = onOpenSavedPeople
+                    )
+                }
+
+                else -> {
+                    Text(
+                        text = currentMode.displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.primaryText
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun CameraPermissionPrompt(
+private fun CameraPermissionScreen(
+    title: String,
     onRequestPermission: () -> Unit,
-    onCancel: () -> Unit,
+    onBack: () -> Unit,
+    voiceController: VoiceController?,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+    val colors = VisionEyeTheme.colors
+    VisionAssistanceScaffold(
+        title = title,
+        subtitle = "Camera permission needed",
+        onBack = onBack,
+        backLabel = "Back to Home",
+        modifier = modifier,
+        bottomContent = {
+            VisionHomeAndVoiceBar(
+                onHomeClick = onBack,
+                voiceController = voiceController
+            )
+        }
     ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(2.dp, HighContrastYellow, RoundedCornerShape(16.dp)),
-            colors = CardDefaults.cardColors(containerColor = HighContrastSurface),
-            shape = RoundedCornerShape(16.dp)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+            color = colors.surface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(VisionEyeTokens.CardPaddingHorizontal),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "📷",
-                    fontSize = 48.sp,
-                    modifier = Modifier.semantics { hideFromAccessibility() }
-                )
-
-                Text(
-                    text = "CAMERA PERMISSION REQUIRED",
+                    text = "Allow camera access",
                     style = MaterialTheme.typography.titleLarge,
-                    color = HighContrastYellow,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
+                    color = colors.primaryText,
+                    modifier = Modifier.semantics { heading() }
                 )
-
                 Text(
-                    text = "VisionEye needs access to your phone's rear camera to detect obstacles, guide navigation, and inspect walking paths.",
+                    text = "VisionEye needs rear camera access to run $title.",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = HighContrastWhite,
-                    textAlign = TextAlign.Center
+                    color = colors.supportingText
                 )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Grant Permission Button
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 54.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(HighContrastYellow)
-                        .clickable(onClick = onRequestPermission)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Grant camera permission"
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "GRANT PERMISSION",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = HighContrastBlack,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                // Cancel Button
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(HighContrastCard)
-                        .border(1.dp, HighContrastBorder, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onCancel)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Cancel and return to mode selection"
-                        }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "CANCEL & RETURN",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = HighContrastWhite,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                VisionPrimaryButton(
+                    text = "Allow camera access",
+                    onClick = onRequestPermission
+                )
             }
         }
     }
 }
 
 /**
- * Development-only bounding-box and position visualization overlay.
- *
- * Renders on-screen bounding boxes with object class, confidence score,
- * and horizontal position (LEFT, CENTER, RIGHT).
- * Projects normalized detection coordinates into display view space
- * matching [PreviewView.ScaleType.FILL_CENTER].
+ * Low-vision and development bounding-box overlay preserving coordinate mapping.
  */
 @Composable
 private fun DetectionOverlay(
@@ -1143,15 +579,13 @@ private fun DetectionOverlay(
                 streamHeight = effectiveStreamH
             )
 
-            // 1. Draw bounding box rectangle
             drawRect(
-                color = HighContrastYellow,
+                color = PaletteAmberPrimary,
                 topLeft = Offset(viewRect.left, viewRect.top),
                 size = Size(viewRect.width, viewRect.height),
                 style = Stroke(width = 3.dp.toPx())
             )
 
-            // 2. Measure label pill text: e.g. "refrigerator 80% RIGHT NEAR"
             val matchingAlert = selectedAlerts.find {
                 it.className.equals(det.className, ignoreCase = true) && it.position == det.position
             }
@@ -1160,7 +594,7 @@ private fun DetectionOverlay(
             val textLayoutResult = textMeasurer.measure(
                 text = labelText,
                 style = TextStyle(
-                    color = HighContrastBlack,
+                    color = PaletteObsidianBackground,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1171,7 +605,6 @@ private fun DetectionOverlay(
             val badgeWidth = textLayoutResult.size.width + badgePadHorizontal * 2
             val badgeHeight = textLayoutResult.size.height + badgePadVertical * 2
 
-            // Position label badge above box if possible, or inside top of box if at upper boundary
             val badgeLeft = viewRect.left.coerceIn(0f, (viewW - badgeWidth).coerceAtLeast(0f))
             val badgeTop = if (viewRect.top >= badgeHeight) {
                 viewRect.top - badgeHeight
@@ -1179,15 +612,13 @@ private fun DetectionOverlay(
                 viewRect.top
             }
 
-            // Draw badge background pill
             drawRoundRect(
-                color = HighContrastYellow,
+                color = PaletteAmberPrimary,
                 topLeft = Offset(badgeLeft, badgeTop),
                 size = Size(badgeWidth, badgeHeight),
                 cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
             )
 
-            // Draw label text inside badge
             drawText(
                 textLayoutResult = textLayoutResult,
                 topLeft = Offset(
@@ -1198,4 +629,3 @@ private fun DetectionOverlay(
         }
     }
 }
-

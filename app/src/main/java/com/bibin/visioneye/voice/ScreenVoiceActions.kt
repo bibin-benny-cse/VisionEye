@@ -67,7 +67,7 @@ object ScreenVoiceActions {
                 screenContext = VoiceScreenContext.MAIN_DASHBOARD,
                 visibleLabel = "SCAN CURRENCY",
                 canonicalCommand = "Scan currency",
-                aliases = listOf("Currency", "Currency mode", "Scan rupee"),
+                aliases = listOf("Currency", "Currency mode", "Scan rupee", "Identify money", "Identify currency"),
                 description = "Open banknote-recognition mode",
                 onExecute = {
                     onStartCurrencyMode()
@@ -103,7 +103,7 @@ object ScreenVoiceActions {
                 screenContext = VoiceScreenContext.MAIN_DASHBOARD,
                 visibleLabel = "MANAGE PEOPLE",
                 canonicalCommand = "Manage people",
-                aliases = listOf("People directory", "Saved people", "Face directory"),
+                aliases = listOf("Saved people", "People directory", "Face directory"),
                 description = "Open saved-person management",
                 onExecute = {
                     onManagePeople()
@@ -742,7 +742,7 @@ object ScreenVoiceActions {
                 screenContext = screenContext,
                 visibleLabel = "ENROLL NEW PERSON",
                 canonicalCommand = "Enroll new person",
-                aliases = listOf("Enroll person", "Add person", "Save person"),
+                aliases = listOf("Add a person", "Enroll person", "Add person", "Save person"),
                 description = "Open camera to capture and save a new face profile",
                 onExecute = {
                     onAddNewPerson()
@@ -867,23 +867,6 @@ object ScreenVoiceActions {
                 )
             )
 
-            // Suggestion chips
-            listOf("Father", "Mother", "Arun").forEach { suggestion ->
-                actions.add(
-                    VoiceAction(
-                        id = "enroll_chip_$suggestion",
-                        screenContext = screenContext,
-                        visibleLabel = suggestion,
-                        canonicalCommand = suggestion,
-                        description = "Set name to $suggestion",
-                        onExecute = {
-                            setPersonName(suggestion)
-                            VoiceActionResult.Success("Person name set to $suggestion.")
-                        }
-                    )
-                )
-            }
-
             // Visible Consent Control (Core requirement from AGENTS.md & Phase 6)
             actions.add(
                 VoiceAction(
@@ -903,14 +886,14 @@ object ScreenVoiceActions {
                 )
             )
 
-            // START FACE CAPTURE
+            // Start capture
             actions.add(
                 VoiceAction(
                     id = "enroll_start_capture",
                     screenContext = screenContext,
                     visibleLabel = "START FACE CAPTURE",
-                    canonicalCommand = "Start face capture",
-                    aliases = listOf("Start capture", "Begin capture", "Take photos"),
+                    canonicalCommand = "Start capture",
+                    aliases = listOf("Start face capture", "Begin capture", "Take photos"),
                     description = "Begin camera-guided face capture",
                     isAvailable = { getPersonName().isNotBlank() && getConsentChecked() },
                     onExecute = {
