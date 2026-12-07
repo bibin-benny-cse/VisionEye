@@ -6,30 +6,94 @@ import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 /**
- * Selectable preview resolution presets for the debug direct UVC feasibility test.
- * Defaults to 640x480 to maximize USB OTG bandwidth compatibility.
+ * Concrete UVC stream resolution (width x height in pixels).
  */
-enum class UvcRequestedResolution(
+data class UvcResolution(
     val width: Int,
-    val height: Int,
-    val label: String
+    val height: Int
 ) {
-    VGA_640X480(640, 480, "640 x 480 (MJPEG preferred)"),
-    HD_1280X720(1280, 720, "1280 x 720 (720p)"),
-    FHD_1920X1080(1920, 1080, "1920 x 1080 (1080p)")
+    val sizeKey: String
+        get() = "${width}x${height}"
+
+    val displayLabel: String
+        get() = when {
+            width == DEFAULT_CONSERVATIVE.width && height == DEFAULT_CONSERVATIVE.height ->
+                "$width x $height (Conservative default)"
+            width == 1280 && height == 720 -> "$width x $height (720p)"
+            else -> "$width x $height"
+        }
+
+    companion object {
+        val DEFAULT_CONSERVATIVE = UvcResolution(640, 480)
+    }
 }
 
 /**
- * Lifecycle stage for the isolated debug direct UVC preview session.
+ * Lifecycle stage for the isolated debug direct UVC session.
  */
 enum class UvcSessionState(val label: String) {
     IDLE("Idle"),
-    WAITING_USB_PERMISSION("Waiting for USB permission"),
-    CONNECTING("Opening UVC stream"),
+    DEVICE_DETECTED("Device detected"),
+    PERMISSION_REQUIRED("Permission required"),
+    WAITING_USB_PERMISSION("Waiting for permission"),
+    CONNECTING("Connecting"),
+    WAITING_FOR_FIRST_FRAME("Waiting for first frame"),
     STREAMING("Streaming"),
-    DISCONNECTED("USB webcam disconnected"),
-    ERROR("UVC error"),
-    UNSUPPORTED_IN_BUILD("Unsupported in this build")
+    DISCONNECTED("Disconnected"),
+    ERROR("Error"),
+    UNSUPPORTED_IN_BUILD("Unsupported in this build");
+
+    val isLiveVideoActive: Boolean
+        get() = this == STREAMING
+
+    val isConnectingOrActive: Boolean
+        get() = this == WAITING_USB_PERMISSION ||
+            this == CONNECTING ||
+            this == WAITING_FOR_FIRST_FRAME ||
+            this == STREAMING
+}
+
+/**
+ * Verified USB identity for the currently tracked UVC webcam.
+ */
+data class UvcUsbDeviceIdentity(
+    val deviceName: String,
+    val productName: String?,
+    val vendorId: Int,
+    val productId: Int,
+    val hasVideoClassInterface: Boolean,
+    val hasAudioClassInterface: Boolean = false
+) {
+    val vendorIdHex: String
+        get() = String.format(Locale.US, "0x%04X", vendorId)
+
+    val productIdHex: String
+        get() = String.format(Locale.US, "0x%04X", productId)
+
+    val identityKey: String
+        get() = "$deviceName:$vendorIdHex:$productIdHex"
+
+    val hardwareTypeKey: String
+        get() = "$vendorIdHex:$productIdHex:${productName.orEmpty()}"
+
+    val displayName: String
+        get() = productName?.takeIf { it.isNotBlank() } ?: deviceName
+
+    fun sameDeviceNodeAs(other: UvcUsbDeviceIdentity?): Boolean {
+        if (other == null) return false
+        return deviceName == other.deviceName &&
+            vendorId == other.vendorId &&
+            productId == other.productId
+    }
+}
+
+/**
+ * Decoded frame pixel format delivered by the direct UVC callback.
+ */
+enum class UvcDecodedPixelFormat(val label: String) {
+    NV21("NV21 (YUV420SP)"),
+    RGBA("RGBA"),
+    UNKNOWN("Unknown")
 }
 
 /**
@@ -39,13 +103,16 @@ enum class UvcSessionState(val label: String) {
 data class UvcFrameMetadata(
     val width: Int = 0,
     val height: Int = 0,
-    val formatLabel: String = "None",
+    val decodedPixelFormat: String = "None",
     val byteCount: Int = 0,
     val ownershipNote: String =
-        "Per-frame NV21 ByteArray copy owned by the callback invocation; inspect synchronously or copy into a bounded buffer.",
-    val receivedFrameCount: Long = 0L,
+        "Per-frame ByteArray copy owned by the callback invocation; inspected synchronously and cleared on stop or disconnect.",
+    val validFrameCount: Long = 0L,
+    val invalidFrameCount: Long = 0L,
     val receivedFps: Double = 0.0,
-    val lastFrameTimestampMs: Long = 0L
+    val lastValidFrameElapsedMs: Long? = null,
+    val timeSinceLastValidFrameMs: Long? = null,
+    val lastInvalidFrameReason: String? = null
 )
 
 /**
@@ -54,26 +121,40 @@ data class UvcFrameMetadata(
 data class UvcDiagnosticState(
     val isSupportedInBuild: Boolean = false,
     val sessionState: UvcSessionState = UvcSessionState.IDLE,
-    val connectedDeviceName: String? = null,
-    val connectedProductName: String? = null,
-    val vendorIdHex: String? = null,
-    val productIdHex: String? = null,
+    val sessionGeneration: Long = 0L,
+    val activeDevice: UvcUsbDeviceIdentity? = null,
     val hasUsbPermission: Boolean = false,
-    val requestedResolution: UvcRequestedResolution = UvcRequestedResolution.VGA_640X480,
-    val negotiatedWidth: Int = 0,
-    val negotiatedHeight: Int = 0,
-    val negotiatedFormatLabel: String = "None",
-    val supportedPreviewSizes: List<String> = emptyList(),
+    val requestedResolution: UvcResolution = UvcResolution.DEFAULT_CONSERVATIVE,
+    val negotiatedResolution: UvcResolution? = null,
+    val supportedResolutions: List<UvcResolution> = emptyList(),
+    val capabilitiesDiscoveredForHardwareKey: String? = null,
+    val requestedTransportFormat: String = "MJPEG",
+    val negotiatedTransportFormat: String = "Not negotiated",
     val frameMetadata: UvcFrameMetadata = UvcFrameMetadata(),
+    val isStreamStalled: Boolean = false,
     val statusMessage: String = "Idle",
     val lastError: String? = null
 ) {
+    val connectedDeviceName: String?
+        get() = activeDevice?.deviceName
+
+    val connectedProductName: String?
+        get() = activeDevice?.productName
+
+    val vendorIdHex: String?
+        get() = activeDevice?.vendorIdHex
+
+    val productIdHex: String?
+        get() = activeDevice?.productIdHex
+
+    val requestedResolutionLabel: String
+        get() = "${requestedResolution.width} x ${requestedResolution.height}"
+
     val negotiatedResolutionLabel: String
-        get() = if (negotiatedWidth > 0 && negotiatedHeight > 0) {
-            "$negotiatedWidth x $negotiatedHeight ($negotiatedFormatLabel)"
-        } else {
-            "Not negotiated"
-        }
+        get() = negotiatedResolution?.let { "${it.width} x ${it.height}" } ?: "Not negotiated"
+
+    val supportedPreviewSizes: List<String>
+        get() = supportedResolutions.map { it.sizeKey }
 }
 
 /**
@@ -87,32 +168,45 @@ interface DirectUvcBridge {
     fun stopMonitoring()
     fun refreshDevices()
     fun requestUsbPermission(): Boolean
-    fun startPreview(requestedResolution: UvcRequestedResolution)
+    fun startPreview(requestedResolution: UvcResolution = UvcResolution.DEFAULT_CONSERVATIVE)
+    fun selectResolution(resolution: UvcResolution)
+    fun retryConnection()
     fun stopPreview()
 
     fun formatDiagnosticReportSection(): String {
         val state = uvcState.value
+        val frame = state.frameMetadata
+        val supportedSizesText = if (state.supportedResolutions.isEmpty()) {
+            "Not yet discovered"
+        } else {
+            state.supportedResolutions.joinToString(", ") { it.sizeKey }
+        }
         return buildString {
             appendLine("Direct UVC prototype (debug-only):")
-            appendLine("  buildSupported=${state.isSupportedInBuild} sessionState=${state.sessionState.label}")
+            appendLine("  buildSupported=${state.isSupportedInBuild} sessionState=${state.sessionState.label} gen=${state.sessionGeneration}")
             appendLine(
                 "  uvcDevice=${state.connectedProductName ?: state.connectedDeviceName ?: "None"} " +
+                    "node=${state.connectedDeviceName ?: "None"} " +
                     "VID=${state.vendorIdHex ?: "N/A"} PID=${state.productIdHex ?: "N/A"} " +
                     "usbPermission=${state.hasUsbPermission}"
             )
-            appendLine("  requestedResolution=${state.requestedResolution.width}x${state.requestedResolution.height}")
-            appendLine("  negotiatedStream=${state.negotiatedResolutionLabel}")
-            appendLine("  supportedPreviewSizes=${state.supportedPreviewSizes.take(8).ifEmpty { listOf("Unknown") }.joinToString(", ")}")
+            appendLine("  requestedResolution=${state.requestedResolutionLabel} requestedFormat=${state.requestedTransportFormat}")
+            appendLine("  negotiatedResolution=${state.negotiatedResolutionLabel} negotiatedTransportFormat=${state.negotiatedTransportFormat}")
+            appendLine("  supportedPreviewSizes=$supportedSizesText")
             appendLine(
-                "  uvcFrame=${state.frameMetadata.width}x${state.frameMetadata.height} " +
-                    "format=${state.frameMetadata.formatLabel} bytes=${state.frameMetadata.byteCount}"
+                "  uvcFrame=${frame.width}x${frame.height} " +
+                    "decodedFormat=${frame.decodedPixelFormat} bytes=${frame.byteCount}"
             )
             appendLine(
-                "  uvcReceivedFps=${String.format(Locale.US, "%.1f", state.frameMetadata.receivedFps)} " +
-                    "uvcReceivedCount=${state.frameMetadata.receivedFrameCount}"
+                "  uvcValidFrames=${frame.validFrameCount} invalidFrames=${frame.invalidFrameCount} " +
+                    "receivedFps=${String.format(Locale.US, "%.1f", frame.receivedFps)} " +
+                    "timeSinceLastValidMs=${frame.timeSinceLastValidFrameMs ?: "N/A"}"
             )
-            appendLine("  uvcBufferOwnership=${state.frameMetadata.ownershipNote}")
-            appendLine("  uvcStatus=${state.statusMessage} error=${state.lastError ?: "None"}")
+            if (frame.lastInvalidFrameReason != null) {
+                appendLine("  lastInvalidFrame=${frame.lastInvalidFrameReason}")
+            }
+            appendLine("  uvcBufferOwnership=${frame.ownershipNote}")
+            appendLine("  uvcStatus=${state.statusMessage} stalled=${state.isStreamStalled} error=${state.lastError ?: "None"}")
         }
     }
 }

@@ -6,8 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -21,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -54,8 +59,9 @@ import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.camera.uvc.DirectUvcBridgeFactory
+import com.bibin.visioneye.camera.uvc.UvcCapabilityResolver
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
-import com.bibin.visioneye.camera.uvc.UvcRequestedResolution
+import com.bibin.visioneye.camera.uvc.UvcResolution
 import com.bibin.visioneye.camera.uvc.UvcSessionState
 import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
 import com.bibin.visioneye.ui.components.VisionErrorState
@@ -97,12 +103,33 @@ fun CameraTestScreen(
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
     var selectedExternalId by remember { mutableStateOf<String?>(null) }
     var selectedProfile by remember { mutableStateOf(CameraUseCaseProfile.PREVIEW_AND_ANALYSIS) }
-    var selectedUvcResolution by remember { mutableStateOf(UvcRequestedResolution.VGA_640X480) }
+    var selectedUvcResolution by remember { mutableStateOf(UvcResolution.DEFAULT_CONSERVATIVE) }
     var enableObjectDetection by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var reportCopied by remember { mutableStateOf(false) }
     var hasCameraPermission by remember {
         mutableStateOf(cameraController.checkCameraPermission())
+    }
+
+    LaunchedEffect(usbDiagnostics.lastUpdatedAtMs) {
+        directUvcBridge.refreshDevices()
+    }
+
+    LaunchedEffect(uvcState.supportedResolutions, uvcState.requestedResolution) {
+        val allowed = UvcCapabilityResolver.selectableResolutions(uvcState)
+        if (allowed.none { it.width == selectedUvcResolution.width && it.height == selectedUvcResolution.height }) {
+            selectedUvcResolution = if (allowed.any {
+                    it.width == uvcState.requestedResolution.width && it.height == uvcState.requestedResolution.height
+                }
+            ) {
+                uvcState.requestedResolution
+            } else {
+                allowed.firstOrNull {
+                    it.width == UvcResolution.DEFAULT_CONSERVATIVE.width &&
+                        it.height == UvcResolution.DEFAULT_CONSERVATIVE.height
+                } ?: allowed.last()
+            }
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -214,10 +241,10 @@ fun CameraTestScreen(
             onSelectExternalId = { selectedExternalId = it }
         )
 
-        // 5. Guidance if CameraX cannot use the connected webcam
+        // 5. Direct UVC guidance if CameraX cannot use the connected webcam
         val externalBlocked = (usbDiagnostics.hasVideoClassDevice || hardwareSnapshot.externalCamera2Ids.isNotEmpty()) &&
             hardwareSnapshot.externalCameraXIds.isEmpty()
-        if (externalBlocked || (selectedSource == CameraSourceType.EXTERNAL_USB && cameraState is CameraState.Error)) {
+        if (externalBlocked && selectedSource != CameraSourceType.DIRECT_UVC) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
@@ -231,13 +258,17 @@ fun CameraTestScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Next step if CameraX does not support this webcam",
+                        text = "CameraX external support unavailable",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.primaryAction,
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
-                        text = "Required follow-up path: direct USB UVC streaming (if hardware supports UVC), common camera-frame abstraction, conversion to existing AI preprocessing input, and separate still capture handling for OCR.",
+                        text = if (uvcState.isSupportedInBuild) {
+                            "This webcam is visible over USB host but not exposed through CameraX on this phone. Select USB webcam (Direct UVC) below to test direct UVC video streaming."
+                        } else {
+                            "This webcam is visible over USB host but not exposed through CameraX on this phone. Direct UVC diagnostics are enabled in debug builds only."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.primaryText
                     )
@@ -282,9 +313,9 @@ fun CameraTestScreen(
             onSelectUvcResolution = { newRes ->
                 selectedUvcResolution = newRes
                 if (selectedSource == CameraSourceType.DIRECT_UVC &&
-                    uvcState.sessionState == UvcSessionState.STREAMING
+                    uvcState.sessionState.isConnectingOrActive
                 ) {
-                    directUvcBridge.startPreview(newRes)
+                    directUvcBridge.selectResolution(newRes)
                 }
             }
         )
@@ -299,7 +330,7 @@ fun CameraTestScreen(
             )
         } else {
             val startSubtitle = if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                "${selectedSource.displayName} • ${selectedUvcResolution.label}"
+                "${selectedSource.displayName} • ${selectedUvcResolution.displayLabel}"
             } else {
                 "${selectedSource.displayName} • ${selectedProfile.displayName}"
             }
@@ -310,12 +341,26 @@ fun CameraTestScreen(
                 onClick = { startSelectedPreview() }
             )
 
-            if (selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.hasUsbPermission) {
+            if (selectedSource == CameraSourceType.DIRECT_UVC &&
+                uvcState.activeDevice != null &&
+                !uvcState.hasUsbPermission
+            ) {
                 VisionSecondaryButton(
                     text = "Request UVC USB permission",
                     subtitle = uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "Tap when webcam is attached via OTG",
                     iconType = VisionIconType.RETRY,
                     onClick = { directUvcBridge.requestUsbPermission() }
+                )
+            }
+
+            if (selectedSource == CameraSourceType.DIRECT_UVC &&
+                (uvcState.sessionState == UvcSessionState.DISCONNECTED || uvcState.sessionState == UvcSessionState.ERROR)
+            ) {
+                VisionSecondaryButton(
+                    text = "Retry UVC connection",
+                    subtitle = "Re-check USB device, permission, and open UVC stream",
+                    iconType = VisionIconType.RETRY,
+                    onClick = { directUvcBridge.retryConnection() }
                 )
             }
 
@@ -355,12 +400,58 @@ fun CameraTestScreen(
                         .fillMaxWidth()
                         .height(240.dp)
                         .clip(RoundedCornerShape(10.dp))
+                        .background(colors.background)
                 ) {
                     if (selectedSource == CameraSourceType.DIRECT_UVC) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx -> directUvcBridge.createPreviewView(ctx) }
                         )
+                        if (!uvcState.sessionState.isLiveVideoActive) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.surfaceElevated)
+                                    .padding(16.dp)
+                                    .semantics(mergeDescendants = true) {},
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = when (uvcState.sessionState) {
+                                            UvcSessionState.DISCONNECTED -> "USB webcam disconnected"
+                                            UvcSessionState.PERMISSION_REQUIRED -> "USB permission required"
+                                            UvcSessionState.WAITING_USB_PERMISSION -> "Waiting for USB permission"
+                                            UvcSessionState.CONNECTING -> "Opening UVC stream..."
+                                            UvcSessionState.WAITING_FOR_FIRST_FRAME -> "Waiting for first valid frame..."
+                                            UvcSessionState.ERROR -> uvcState.statusMessage
+                                            UvcSessionState.DEVICE_DETECTED -> "UVC webcam ready — press Start preview"
+                                            UvcSessionState.IDLE -> "Direct UVC preview stopped"
+                                            UvcSessionState.UNSUPPORTED_IN_BUILD -> "Debug build required for Direct UVC"
+                                            UvcSessionState.STREAMING -> "Streaming"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (uvcState.sessionState == UvcSessionState.DISCONNECTED ||
+                                            uvcState.sessionState == UvcSessionState.ERROR
+                                        ) {
+                                            colors.emergencyAccent
+                                        } else {
+                                            colors.primaryText
+                                        },
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = "No live video frames active; previous frame buffer cleared.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.supportingText,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -398,7 +489,7 @@ fun CameraTestScreen(
                     text = if (enableObjectDetection) "Test object detection: On" else "Test object detection: Off",
                     subtitle = when {
                         selectedSource == CameraSourceType.DIRECT_UVC ->
-                            "Out of scope for this Direct UVC feasibility step; inspecting UVC stream and raw frame metadata only"
+                            "Disabled for Direct UVC stream diagnostics in this phase"
                         !canTestDetection -> "Unavailable in Preview only profile"
                         enableObjectDetection && activeSession.awaitingFreshFrameForDetection ->
                             "Waiting for fresh analysis frames before starting alerts"
@@ -427,8 +518,8 @@ fun CameraTestScreen(
                     "Direct UVC error"
                 },
                 message = uvcState.lastError ?: uvcState.statusMessage,
-                retryLabel = "Retry UVC preview",
-                onRetry = { startSelectedPreview(CameraSourceType.DIRECT_UVC) }
+                retryLabel = "Retry UVC connection",
+                onRetry = { directUvcBridge.retryConnection() }
             )
         } else if (cameraState is CameraState.Error || activeSession.isDisconnected) {
             val errMsg = (cameraState as? CameraState.Error)?.message
@@ -479,23 +570,16 @@ private fun FeasibilityStatusSection(
 ) {
     val (bannerText, severity) = if (selectedSource == CameraSourceType.DIRECT_UVC) {
         when (uvcState.sessionState) {
-            UvcSessionState.STREAMING -> {
-                val msg = if (uvcState.frameMetadata.receivedFrameCount > 0L) {
-                    "Direct UVC frames received (${uvcState.frameMetadata.receivedFrameCount})"
-                } else {
-                    "Direct UVC preview active (waiting for frame callback)"
-                }
-                msg to if (uvcState.frameMetadata.receivedFrameCount > 0L) {
-                    VisionStatusSeverity.SUCCESS
-                } else {
-                    VisionStatusSeverity.ACTIVE
-                }
-            }
+            UvcSessionState.STREAMING ->
+                "Direct UVC streaming (${uvcState.frameMetadata.validFrameCount} valid frames)" to VisionStatusSeverity.SUCCESS
+            UvcSessionState.WAITING_FOR_FIRST_FRAME,
             UvcSessionState.CONNECTING,
-            UvcSessionState.WAITING_USB_PERMISSION -> uvcState.statusMessage to VisionStatusSeverity.ACTIVE
+            UvcSessionState.WAITING_USB_PERMISSION,
+            UvcSessionState.DEVICE_DETECTED -> uvcState.statusMessage to VisionStatusSeverity.ACTIVE
             UvcSessionState.ERROR,
             UvcSessionState.DISCONNECTED -> (uvcState.lastError ?: uvcState.statusMessage) to VisionStatusSeverity.ERROR
-            UvcSessionState.UNSUPPORTED_IN_BUILD -> uvcState.statusMessage to VisionStatusSeverity.WARNING
+            UvcSessionState.PERMISSION_REQUIRED,
+            UvcSessionState.UNSUPPORTED_IN_BUILD,
             UvcSessionState.IDLE -> uvcState.statusMessage to VisionStatusSeverity.WARNING
         }
     } else {
@@ -763,11 +847,11 @@ private fun SourceSelectionSection(
     selectedSource: CameraSourceType,
     hardwareSnapshot: CameraHardwareSnapshot,
     selectedProfile: CameraUseCaseProfile,
-    selectedUvcResolution: UvcRequestedResolution,
+    selectedUvcResolution: UvcResolution,
     uvcState: UvcDiagnosticState,
     onSelectSource: (CameraSourceType) -> Unit,
     onSelectProfile: (CameraUseCaseProfile) -> Unit,
-    onSelectUvcResolution: (UvcRequestedResolution) -> Unit
+    onSelectUvcResolution: (UvcResolution) -> Unit
 ) {
     val colors = VisionEyeTheme.colors
     val hasExternalCameraX = hardwareSnapshot.externalCameraXIds.isNotEmpty()
@@ -822,16 +906,22 @@ private fun SourceSelectionSection(
             )
 
             if (selectedSource == CameraSourceType.DIRECT_UVC) {
+                val resolutionOptions = UvcCapabilityResolver.selectableResolutions(uvcState)
+                val capabilitiesKnown = uvcState.supportedResolutions.isNotEmpty()
                 Text(
-                    text = "Direct UVC target resolution",
+                    text = if (capabilitiesKnown) {
+                        "Supported UVC resolutions (${resolutionOptions.size})"
+                    } else {
+                        "Initial UVC resolution (device capabilities queried on open)"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.primaryAction
                 )
 
-                UvcRequestedResolution.entries.forEach { res ->
+                resolutionOptions.forEach { res ->
                     SourceOptionButton(
-                        label = res.label,
-                        selected = selectedUvcResolution == res,
+                        label = res.displayLabel,
+                        selected = selectedUvcResolution.width == res.width && selectedUvcResolution.height == res.height,
                         enabled = uvcState.isSupportedInBuild,
                         onClick = { onSelectUvcResolution(res) }
                     )
@@ -938,10 +1028,18 @@ private fun DiagnosticMetricsSection(
             )
 
             if (selectedSource == CameraSourceType.DIRECT_UVC) {
+                val frame = uvcState.frameMetadata
+                val isLive = uvcState.sessionState.isLiveVideoActive
+                val supportedSizesText = if (uvcState.supportedResolutions.isEmpty()) {
+                    "Not yet discovered"
+                } else {
+                    uvcState.supportedResolutions.joinToString(", ") { it.sizeKey }
+                }
                 MetricLine("Direct UVC state", uvcState.sessionState.label)
                 MetricLine(
                     "UVC device",
-                    uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "None"
+                    uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "None",
+                    forceVertical = true
                 )
                 MetricLine(
                     "UVC VID / PID",
@@ -952,30 +1050,49 @@ private fun DiagnosticMetricsSection(
                     }
                 )
                 MetricLine("UVC USB permission", if (uvcState.hasUsbPermission) "Granted" else "Not granted")
-                MetricLine(
-                    "Requested resolution",
-                    "${uvcState.requestedResolution.width} x ${uvcState.requestedResolution.height}"
-                )
-                MetricLine("Negotiated stream", uvcState.negotiatedResolutionLabel)
+                MetricLine("Requested resolution", uvcState.requestedResolutionLabel)
+                MetricLine("Negotiated resolution", uvcState.negotiatedResolutionLabel)
                 MetricLine(
                     "Supported UVC sizes",
-                    uvcState.supportedPreviewSizes.take(5).ifEmpty { listOf("Unqueried") }.joinToString(", ")
+                    supportedSizesText,
+                    forceVertical = true
                 )
+                MetricLine("Requested transport", uvcState.requestedTransportFormat)
                 MetricLine(
-                    "UVC callback frame",
-                    if (uvcState.frameMetadata.width > 0 && uvcState.frameMetadata.height > 0) {
-                        "${uvcState.frameMetadata.width} x ${uvcState.frameMetadata.height} (${uvcState.frameMetadata.formatLabel}, ${uvcState.frameMetadata.byteCount} B)"
+                    "Negotiated transport",
+                    uvcState.negotiatedTransportFormat,
+                    forceVertical = true
+                )
+                MetricLine("Decoded pixel format", frame.decodedPixelFormat)
+                MetricLine("Valid frames", frame.validFrameCount.toString())
+                MetricLine("Invalid frames", frame.invalidFrameCount.toString())
+                MetricLine(
+                    "Received FPS",
+                    if (isLive) {
+                        "${String.format(Locale.US, "%.1f", frame.receivedFps)} FPS"
                     } else {
-                        "Waiting"
+                        "0.0 FPS"
                     }
                 )
                 MetricLine(
-                    "UVC received FPS",
-                    "${String.format(Locale.US, "%.1f", uvcState.frameMetadata.receivedFps)} FPS (${uvcState.frameMetadata.receivedFrameCount} frames)"
+                    "Frame buffer size",
+                    if (isLive && frame.byteCount > 0) {
+                        "${frame.byteCount} B (${frame.width} x ${frame.height})"
+                    } else {
+                        "0 B"
+                    }
                 )
-                MetricLine("Last UVC error", uvcState.lastError ?: "None")
+                MetricLine(
+                    "Time since last valid frame",
+                    frame.timeSinceLastValidFrameMs?.let { "$it ms" } ?: "Unavailable"
+                )
+                MetricLine(
+                    "Last UVC error",
+                    uvcState.lastError ?: "None",
+                    forceVertical = (uvcState.lastError?.length ?: 0) > 20
+                )
                 Text(
-                    text = "Buffer ownership: ${uvcState.frameMetadata.ownershipNote}",
+                    text = "Buffer ownership: ${frame.ownershipNote}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.supportingText
                 )
@@ -1024,25 +1141,68 @@ private fun DiagnosticMetricsSection(
 }
 
 @Composable
-private fun MetricLine(label: String, value: String) {
+private fun MetricLine(
+    label: String,
+    value: String,
+    forceVertical: Boolean = false
+) {
     val colors = VisionEyeTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    val fontScale = LocalConfiguration.current.fontScale
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.supportingText,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.primaryText,
-            fontWeight = FontWeight.SemiBold
-        )
+        val useVertical = forceVertical ||
+            fontScale >= 1.15f ||
+            maxWidth < 340.dp ||
+            value.length > 22 ||
+            label.length > 24
+
+        if (useVertical) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryText,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText,
+                    modifier = Modifier.weight(0.48f)
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryText,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(0.52f)
+                )
+            }
+        }
     }
 }
 

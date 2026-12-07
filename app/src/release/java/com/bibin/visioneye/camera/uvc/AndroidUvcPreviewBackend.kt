@@ -25,6 +25,8 @@ private class ReleaseNoOpUvcBridge : DirectUvcBridge {
     override fun stopMonitoring() = Unit
     override fun refreshDevices() = Unit
     override fun requestUsbPermission(): Boolean = false
-    override fun startPreview(requestedResolution: UvcRequestedResolution) = Unit
+    override fun startPreview(requestedResolution: UvcResolution) = Unit
+    override fun selectResolution(resolution: UvcResolution) = Unit
+    override fun retryConnection() = Unit
     override fun stopPreview() = Unit
 }
