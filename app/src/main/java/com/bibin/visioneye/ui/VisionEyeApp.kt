@@ -9,12 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.bibin.visioneye.BuildConfig
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.core.mode.ModeManager
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.emergency.EmergencyController
 import com.bibin.visioneye.navigation.NavigationController
 import com.bibin.visioneye.ui.screens.CameraAssistanceScreen
+import com.bibin.visioneye.ui.screens.CameraTestScreen
 import com.bibin.visioneye.ui.screens.EnrollPersonScreen
 import com.bibin.visioneye.ui.screens.MainScreen
 import com.bibin.visioneye.ui.screens.ManagePeopleScreen
@@ -42,17 +44,20 @@ fun VisionEyeApp(
     var isCameraActive by rememberSaveable { mutableStateOf(false) }
     var isEnrollingPerson by rememberSaveable { mutableStateOf(false) }
     var isManagingPeople by rememberSaveable { mutableStateOf(false) }
+    var isCameraTestOpen by rememberSaveable { mutableStateOf(false) }
     var returnToSavedPeopleAfterEnroll by rememberSaveable { mutableStateOf(false) }
     var returnToPeopleCameraAfterManage by rememberSaveable { mutableStateOf(false) }
 
     fun navigateHome() {
         cameraController.stopPersonEnrollment()
+        cameraController.stopDiagnosticPreview()
         cameraController.stopCamera()
         navigationController.deactivate()
         emergencyController.deactivate()
         isEnrollingPerson = false
         isManagingPeople = false
         isCameraActive = false
+        isCameraTestOpen = false
         returnToSavedPeopleAfterEnroll = false
         returnToPeopleCameraAfterManage = false
         modeManager.setMode(VisionMode.NAVIGATE)
@@ -64,6 +69,15 @@ fun VisionEyeApp(
             color = VisionEyeTheme.colors.background
         ) {
             when {
+                BuildConfig.DEBUG && isCameraTestOpen -> {
+                    CameraTestScreen(
+                        cameraController = cameraController,
+                        onBack = {
+                            cameraController.stopDiagnosticPreview()
+                            isCameraTestOpen = false
+                        }
+                    )
+                }
                 isEnrollingPerson -> {
                     EnrollPersonScreen(
                         cameraController = cameraController,
@@ -184,6 +198,15 @@ fun VisionEyeApp(
                                 returnToPeopleCameraAfterManage = false
                                 isManagingPeople = true
                             }
+                        },
+                        onOpenCameraTest = if (BuildConfig.DEBUG) {
+                            {
+                                if (!isCameraTestOpen) {
+                                    isCameraTestOpen = true
+                                }
+                            }
+                        } else {
+                            null
                         },
                         voiceController = voiceController
                     )

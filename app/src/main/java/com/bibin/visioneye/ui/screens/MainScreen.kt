@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.bibin.visioneye.BuildConfig
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.ui.components.VisionIconType
 import com.bibin.visioneye.ui.components.VisionModeCard
@@ -136,6 +137,7 @@ fun MainScreen(
     onStartPeopleMode: () -> Unit = {},
     onSavePerson: () -> Unit = {},
     onManagePeople: () -> Unit = {},
+    onOpenCameraTest: (() -> Unit)? = null,
     voiceController: VoiceController? = null,
     modifier: Modifier = Modifier
 ) {
@@ -319,6 +321,16 @@ fun MainScreen(
 
     if (showHelpDialog) {
         VisionHelpDialog(
+            onOpenCameraTest = if (BuildConfig.DEBUG) {
+                onOpenCameraTest?.let { callback ->
+                    {
+                        showHelpDialog = false
+                        callback()
+                    }
+                }
+            } else {
+                null
+            },
             onDismiss = { showHelpDialog = false }
         )
     }
@@ -330,6 +342,7 @@ fun MainScreen(
  */
 @Composable
 private fun VisionHelpDialog(
+    onOpenCameraTest: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val colors = VisionEyeTheme.colors
@@ -390,6 +403,22 @@ private fun VisionHelpDialog(
                     title = "Emergency SOS",
                     detail = "Opens emergency controls and countdown confirmation before sending SMS. Opening Emergency SOS from Home never sends an alert automatically. Voice: \"SOS\"."
                 )
+
+                if (BuildConfig.DEBUG && onOpenCameraTest != null) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.divider)
+                    Text(
+                        text = "Developer diagnostics (Debug only)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.primaryAction,
+                        fontWeight = FontWeight.Bold
+                    )
+                    VisionSecondaryButton(
+                        text = "Camera Test",
+                        subtitle = "Check USB webcam and CameraX compatibility",
+                        iconType = VisionIconType.OBSTACLE_DETECTION,
+                        onClick = onOpenCameraTest
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 

@@ -554,7 +554,7 @@ private fun CameraPermissionScreen(
  * Low-vision and development bounding-box overlay preserving coordinate mapping.
  */
 @Composable
-private fun DetectionOverlay(
+internal fun DetectionOverlay(
     detections: List<Detection>,
     streamWidth: Int,
     streamHeight: Int,

@@ -3,9 +3,12 @@ package com.bibin.visioneye.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.hardware.camera2.CameraManager as PlatformCamera2Manager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -22,6 +25,13 @@ import com.bibin.visioneye.ai.ObjectDetector
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
 import com.bibin.visioneye.ai.YoloV8Detector
+import com.bibin.visioneye.camera.external.CameraHardwareInspector
+import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
+import com.bibin.visioneye.camera.external.CameraSourceType
+import com.bibin.visioneye.camera.external.CameraUseCaseProfile
+import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.usb.UsbDiagnosticsMonitor
+import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyCoordinator
 import com.bibin.visioneye.currency.CurrencyState
@@ -32,22 +42,17 @@ import com.bibin.visioneye.read.ReadState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Concrete CameraX-backed controller for the VisionEye camera subsystem.
  *
- * Responsibilities:
- * - Camera initialization & lifecycle binding
- * - Camera runtime permission checking
- * - Rear-camera enforcement
- * - Dedicated background thread for [ImageAnalysis]
- * - Frame throttling (~5 FPS) via [FrameScheduler] to prevent accumulating delayed work
- * - Pluggable [ObjectDetector] integration (active only in [VisionMode.NAVIGATE])
- * - On-device English text reading pipeline via [ReadCoordinator] (active in [VisionMode.READ])
- * - High-resolution capture via [ImageCapture] for READ mode OCR
- * - Clean unbinding and resource cleanup on mode change or user exit
+ * Defaults strictly to [CameraSelector.DEFAULT_BACK_CAMERA] with [CameraUseCaseProfile.FULL_THREE_USE_CASES]
+ * for all production assistance modes, while providing reversible source selection and diagnostics for
+ * debug USB external-camera feasibility verification.
  */
 class CameraManager(
     private val context: Context,
@@ -62,6 +67,8 @@ class CameraManager(
 ) : CameraController {
 
     private val appContext: Context = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val bindingGeneration = AtomicLong(0L)
 
     private val _state = MutableStateFlow<CameraState>(CameraState.Idle)
     override val state: StateFlow<CameraState> = _state.asStateFlow()
@@ -106,9 +113,84 @@ class CameraManager(
     override val enrollmentState: StateFlow<com.bibin.visioneye.people.EnrollmentState> =
         enrollmentCoordinator.enrollmentState
 
+    private val hardwareInspector = CameraHardwareInspector(appContext)
+    private val platformCamera2Manager: PlatformCamera2Manager? =
+        appContext.getSystemService(Context.CAMERA_SERVICE) as? PlatformCamera2Manager
+
+    private val usbMonitor = UsbDiagnosticsMonitor(appContext) {
+        mainHandler.post { refreshCameraDiagnostics() }
+    }
+
+    override val usbDiagnostics: StateFlow<UsbHostDiagnosticSnapshot> = usbMonitor.snapshot
+
+    private val _cameraHardwareSnapshot = MutableStateFlow(CameraHardwareSnapshot())
+    override val cameraHardwareSnapshot: StateFlow<CameraHardwareSnapshot> =
+        _cameraHardwareSnapshot.asStateFlow()
+
+    private val _activeSessionInfo = MutableStateFlow(ActiveCameraSessionInfo())
+    override val activeSessionInfo: StateFlow<ActiveCameraSessionInfo> =
+        _activeSessionInfo.asStateFlow()
+
+    private val _externalFeasibilityState = MutableStateFlow(ExternalCameraFeasibilityState.USB_DEVICE_NOT_DETECTED)
+    override val externalFeasibilityState: StateFlow<ExternalCameraFeasibilityState> =
+        _externalFeasibilityState.asStateFlow()
+
+    @Volatile
+    private var isDiagnosticSessionActive = false
+    @Volatile
+    private var diagnosticSource: CameraSourceType = CameraSourceType.PHONE_BACK
+    @Volatile
+    private var diagnosticExternalCameraId: String? = null
+    @Volatile
+    private var diagnosticProfile: CameraUseCaseProfile = CameraUseCaseProfile.PREVIEW_AND_ANALYSIS
+    @Volatile
+    private var diagnosticObjectDetectionRequested = false
+    @Volatile
+    private var isCamera2CallbackRegistered = false
+
+    private val camera2AvailabilityCallback = object : PlatformCamera2Manager.AvailabilityCallback() {
+        override fun onCameraAvailable(cameraId: String) {
+            mainHandler.post { refreshCameraDiagnostics() }
+        }
+
+        override fun onCameraUnavailable(cameraId: String) {
+            mainHandler.post {
+                val active = _activeSessionInfo.value
+                if (isDiagnosticSessionActive &&
+                    active.isExternalActive &&
+                    active.activeCameraId == cameraId
+                ) {
+                    handleExternalCameraDisconnected(cameraId)
+                } else {
+                    refreshCameraDiagnostics()
+                }
+            }
+        }
+    }
+
     private var _isEnrollmentActive: Boolean = false
     override val isEnrollmentActive: Boolean
         get() = _isEnrollmentActive
+
+    private var currentActiveMode: VisionMode = VisionMode.NAVIGATE
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var currentLifecycleOwner: LifecycleOwner? = null
+    private var currentSurfaceProvider: Preview.SurfaceProvider? = null
+    private var imageAnalysis: ImageAnalysis? = null
+    private var imageCapture: ImageCapture? = null
+
+    init {
+        readCoordinator.captureProvider = { onSuccess, onError ->
+            captureImage(onSuccess, onError)
+        }
+        frameDispatcher.onFirstFrameReceivedListener = {
+            mainHandler.post {
+                onFirstDiagnosticOrSessionFrameArrived()
+            }
+        }
+    }
 
     override fun startPersonEnrollment(name: String) {
         _isEnrollmentActive = true
@@ -143,21 +225,6 @@ class CameraManager(
         Log.d(TAG, "stopPersonEnrollment: restored analyzer for mode $currentActiveMode.")
     }
 
-    private var currentActiveMode: VisionMode = VisionMode.NAVIGATE
-
-    private var cameraProvider: ProcessCameraProvider? = null
-    private var camera: Camera? = null
-    private var currentLifecycleOwner: LifecycleOwner? = null
-    private var currentSurfaceProvider: Preview.SurfaceProvider? = null
-    private var imageAnalysis: ImageAnalysis? = null
-    private var imageCapture: ImageCapture? = null
-
-    init {
-        readCoordinator.captureProvider = { onSuccess, onError ->
-            captureImage(onSuccess, onError)
-        }
-    }
-
     override val hasPermission: Boolean
         get() = checkCameraPermission()
 
@@ -176,6 +243,192 @@ class CameraManager(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
     ) {
+        isDiagnosticSessionActive = false
+        diagnosticObjectDetectionRequested = false
+        bindCameraInternal(
+            lifecycleOwner = lifecycleOwner,
+            surfaceProvider = surfaceProvider,
+            source = CameraSourceType.PHONE_BACK,
+            externalCameraId = null,
+            profile = CameraUseCaseProfile.FULL_THREE_USE_CASES,
+            isDiagnostic = false,
+            enableObjectDetection = false
+        )
+    }
+
+    override fun startDiagnosticMonitoring() {
+        usbMonitor.startMonitoring()
+        if (!isCamera2CallbackRegistered) {
+            try {
+                platformCamera2Manager?.registerAvailabilityCallback(camera2AvailabilityCallback, mainHandler)
+                isCamera2CallbackRegistered = true
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to register Camera2 AvailabilityCallback", t)
+            }
+        }
+        refreshCameraDiagnostics()
+    }
+
+    override fun stopDiagnosticMonitoring() {
+        stopDiagnosticPreview()
+        usbMonitor.stopMonitoring()
+        if (isCamera2CallbackRegistered) {
+            try {
+                platformCamera2Manager?.unregisterAvailabilityCallback(camera2AvailabilityCallback)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error unregistering Camera2 AvailabilityCallback", t)
+            } finally {
+                isCamera2CallbackRegistered = false
+            }
+        }
+    }
+
+    override fun refreshCameraDiagnostics() {
+        val usbSnap = usbMonitor.refresh()
+        val cachedProvider = cameraProvider
+        if (cachedProvider != null) {
+            updateHardwareAndFeasibilitySnapshot(usbSnap, cachedProvider)
+            return
+        }
+
+        // Update Camera2 immediately even before ProcessCameraProvider resolves
+        _cameraHardwareSnapshot.value = hardwareInspector.inspect(null)
+        recomputeFeasibility()
+
+        val future = ProcessCameraProvider.getInstance(appContext)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+                updateHardwareAndFeasibilitySnapshot(usbMonitor.snapshot.value, provider)
+            } catch (t: Throwable) {
+                Log.w(TAG, "ProcessCameraProvider unavailable during inspection", t)
+                _cameraHardwareSnapshot.value = hardwareInspector.inspect(null).copy(
+                    inspectionError = "CameraX provider error: ${t.localizedMessage ?: t.javaClass.simpleName}"
+                )
+                recomputeFeasibility()
+            }
+        }, ContextCompat.getMainExecutor(appContext))
+    }
+
+    override fun requestUsbDevicePermission(deviceName: String): Boolean {
+        return usbMonitor.requestPermission(deviceName)
+    }
+
+    override fun startDiagnosticPreview(
+        lifecycleOwner: LifecycleOwner,
+        surfaceProvider: Preview.SurfaceProvider?,
+        source: CameraSourceType,
+        externalCameraId: String?,
+        profile: CameraUseCaseProfile,
+        enableObjectDetection: Boolean
+    ) {
+        // Release previous active camera cleanly before switching source or profile
+        releaseCurrentBindingsOnly()
+
+        isDiagnosticSessionActive = true
+        diagnosticSource = source
+        diagnosticExternalCameraId = externalCameraId
+        diagnosticProfile = profile
+        diagnosticObjectDetectionRequested = enableObjectDetection && profile != CameraUseCaseProfile.PREVIEW_ONLY
+
+        _activeSessionInfo.value = ActiveCameraSessionInfo(
+            selectedSource = source,
+            requestedCameraId = externalCameraId,
+            activeCameraId = null,
+            activeLensFacingLabel = "Binding...",
+            useCaseProfile = profile,
+            isExternalActive = false,
+            isDisconnected = false,
+            isDiagnosticObjectDetectionEnabled = diagnosticObjectDetectionRequested,
+            awaitingFreshFrameForDetection = diagnosticObjectDetectionRequested,
+            lastError = null
+        )
+
+        bindCameraInternal(
+            lifecycleOwner = lifecycleOwner,
+            surfaceProvider = surfaceProvider,
+            source = source,
+            externalCameraId = externalCameraId,
+            profile = profile,
+            isDiagnostic = true,
+            enableObjectDetection = diagnosticObjectDetectionRequested
+        )
+    }
+
+    override fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {
+        if (!isDiagnosticSessionActive) return
+        val allowDetection = enabled && diagnosticProfile != CameraUseCaseProfile.PREVIEW_ONLY
+        diagnosticObjectDetectionRequested = allowDetection
+
+        if (!allowDetection) {
+            clearFrameAnalyzer()
+            yoloAnalyzer.reset()
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                isDiagnosticObjectDetectionEnabled = false,
+                awaitingFreshFrameForDetection = false
+            )
+            return
+        }
+
+        val hasFreshFrames = frameDispatcher.diagnostics.value.receivedFrameCount > 0L
+        if (_state.value is CameraState.Streaming && hasFreshFrames) {
+            setFrameAnalyzer(yoloAnalyzer)
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                isDiagnosticObjectDetectionEnabled = true,
+                awaitingFreshFrameForDetection = false
+            )
+        } else {
+            // Defer attaching YOLO & obstacle speech until at least 1 fresh frame arrives
+            clearFrameAnalyzer()
+            yoloAnalyzer.reset()
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                isDiagnosticObjectDetectionEnabled = true,
+                awaitingFreshFrameForDetection = true
+            )
+        }
+    }
+
+    override fun stopDiagnosticPreview() {
+        val wasDiagnostic = isDiagnosticSessionActive
+        isDiagnosticSessionActive = false
+        diagnosticObjectDetectionRequested = false
+        diagnosticSource = CameraSourceType.PHONE_BACK
+        diagnosticExternalCameraId = null
+        diagnosticProfile = CameraUseCaseProfile.FULL_THREE_USE_CASES
+        if (wasDiagnostic) {
+            stopCamera()
+            _activeSessionInfo.value = ActiveCameraSessionInfo()
+            recomputeFeasibility()
+        }
+    }
+
+    private fun onFirstDiagnosticOrSessionFrameArrived() {
+        val currentSession = _activeSessionInfo.value
+        if (isDiagnosticSessionActive &&
+            diagnosticObjectDetectionRequested &&
+            diagnosticProfile != CameraUseCaseProfile.PREVIEW_ONLY &&
+            _state.value is CameraState.Streaming
+        ) {
+            setFrameAnalyzer(yoloAnalyzer)
+            if (currentSession.awaitingFreshFrameForDetection) {
+                _activeSessionInfo.value = currentSession.copy(
+                    awaitingFreshFrameForDetection = false
+                )
+            }
+        }
+        recomputeFeasibility()
+    }
+
+    private fun bindCameraInternal(
+        lifecycleOwner: LifecycleOwner,
+        surfaceProvider: Preview.SurfaceProvider?,
+        source: CameraSourceType,
+        externalCameraId: String?,
+        profile: CameraUseCaseProfile,
+        isDiagnostic: Boolean,
+        enableObjectDetection: Boolean
+    ) {
         currentLifecycleOwner = lifecycleOwner
         if (surfaceProvider != null) {
             currentSurfaceProvider = surfaceProvider
@@ -184,36 +437,65 @@ class CameraManager(
         if (!checkCameraPermission()) {
             Log.w(TAG, "Cannot bind camera: CAMERA permission not granted")
             _state.value = CameraState.PermissionRequired()
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                selectedSource = source,
+                activeCameraId = null,
+                isExternalActive = false,
+                lastError = "Camera permission not granted"
+            )
+            recomputeFeasibility()
             return
         }
 
+        val generation = bindingGeneration.incrementAndGet()
         _state.value = CameraState.Initializing
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(appContext)
         cameraProviderFuture.addListener({
+            // Guard against stale async callbacks when user switched source or stopped before init completed
+            if (generation != bindingGeneration.get()) {
+                Log.d(TAG, "Ignoring stale camera binding callback (gen=$generation)")
+                return@addListener
+            }
+
             try {
                 val provider = cameraProviderFuture.get()
                 cameraProvider = provider
+                updateHardwareAndFeasibilitySnapshot(usbMonitor.snapshot.value, provider)
 
-                // Verify rear camera availability
-                if (!provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                    val errorMsg = "Rear-facing camera not found on this device."
-                    Log.e(TAG, errorMsg)
-                    _state.value = CameraState.Error(errorMsg)
-                    return@addListener
+                val selector: CameraSelector
+                var resolvedExternalId: String? = null
+                if (source == CameraSourceType.EXTERNAL_USB) {
+                    val availableExternalIds = _cameraHardwareSnapshot.value.externalCameraXIds
+                    resolvedExternalId = externalCameraId ?: availableExternalIds.firstOrNull()
+                    if (resolvedExternalId == null) {
+                        val err = "USB webcam is not exposed through CameraX on this device."
+                        failBindingWithoutFallback(source, null, profile, err)
+                        return@addListener
+                    }
+                    selector = CameraHardwareInspector.buildSelectorForCameraId(resolvedExternalId)
+                    if (!provider.hasCamera(selector)) {
+                        val err = "Selected external CameraX device (id=$resolvedExternalId) is not available."
+                        failBindingWithoutFallback(source, resolvedExternalId, profile, err)
+                        return@addListener
+                    }
+                } else {
+                    if (!provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        val err = "Rear-facing camera not found on this device."
+                        failBindingWithoutFallback(source, null, profile, err)
+                        return@addListener
+                    }
+                    selector = CameraSelector.DEFAULT_BACK_CAMERA
                 }
 
-                // Reset analyzer and scheduler state for a clean pipeline
                 frameScheduler.reset()
                 frameDispatcher.resetDiagnostics()
 
-                // Unbind previous use cases before binding new ones
                 imageAnalysis?.clearAnalyzer()
                 provider.unbindAll()
 
                 val useCases = mutableListOf<UseCase>()
 
-                // 1. Live Preview Use Case
                 val preview = Preview.Builder()
                     .setTargetAspectRatio(AspectRatio.RATIO_4_3)
                     .build()
@@ -222,29 +504,42 @@ class CameraManager(
                 }
                 useCases.add(preview)
 
-                // 2. ImageAnalysis Use Case (Non-blocking latest-frame backpressure for YOLO inference)
-                val analysisUseCase = ImageAnalysis.Builder()
-                    .setTargetAspectRatio(AspectRatio.RATIO_4_3)
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
-                    .also { analysis ->
-                        analysis.setAnalyzer(analysisExecutor, frameDispatcher)
+                if (profile != CameraUseCaseProfile.PREVIEW_ONLY) {
+                    val analysisUseCase = ImageAnalysis.Builder()
+                        .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                        .build()
+                        .also { analysis ->
+                            analysis.setAnalyzer(analysisExecutor, frameDispatcher)
+                        }
+                    imageAnalysis = analysisUseCase
+                    useCases.add(analysisUseCase)
+                } else {
+                    imageAnalysis = null
+                }
+
+                if (profile == CameraUseCaseProfile.FULL_THREE_USE_CASES) {
+                    val captureUseCase = ImageCapture.Builder()
+                        .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
+                    imageCapture = captureUseCase
+                    useCases.add(captureUseCase)
+                } else {
+                    imageCapture = null
+                }
+
+                if (isDiagnostic) {
+                    // Start clean; only attach YOLO once fresh analysis frames are actually arriving
+                    clearFrameAnalyzer()
+                    yoloAnalyzer.reset()
+                    if (!enableObjectDetection) {
+                        readCoordinator.deactivate()
+                        currencyCoordinator.deactivate()
+                        peopleCoordinator.deactivate()
                     }
-                imageAnalysis = analysisUseCase
-                useCases.add(analysisUseCase)
-
-                // 3. ImageCapture Use Case (High-resolution capture for READ mode)
-                val captureUseCase = ImageCapture.Builder()
-                    .setTargetAspectRatio(AspectRatio.RATIO_4_3)
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-                imageCapture = captureUseCase
-                useCases.add(captureUseCase)
-
-                // Attach active frame analyzer based on enrollment state or mode
-                if (_isEnrollmentActive) {
-                    Log.d(TAG, "bindCamera: enrollment is active; preserving enrollment frame analyzer.")
+                } else if (_isEnrollmentActive) {
                     setFrameAnalyzer(enrollmentCoordinator.frameAnalyzer)
                 } else {
                     when (currentActiveMode) {
@@ -268,45 +563,153 @@ class CameraManager(
                     }
                 }
 
-                // Bind to Lifecycle with rear-facing camera selector
-                camera = provider.bindToLifecycle(
+                val boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     *useCases.toTypedArray()
                 )
 
+                val actualId = CameraHardwareInspector.extractCamera2Id(boundCamera.cameraInfo)
+                val actualFacing = boundCamera.cameraInfo.lensFacing
+                val isActualExternal = CameraHardwareInspector.isCameraXExternal(actualFacing)
+
+                if (source == CameraSourceType.EXTERNAL_USB && !isActualExternal) {
+                    provider.unbindAll()
+                    imageAnalysis?.clearAnalyzer()
+                    imageAnalysis = null
+                    imageCapture = null
+                    val err = "Refused silent fallback: bound camera (id=$actualId) is not external."
+                    failBindingWithoutFallback(source, resolvedExternalId, profile, err)
+                    return@addListener
+                }
+
+                camera = boundCamera
                 _state.value = CameraState.Streaming
-                Log.d(TAG, "Camera bound successfully to lifecycle with rear camera, 5 FPS ImageAnalysis & ImageCapture.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to bind CameraX use cases", e)
-                _state.value = CameraState.Error(
-                    message = "Camera binding failed: ${e.localizedMessage}",
-                    cause = e
+                _activeSessionInfo.value = ActiveCameraSessionInfo(
+                    selectedSource = source,
+                    requestedCameraId = resolvedExternalId,
+                    activeCameraId = actualId,
+                    activeLensFacingLabel = CameraHardwareInspector.cameraXLensFacingLabel(actualFacing),
+                    useCaseProfile = profile,
+                    isExternalActive = isActualExternal,
+                    isDisconnected = false,
+                    isDiagnosticObjectDetectionEnabled = isDiagnostic && enableObjectDetection,
+                    awaitingFreshFrameForDetection = isDiagnostic && enableObjectDetection,
+                    lastError = null
                 )
+                recomputeFeasibility()
+                Log.d(TAG, "Camera bound: source=$source id=$actualId profile=$profile")
+            } catch (t: Throwable) {
+                if (generation != bindingGeneration.get()) return@addListener
+                val err = "Camera binding failed (${profile.displayName}): ${t.localizedMessage ?: t.javaClass.simpleName}"
+                Log.e(TAG, err, t)
+                failBindingWithoutFallback(source, externalCameraId, profile, err, t)
             }
         }, ContextCompat.getMainExecutor(appContext))
     }
 
+    private fun failBindingWithoutFallback(
+        source: CameraSourceType,
+        requestedId: String?,
+        profile: CameraUseCaseProfile,
+        errorMsg: String,
+        cause: Throwable? = null
+    ) {
+        camera = null
+        imageAnalysis?.clearAnalyzer()
+        imageAnalysis = null
+        imageCapture = null
+        clearFrameAnalyzer()
+        yoloAnalyzer.reset()
+        _state.value = CameraState.Error(errorMsg, cause)
+        _activeSessionInfo.value = ActiveCameraSessionInfo(
+            selectedSource = source,
+            requestedCameraId = requestedId,
+            activeCameraId = null,
+            activeLensFacingLabel = "None",
+            useCaseProfile = profile,
+            isExternalActive = false,
+            isDisconnected = false,
+            isDiagnosticObjectDetectionEnabled = false,
+            awaitingFreshFrameForDetection = false,
+            lastError = errorMsg
+        )
+        recomputeFeasibility()
+    }
+
+    private fun handleExternalCameraDisconnected(cameraId: String) {
+        Log.w(TAG, "External USB camera disconnected during active session (id=$cameraId)")
+        val current = _activeSessionInfo.value
+        releaseCurrentBindingsOnly()
+        val msg = "External USB webcam disconnected (cameraId=$cameraId)"
+        _state.value = CameraState.Error(msg)
+        _activeSessionInfo.value = current.copy(
+            activeCameraId = null,
+            activeLensFacingLabel = "Disconnected",
+            isExternalActive = false,
+            isDisconnected = true,
+            isDiagnosticObjectDetectionEnabled = false,
+            awaitingFreshFrameForDetection = false,
+            lastError = msg
+        )
+        refreshCameraDiagnostics()
+    }
+
+    private fun updateHardwareAndFeasibilitySnapshot(
+        usbSnapshot: UsbHostDiagnosticSnapshot,
+        provider: ProcessCameraProvider?
+    ) {
+        _cameraHardwareSnapshot.value = hardwareInspector.inspect(provider)
+        recomputeFeasibility(usbSnapshot = usbSnapshot)
+    }
+
+    private fun recomputeFeasibility(
+        usbSnapshot: UsbHostDiagnosticSnapshot = usbMonitor.snapshot.value
+    ) {
+        val hw = _cameraHardwareSnapshot.value
+        val active = _activeSessionInfo.value
+        _externalFeasibilityState.value = CameraHardwareInspector.resolveExternalFeasibilityState(
+            usbSnapshot = usbSnapshot,
+            hardwareSnapshot = hw,
+            selectedSource = if (isDiagnosticSessionActive) diagnosticSource else active.selectedSource,
+            cameraState = _state.value,
+            frameDiagnostics = frameDispatcher.diagnostics.value,
+            isExternalActiveSession = active.isExternalActive
+        )
+    }
+
+    private fun releaseCurrentBindingsOnly() {
+        bindingGeneration.incrementAndGet()
+        clearFrameAnalyzer()
+        yoloAnalyzer.reset()
+        readCoordinator.deactivate()
+        currencyCoordinator.deactivate()
+        peopleCoordinator.deactivate()
+
+        imageAnalysis?.clearAnalyzer()
+        imageAnalysis = null
+        imageCapture = null
+        cameraProvider?.unbindAll()
+        camera = null
+        frameScheduler.reset()
+        frameDispatcher.resetDiagnostics()
+    }
+
     override fun unbindCamera() {
         try {
-            clearFrameAnalyzer()
-            yoloAnalyzer.reset()
-            readCoordinator.deactivate()
-            currencyCoordinator.deactivate()
-            peopleCoordinator.deactivate()
-
-            imageAnalysis?.clearAnalyzer()
-            imageAnalysis = null
-            imageCapture = null
-            cameraProvider?.unbindAll()
-            camera = null
+            releaseCurrentBindingsOnly()
             currentSurfaceProvider = null
-            frameScheduler.reset()
-            frameDispatcher.resetDiagnostics()
 
             if (_state.value is CameraState.Streaming || _state.value is CameraState.Initializing) {
                 _state.value = CameraState.Idle
             }
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                activeCameraId = null,
+                activeLensFacingLabel = "None",
+                isExternalActive = false,
+                awaitingFreshFrameForDetection = false
+            )
+            recomputeFeasibility()
             Log.d(TAG, "Camera unbind and analyzer release complete.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to unbind camera", e)
@@ -320,7 +723,18 @@ class CameraManager(
     override fun startCamera() {
         val owner = currentLifecycleOwner
         if (owner != null) {
-            bindCamera(owner, currentSurfaceProvider)
+            if (isDiagnosticSessionActive) {
+                startDiagnosticPreview(
+                    lifecycleOwner = owner,
+                    surfaceProvider = currentSurfaceProvider,
+                    source = diagnosticSource,
+                    externalCameraId = diagnosticExternalCameraId,
+                    profile = diagnosticProfile,
+                    enableObjectDetection = diagnosticObjectDetectionRequested
+                )
+            } else {
+                bindCamera(owner, currentSurfaceProvider)
+            }
         } else {
             Log.d(TAG, "startCamera requested with no active LifecycleOwner.")
         }
@@ -328,19 +742,12 @@ class CameraManager(
 
     override fun pauseCamera() {
         try {
-            clearFrameAnalyzer()
-            yoloAnalyzer.reset()
-            readCoordinator.deactivate()
-            currencyCoordinator.deactivate()
-            peopleCoordinator.deactivate()
-
-            imageAnalysis?.clearAnalyzer()
-            imageAnalysis = null
-            imageCapture = null
-            cameraProvider?.unbindAll()
-            camera = null
-            frameScheduler.reset()
+            releaseCurrentBindingsOnly()
             _state.value = CameraState.Paused
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                activeCameraId = null,
+                isExternalActive = false
+            )
             Log.d(TAG, "Camera paused.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pause camera", e)
@@ -370,9 +777,6 @@ class CameraManager(
         readCoordinator.capturePageNow()
     }
 
-    /**
-     * Configures the target analysis frames per second rate (default 5.0).
-     */
     fun setTargetAnalysisFps(fps: Double) {
         frameScheduler.targetFps = fps
     }
@@ -425,6 +829,9 @@ class CameraManager(
             Log.d(TAG, "onModeChanged ignored for active frame analyzer while face enrollment is in progress.")
             return
         }
+        if (isDiagnosticSessionActive) {
+            return
+        }
         when (newMode) {
             VisionMode.NAVIGATE -> {
                 readCoordinator.deactivate()
@@ -471,10 +878,67 @@ class CameraManager(
         }
     }
 
-    /**
-     * Cleanly shutdowns internal executors and detector. Call when application terminates.
-     */
+    override fun buildDiagnosticReport(): String {
+        val usb = usbMonitor.snapshot.value
+        val hw = _cameraHardwareSnapshot.value
+        val session = _activeSessionInfo.value
+        val frameDiag = frameDispatcher.diagnostics.value
+        val feasibility = _externalFeasibilityState.value
+
+        return buildString {
+            appendLine("=== VisionEye USB & Camera Feasibility Report ===")
+            appendLine("Feasibility state: ${feasibility.summary}")
+            appendLine("USB host supported: ${usb.isUsbHostSupported}")
+            appendLine("USB manager available: ${usb.usbManagerAvailable}")
+            appendLine("USB event: ${usb.lastEventSummary ?: "None"}")
+            appendLine("USB devices (${usb.devices.size}):")
+            if (usb.devices.isEmpty()) {
+                appendLine("  (none)")
+            } else {
+                usb.devices.forEach { dev ->
+                    val ifaces = dev.interfaces.joinToString(", ") {
+                        "if#${it.id}=${it.classLabel}(sub=${it.interfaceSubclass},proto=${it.interfaceProtocol})"
+                    }
+                    appendLine(
+                        "  - ${dev.productName ?: dev.deviceName} VID=${dev.vendorIdHex} PID=${dev.productIdHex} " +
+                            "class=${dev.deviceClassLabel} videoClass=${dev.hasVideoClassInterface} " +
+                            "perm=${dev.hasPermission} interfaces=[$ifaces]"
+                    )
+                }
+            }
+            appendLine("Camera2 devices (${hw.camera2Devices.size}):")
+            hw.camera2Devices.forEach { c2 ->
+                appendLine(
+                    "  - id=${c2.cameraId} facing=${c2.lensFacingLabel} external=${c2.isExternal} " +
+                        "level=${c2.hardwareLevelLabel} yuv=${c2.yuvOutputSizes.take(4)} fps=${c2.fpsRanges}"
+                )
+            }
+            appendLine("CameraX devices (${hw.cameraXDevices.size}):")
+            hw.cameraXDevices.forEach { cx ->
+                appendLine(
+                    "  - id=${cx.camera2Id ?: "?"} facing=${cx.lensFacingLabel} external=${cx.isExternal} " +
+                        "impl=${cx.implementationType} fps=${cx.supportedFpsRanges}"
+                )
+            }
+            if (!hw.inspectionError.isNullOrBlank()) {
+                appendLine("Inspection error: ${hw.inspectionError}")
+            }
+            appendLine("Active session:")
+            appendLine("  selectedSource=${session.selectedSource.displayName}")
+            appendLine("  activeCameraId=${session.activeCameraId ?: "None"} facing=${session.activeLensFacingLabel}")
+            appendLine("  profile=${session.useCaseProfile.displayName} isExternalActive=${session.isExternalActive}")
+            appendLine("  disconnected=${session.isDisconnected} error=${session.lastError ?: "None"}")
+            appendLine("Metrics (note: YOLO inference is throttled to ~5 FPS):")
+            appendLine("  frameSize=${frameDiag.imageWidth}x${frameDiag.imageHeight}")
+            appendLine("  receivedFps=${String.format(Locale.US, "%.1f", frameDiag.receivedFps)} receivedCount=${frameDiag.receivedFrameCount}")
+            appendLine("  inferenceFps=${String.format(Locale.US, "%.1f", frameDiag.processedInferenceFps)} analyzedCount=${frameDiag.analyzedFrameCount}")
+            appendLine("  droppedOrSkipped=${frameDiag.droppedOrSkippedFrameCount}")
+            appendLine("  processingMs=${frameDiag.lastProcessingDurationMs} frameAgeMs=${frameDiag.frameAgeMs?.toString() ?: "Unavailable"}")
+        }
+    }
+
     fun release() {
+        stopDiagnosticMonitoring()
         stopCamera()
         objectDetector.close()
         readCoordinator.release()

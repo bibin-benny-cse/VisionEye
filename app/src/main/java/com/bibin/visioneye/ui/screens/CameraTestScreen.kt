@@ -1,0 +1,809 @@
+package com.bibin.visioneye.ui.screens
+
+import android.Manifest
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bibin.visioneye.camera.ActiveCameraSessionInfo
+import com.bibin.visioneye.camera.CameraController
+import com.bibin.visioneye.camera.CameraState
+import com.bibin.visioneye.camera.FrameAnalysisDiagnostics
+import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
+import com.bibin.visioneye.camera.external.CameraSourceType
+import com.bibin.visioneye.camera.external.CameraUseCaseProfile
+import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
+import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
+import com.bibin.visioneye.ui.components.VisionErrorState
+import com.bibin.visioneye.ui.components.VisionIconType
+import com.bibin.visioneye.ui.components.VisionPrimaryButton
+import com.bibin.visioneye.ui.components.VisionSecondaryButton
+import com.bibin.visioneye.ui.components.VisionStatusIndicator
+import com.bibin.visioneye.ui.components.VisionStatusSeverity
+import com.bibin.visioneye.ui.theme.VisionEyeTheme
+import com.bibin.visioneye.ui.theme.VisionEyeTokens
+import java.util.Locale
+
+/**
+ * Debug-only diagnostic screen for evaluating USB OTG webcam compatibility through
+ * Android USB Host, Camera2, and CameraX without altering production camera defaults.
+ */
+@Composable
+fun CameraTestScreen(
+    cameraController: CameraController,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = VisionEyeTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+
+    val cameraState by cameraController.state.collectAsState()
+    val frameDiagnostics by cameraController.diagnostics.collectAsState()
+    val yoloState by cameraController.yoloState.collectAsState()
+    val usbDiagnostics by cameraController.usbDiagnostics.collectAsState()
+    val hardwareSnapshot by cameraController.cameraHardwareSnapshot.collectAsState()
+    val activeSession by cameraController.activeSessionInfo.collectAsState()
+    val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
+
+    var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
+    var selectedExternalId by remember { mutableStateOf<String?>(null) }
+    var selectedProfile by remember { mutableStateOf(CameraUseCaseProfile.PREVIEW_AND_ANALYSIS) }
+    var enableObjectDetection by remember { mutableStateOf(false) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var reportCopied by remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(cameraController.checkCameraPermission())
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (granted) {
+            cameraController.refreshCameraDiagnostics()
+        }
+    }
+
+    fun startSelectedPreview(sourceOverride: CameraSourceType = selectedSource) {
+        if (!hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val targetExtId = if (sourceOverride == CameraSourceType.EXTERNAL_USB) {
+            selectedExternalId ?: hardwareSnapshot.externalCameraXIds.firstOrNull()
+        } else {
+            null
+        }
+        cameraController.startDiagnosticPreview(
+            lifecycleOwner = lifecycleOwner,
+            surfaceProvider = previewViewRef?.surfaceProvider,
+            source = sourceOverride,
+            externalCameraId = targetExtId,
+            profile = selectedProfile,
+            enableObjectDetection = enableObjectDetection
+        )
+    }
+
+    fun exitScreen() {
+        cameraController.stopDiagnosticMonitoring()
+        onBack()
+    }
+
+    DisposableEffect(Unit) {
+        cameraController.startDiagnosticMonitoring()
+        onDispose {
+            cameraController.stopDiagnosticMonitoring()
+        }
+    }
+
+    BackHandler {
+        exitScreen()
+    }
+
+    VisionAssistanceScaffold(
+        title = "Camera Test",
+        subtitle = "USB webcam feasibility diagnostics",
+        onBack = ::exitScreen,
+        backLabel = "Back",
+        modifier = modifier
+    ) {
+        // 1. Objective feasibility status
+        FeasibilityStatusSection(feasibilityState = feasibilityState)
+
+        // 2. Refresh device information
+        VisionSecondaryButton(
+            text = "Refresh device information",
+            iconType = VisionIconType.RETRY,
+            onClick = {
+                reportCopied = false
+                cameraController.refreshCameraDiagnostics()
+            }
+        )
+
+        // 3. USB Host & Device Diagnostics
+        UsbConnectionSection(
+            usbSnapshot = usbDiagnostics,
+            onRequestPermission = { deviceName ->
+                cameraController.requestUsbDevicePermission(deviceName)
+            }
+        )
+
+        // 4. Camera2 & CameraX Enumeration
+        CameraEnumerationSection(
+            hardwareSnapshot = hardwareSnapshot,
+            selectedExternalId = selectedExternalId,
+            onSelectExternalId = { selectedExternalId = it }
+        )
+
+        // 5. Guidance if CameraX cannot use the connected webcam
+        val externalBlocked = (usbDiagnostics.hasVideoClassDevice || hardwareSnapshot.externalCamera2Ids.isNotEmpty()) &&
+            hardwareSnapshot.externalCameraXIds.isEmpty()
+        if (externalBlocked || (selectedSource == CameraSourceType.EXTERNAL_USB && cameraState is CameraState.Error)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+                color = colors.surfaceElevated,
+                border = BorderStroke(VisionEyeTokens.BorderWidthStandard, colors.primaryAction)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(VisionEyeTokens.CardPaddingHorizontal),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Next step if CameraX does not support this webcam",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.primaryAction,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = "Required follow-up path: direct USB UVC streaming (if hardware supports UVC), common camera-frame abstraction, conversion to existing AI preprocessing input, and separate still capture handling for OCR.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.primaryText
+                    )
+                }
+            }
+        }
+
+        // 6. Camera Source & Use-Case Selection
+        SourceSelectionSection(
+            selectedSource = selectedSource,
+            hardwareSnapshot = hardwareSnapshot,
+            selectedProfile = selectedProfile,
+            onSelectSource = { newSource ->
+                selectedSource = newSource
+                if (newSource == CameraSourceType.EXTERNAL_USB && selectedExternalId == null) {
+                    selectedExternalId = hardwareSnapshot.externalCameraXIds.firstOrNull()
+                }
+                if (cameraState is CameraState.Streaming || cameraState is CameraState.Initializing) {
+                    cameraController.stopDiagnosticPreview()
+                }
+            },
+            onSelectProfile = { newProfile ->
+                selectedProfile = newProfile
+                if (newProfile == CameraUseCaseProfile.PREVIEW_ONLY) {
+                    enableObjectDetection = false
+                    cameraController.setDiagnosticObjectDetectionEnabled(false)
+                }
+            }
+        )
+
+        // 7. Camera Controls & Permission Prompt
+        if (!hasCameraPermission) {
+            VisionErrorState(
+                title = "Camera permission required",
+                message = "Grant Android CAMERA permission to bind and test camera sources.",
+                retryLabel = "Allow camera access",
+                onRetry = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+            )
+        } else {
+            VisionPrimaryButton(
+                text = "Start preview",
+                subtitle = "${selectedSource.displayName} • ${selectedProfile.displayName}",
+                iconType = VisionIconType.OBSTACLE_DETECTION,
+                onClick = { startSelectedPreview() }
+            )
+
+            VisionSecondaryButton(
+                text = "Stop camera",
+                iconType = VisionIconType.BACK,
+                onClick = {
+                    enableObjectDetection = false
+                    cameraController.stopDiagnosticPreview()
+                }
+            )
+        }
+
+        // 8. Live Preview + Optional Detection Overlay
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+            color = colors.surface,
+            border = BorderStroke(VisionEyeTokens.BorderWidthStandard, colors.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(VisionEyeTokens.CardPaddingHorizontal),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Live preview",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText,
+                    modifier = Modifier.semantics { heading() }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                previewViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            previewViewRef = view
+                        }
+                    )
+
+                    if (enableObjectDetection &&
+                        !activeSession.awaitingFreshFrameForDetection &&
+                        yoloState.isReady &&
+                        yoloState.detections.isNotEmpty()
+                    ) {
+                        DetectionOverlay(
+                            detections = yoloState.detections,
+                            streamWidth = frameDiagnostics.imageWidth,
+                            streamHeight = frameDiagnostics.imageHeight,
+                            selectedAlerts = yoloState.selectedAlerts
+                        )
+                    }
+                }
+
+                // Test object detection toggle (disabled for PREVIEW_ONLY)
+                val canTestDetection = selectedProfile != CameraUseCaseProfile.PREVIEW_ONLY
+                VisionSecondaryButton(
+                    text = if (enableObjectDetection) "Test object detection: On" else "Test object detection: Off",
+                    subtitle = when {
+                        !canTestDetection -> "Unavailable in Preview only profile"
+                        enableObjectDetection && activeSession.awaitingFreshFrameForDetection ->
+                            "Waiting for fresh analysis frames before starting alerts"
+                        enableObjectDetection ->
+                            "YOLO running (~5 FPS throttled) on active analysis stream"
+                        else -> "Reuses existing YOLO detector and speech controller"
+                    },
+                    enabled = canTestDetection,
+                    onClick = {
+                        val next = !enableObjectDetection
+                        enableObjectDetection = next
+                        cameraController.setDiagnosticObjectDetectionEnabled(next)
+                    }
+                )
+            }
+        }
+
+        // 9. Active Error Banner if binding failed or webcam disconnected
+        if (cameraState is CameraState.Error || activeSession.isDisconnected) {
+            val errMsg = (cameraState as? CameraState.Error)?.message
+                ?: activeSession.lastError
+                ?: "Camera error occurred"
+            VisionErrorState(
+                title = if (activeSession.isDisconnected) "Webcam disconnected" else "Camera binding error",
+                message = errMsg,
+                retryLabel = "Retry preview",
+                onRetry = { startSelectedPreview() }
+            )
+        }
+
+        // 10. Real Diagnostic Metrics
+        DiagnosticMetricsSection(
+            cameraState = cameraState,
+            sessionInfo = activeSession,
+            frameDiagnostics = frameDiagnostics,
+            yoloDetectionsCount = yoloState.detections.size,
+            detectorStatus = yoloState.statusMessage,
+            objectDetectionEnabled = enableObjectDetection
+        )
+
+        // 11. Copy Diagnostic Report
+        VisionSecondaryButton(
+            text = if (reportCopied) "Diagnostic report copied" else "Copy diagnostic report",
+            iconType = if (reportCopied) VisionIconType.CHECK else VisionIconType.READ_TEXT,
+            onClick = {
+                val report = cameraController.buildDiagnosticReport()
+                clipboardManager.setText(AnnotatedString(report))
+                reportCopied = true
+            }
+        )
+    }
+}
+
+@Composable
+private fun FeasibilityStatusSection(feasibilityState: ExternalCameraFeasibilityState) {
+    val severity = when (feasibilityState) {
+        ExternalCameraFeasibilityState.ANALYSIS_FRAMES_RECEIVED -> VisionStatusSeverity.SUCCESS
+        ExternalCameraFeasibilityState.PREVIEW_WORKING,
+        ExternalCameraFeasibilityState.AVAILABLE_THROUGH_CAMERAX -> VisionStatusSeverity.ACTIVE
+        ExternalCameraFeasibilityState.CAMERA_BINDING_FAILED,
+        ExternalCameraFeasibilityState.USB_WEBCAM_CAMERA2_UNAVAILABLE -> VisionStatusSeverity.ERROR
+        else -> VisionStatusSeverity.WARNING
+    }
+
+    VisionStatusIndicator(
+        text = feasibilityState.summary,
+        severity = severity,
+        iconType = VisionIconType.OBSTACLE_DETECTION,
+        announceChanges = true
+    )
+}
+
+@Composable
+private fun UsbConnectionSection(
+    usbSnapshot: UsbHostDiagnosticSnapshot,
+    onRequestPermission: (String) -> Unit
+) {
+    val colors = VisionEyeTheme.colors
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "USB connection status",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            Text(
+                text = "USB host supported: ${if (usbSnapshot.isUsbHostSupported) "Yes" else "No"}",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.primaryText
+            )
+
+            if (!usbSnapshot.lastEventSummary.isNullOrBlank()) {
+                Text(
+                    text = "Last USB event: ${usbSnapshot.lastEventSummary}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryAction
+                )
+            }
+
+            if (usbSnapshot.devices.isEmpty()) {
+                Text(
+                    text = "No USB devices connected.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+            } else {
+                usbSnapshot.devices.forEach { dev ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceElevated
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = dev.productName ?: dev.deviceName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.primaryText,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "VID: ${dev.vendorIdHex} (${dev.vendorId}) • PID: ${dev.productIdHex} (${dev.productId})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.supportingText
+                            )
+                            Text(
+                                text = "Device class: ${dev.deviceClassLabel}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.supportingText
+                            )
+                            val ifaceSummary = if (dev.interfaces.isEmpty()) {
+                                "None"
+                            } else {
+                                dev.interfaces.joinToString(", ") { "#${it.id}: ${it.classLabel}" }
+                            }
+                            Text(
+                                text = "Interfaces: $ifaceSummary",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.supportingText
+                            )
+                            Text(
+                                text = "USB video class (UVC) interface: ${if (dev.hasVideoClassInterface) "Present" else "Not found"}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (dev.hasVideoClassInterface) colors.successAccent else colors.supportingText
+                            )
+                            Text(
+                                text = "USB permission: ${if (dev.hasPermission) "Granted" else "Not granted"}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (dev.hasPermission) colors.successAccent else colors.primaryAction
+                            )
+                            if (!dev.hasPermission) {
+                                VisionSecondaryButton(
+                                    text = "Request USB permission",
+                                    minHeight = VisionEyeTokens.MinTouchTarget,
+                                    onClick = { onRequestPermission(dev.deviceName) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraEnumerationSection(
+    hardwareSnapshot: CameraHardwareSnapshot,
+    selectedExternalId: String?,
+    onSelectExternalId: (String) -> Unit
+) {
+    val colors = VisionEyeTheme.colors
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Camera2 & CameraX enumeration",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            Text(
+                text = "Camera2 cameras (${hardwareSnapshot.camera2Devices.size}):",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.primaryAction
+            )
+
+            hardwareSnapshot.camera2Devices.forEach { cam ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "ID ${cam.cameraId} • ${cam.lensFacingLabel} • Level: ${cam.hardwareLevelLabel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (cam.isExternal) colors.successAccent else colors.primaryText,
+                        fontWeight = if (cam.isExternal) FontWeight.Bold else FontWeight.Normal
+                    )
+                    Text(
+                        text = "YUV sizes: ${cam.yuvOutputSizes.take(4).ifEmpty { listOf("None") }.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.supportingText
+                    )
+                    Text(
+                        text = "FPS ranges: ${cam.fpsRanges.take(4).ifEmpty { listOf("Unreported") }.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.supportingText
+                    )
+                }
+            }
+
+            Text(
+                text = "CameraX available cameras (${hardwareSnapshot.cameraXDevices.size}):",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.primaryAction
+            )
+
+            if (hardwareSnapshot.cameraXDevices.isEmpty()) {
+                Text(
+                    text = "Tap Refresh device information to inspect CameraX.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+            } else {
+                hardwareSnapshot.cameraXDevices.forEach { cx ->
+                    val id = cx.camera2Id
+                    val isPicked = cx.isExternal && id != null && id == selectedExternalId
+                    Text(
+                        text = "ID ${id ?: "?"} • ${cx.lensFacingLabel} • ${cx.implementationType}" +
+                            if (isPicked) " (Selected)" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (cx.isExternal) colors.successAccent else colors.primaryText
+                    )
+                    if (cx.isExternal && id != null && hardwareSnapshot.externalCameraXIds.size > 1) {
+                        VisionSecondaryButton(
+                            text = "Select external ID $id",
+                            minHeight = VisionEyeTokens.MinTouchTarget,
+                            onClick = { onSelectExternalId(id) }
+                        )
+                    }
+                }
+            }
+
+            if (!hardwareSnapshot.inspectionError.isNullOrBlank()) {
+                Text(
+                    text = hardwareSnapshot.inspectionError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.emergencyAccent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceSelectionSection(
+    selectedSource: CameraSourceType,
+    hardwareSnapshot: CameraHardwareSnapshot,
+    selectedProfile: CameraUseCaseProfile,
+    onSelectSource: (CameraSourceType) -> Unit,
+    onSelectProfile: (CameraUseCaseProfile) -> Unit
+) {
+    val colors = VisionEyeTheme.colors
+    val hasExternalCameraX = hardwareSnapshot.externalCameraXIds.isNotEmpty()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Camera source selection",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            SourceOptionButton(
+                label = "Phone camera (Back)",
+                selected = selectedSource == CameraSourceType.PHONE_BACK,
+                enabled = true,
+                onClick = { onSelectSource(CameraSourceType.PHONE_BACK) }
+            )
+
+            SourceOptionButton(
+                label = if (hasExternalCameraX) {
+                    "USB webcam (${hardwareSnapshot.externalCameraXIds.joinToString()})"
+                } else {
+                    "USB webcam (Unavailable in CameraX)"
+                },
+                selected = selectedSource == CameraSourceType.EXTERNAL_USB,
+                enabled = hasExternalCameraX,
+                onClick = { onSelectSource(CameraSourceType.EXTERNAL_USB) }
+            )
+
+            Text(
+                text = "Use-case binding profile",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.primaryAction
+            )
+
+            CameraUseCaseProfile.entries.forEach { profile ->
+                SourceOptionButton(
+                    label = profile.displayName,
+                    selected = selectedProfile == profile,
+                    enabled = true,
+                    onClick = { onSelectProfile(profile) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceOptionButton(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = VisionEyeTheme.colors
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = VisionEyeTokens.MinTouchTarget)
+            .semantics(mergeDescendants = true) {
+                role = Role.RadioButton
+                stateDescription = if (selected) "Selected" else "Not selected"
+                contentDescription = label
+            },
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) colors.surfaceElevated else colors.background,
+        border = BorderStroke(
+            if (selected) VisionEyeTokens.BorderWidthEmphasis else VisionEyeTokens.BorderWidthStandard,
+            if (selected) colors.primaryAction else colors.border
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) colors.primaryText else colors.supportingText,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Text(
+                    text = "Selected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primaryAction
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticMetricsSection(
+    cameraState: CameraState,
+    sessionInfo: ActiveCameraSessionInfo,
+    frameDiagnostics: FrameAnalysisDiagnostics,
+    yoloDetectionsCount: Int,
+    detectorStatus: String,
+    objectDetectionEnabled: Boolean
+) {
+    val colors = VisionEyeTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Diagnostic metrics",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            MetricLine("Camera state", cameraStateLabel(cameraState))
+            MetricLine("Selected source", sessionInfo.selectedSource.displayName)
+            MetricLine(
+                "Active camera ID",
+                sessionInfo.activeCameraId?.let { "$it (${sessionInfo.activeLensFacingLabel})" } ?: "None"
+            )
+            MetricLine("Profile", sessionInfo.useCaseProfile.displayName)
+            MetricLine(
+                "Frame dimensions",
+                if (frameDiagnostics.imageWidth > 0 && frameDiagnostics.imageHeight > 0) {
+                    "${frameDiagnostics.imageWidth} x ${frameDiagnostics.imageHeight}"
+                } else {
+                    "Waiting"
+                }
+            )
+            MetricLine(
+                "Received capture FPS",
+                "${String.format(Locale.US, "%.1f", frameDiagnostics.receivedFps)} FPS (${frameDiagnostics.receivedFrameCount} frames)"
+            )
+            MetricLine(
+                "Processed inference FPS",
+                "${String.format(Locale.US, "%.1f", frameDiagnostics.processedInferenceFps)} FPS (${frameDiagnostics.analyzedFrameCount} frames)"
+            )
+            MetricLine("Dropped / skipped frames", frameDiagnostics.droppedOrSkippedFrameCount.toString())
+            MetricLine("Frame age", frameDiagnostics.frameAgeMs?.let { "$it ms" } ?: "Unavailable")
+            MetricLine("Processing duration", "${frameDiagnostics.lastProcessingDurationMs} ms")
+            MetricLine("Webcam disconnected", if (sessionInfo.isDisconnected) "Yes" else "No")
+            MetricLine("Last camera error", sessionInfo.lastError ?: "None")
+
+            if (objectDetectionEnabled) {
+                MetricLine("YOLO detector", "$detectorStatus ($yoloDetectionsCount objects)")
+            }
+
+            Text(
+                text = "Note: VisionEye throttles downstream AI inference to ~5 FPS; received capture FPS reflects camera delivery rate before throttling.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.supportingText
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricLine(label: String, value: String) {
+    val colors = VisionEyeTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.supportingText,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.primaryText,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun cameraStateLabel(state: CameraState): String = when (state) {
+    is CameraState.Idle -> "Idle"
+    is CameraState.Initializing -> "Initializing"
+    is CameraState.Streaming -> "Streaming"
+    is CameraState.Paused -> "Paused"
+    is CameraState.PermissionRequired -> "Permission required"
+    is CameraState.Error -> "Error: ${state.message}"
+}

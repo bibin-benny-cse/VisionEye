@@ -11,22 +11,29 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Diagnostic metrics captured for each analyzed camera frame.
+ * Diagnostic metrics captured for the camera frame pipeline.
+ *
+ * Separates camera frame delivery rate ([receivedFps], [receivedFrameCount]) from
+ * downstream throttled inference execution ([processedInferenceFps], [analyzedFrameCount]).
  */
 data class FrameAnalysisDiagnostics(
     val timestampMs: Long = 0L,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val analyzedFrameCount: Long = 0L,
-    val approximateFps: Double = 0.0
+    val approximateFps: Double = 0.0,
+    val receivedFrameCount: Long = 0L,
+    val droppedOrSkippedFrameCount: Long = 0L,
+    val receivedFps: Double = 0.0,
+    val processedInferenceFps: Double = approximateFps,
+    val lastProcessingDurationMs: Long = 0L,
+    val frameAgeMs: Long? = null
 )
 
 /**
  * Interface for consuming raw camera frames for AI inference.
  *
- * Designed for future AI pipelines (e.g. YOLOv8n object detection, depth estimation).
- * Frame processing runs on a dedicated background analysis executor to ensure the UI
- * thread is never blocked.
+ * Frame processing runs on a dedicated background analysis executor so the UI thread is never blocked.
  */
 fun interface FrameAnalyzer {
     /**
@@ -40,9 +47,9 @@ fun interface FrameAnalyzer {
 }
 
 /**
- * Central CameraX [ImageAnalysis.Analyzer] that throttles incoming frames using
- * [FrameScheduler], delegates admitted frames to registered [FrameAnalyzer]s,
- * computes live diagnostic metrics, and safely closes every [ImageProxy] in a finally block.
+ * Central CameraX [ImageAnalysis.Analyzer] that measures incoming camera frame delivery,
+ * throttles downstream work via [FrameScheduler], delegates admitted frames to registered
+ * [FrameAnalyzer]s, and safely closes every [ImageProxy] in a finally block.
  */
 class FrameAnalysisDispatcher(
     val scheduler: FrameScheduler = FrameScheduler(targetFps = 5.0)
@@ -54,46 +61,64 @@ class FrameAnalysisDispatcher(
     val diagnostics: StateFlow<FrameAnalysisDiagnostics> = _diagnostics.asStateFlow()
 
     private val frameCount = AtomicLong(0L)
+    private val receivedCount = AtomicLong(0L)
+    @Volatile
     private var lastAnalyzedTimeMs: Long = 0L
+    @Volatile
+    private var lastReceivedTimeMs: Long = 0L
+    @Volatile
     private var currentEstimatedFps: Double = 0.0
+    @Volatile
+    private var currentReceivedFps: Double = 0.0
+    @Volatile
+    private var lastDurationMs: Long = 0L
 
-    /**
-     * Registers a new frame analyzer listener for downstream inference.
-     */
+    @Volatile
+    var onFirstFrameReceivedListener: (() -> Unit)? = null
+
     fun addAnalyzer(analyzer: FrameAnalyzer) {
         analyzers.addIfAbsent(analyzer)
     }
 
-    /**
-     * Removes an existing frame analyzer listener.
-     */
     fun removeAnalyzer(analyzer: FrameAnalyzer) {
         analyzers.remove(analyzer)
     }
 
-    /**
-     * Clears all registered frame analyzers.
-     */
     fun clearAnalyzers() {
         analyzers.clear()
     }
 
-    /**
-     * Resets diagnostic counters and FPS tracking.
-     */
     fun resetDiagnostics() {
         frameCount.set(0L)
+        receivedCount.set(0L)
         lastAnalyzedTimeMs = 0L
+        lastReceivedTimeMs = 0L
         currentEstimatedFps = 0.0
+        currentReceivedFps = 0.0
+        lastDurationMs = 0L
         _diagnostics.value = FrameAnalysisDiagnostics()
     }
 
     override fun analyze(imageProxy: ImageProxy) {
         try {
             val now = SystemClock.uptimeMillis()
-            if (scheduler.shouldProcess(now)) {
+            val width = imageProxy.width
+            val height = imageProxy.height
+            val totalReceived = receivedCount.incrementAndGet()
+            updateReceivedFps(now)
+            val frameAge = computeReliableFrameAgeMs(imageProxy.imageInfo.timestamp)
+
+            if (totalReceived == 1L) {
                 try {
-                    recordFrameDiagnostics(imageProxy.width, imageProxy.height, now)
+                    onFirstFrameReceivedListener?.invoke()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "onFirstFrameReceivedListener failed", t)
+                }
+            }
+
+            if (scheduler.shouldProcess(now)) {
+                val processingStart = SystemClock.uptimeMillis()
+                try {
                     if (analyzers.isNotEmpty()) {
                         for (analyzer in analyzers) {
                             try {
@@ -103,9 +128,13 @@ class FrameAnalysisDispatcher(
                             }
                         }
                     }
+                    lastDurationMs = (SystemClock.uptimeMillis() - processingStart).coerceAtLeast(0L)
+                    recordProcessedDiagnostics(width, height, now, totalReceived, frameAge)
                 } finally {
                     scheduler.onAnalysisComplete()
                 }
+            } else {
+                publishSkippedDiagnostics(width, height, now, totalReceived, frameAge)
             }
         } finally {
             // CRITICAL: Guaranteed closure on ALL execution paths (scheduled, skipped, or failed)
@@ -113,8 +142,36 @@ class FrameAnalysisDispatcher(
         }
     }
 
-    private fun recordFrameDiagnostics(width: Int, height: Int, currentTimeMs: Long) {
-        val totalCount = frameCount.incrementAndGet()
+    private fun updateReceivedFps(currentTimeMs: Long) {
+        val prev = lastReceivedTimeMs
+        if (prev > 0L) {
+            val dtSeconds = (currentTimeMs - prev) / 1000.0
+            if (dtSeconds > 0.0) {
+                val instant = 1.0 / dtSeconds
+                currentReceivedFps = if (currentReceivedFps == 0.0) {
+                    instant
+                } else {
+                    0.25 * instant + 0.75 * currentReceivedFps
+                }
+            }
+        }
+        lastReceivedTimeMs = currentTimeMs
+    }
+
+    private fun computeReliableFrameAgeMs(frameTimestampNs: Long): Long? {
+        if (frameTimestampNs <= 0L) return null
+        val ageMs = (SystemClock.elapsedRealtimeNanos() - frameTimestampNs) / 1_000_000L
+        return if (ageMs in 0L..10_000L) ageMs else null
+    }
+
+    private fun recordProcessedDiagnostics(
+        width: Int,
+        height: Int,
+        currentTimeMs: Long,
+        totalReceived: Long,
+        frameAgeMs: Long?
+    ) {
+        val totalAnalyzed = frameCount.incrementAndGet()
 
         if (lastAnalyzedTimeMs > 0L) {
             val dtSeconds = (currentTimeMs - lastAnalyzedTimeMs) / 1000.0
@@ -123,19 +180,45 @@ class FrameAnalysisDispatcher(
                 currentEstimatedFps = if (currentEstimatedFps == 0.0) {
                     instantFps
                 } else {
-                    // Exponential moving average for smooth FPS representation
                     0.25 * instantFps + 0.75 * currentEstimatedFps
                 }
             }
         }
         lastAnalyzedTimeMs = currentTimeMs
 
+        val dropped = (totalReceived - totalAnalyzed).coerceAtLeast(0L)
         _diagnostics.value = FrameAnalysisDiagnostics(
             timestampMs = currentTimeMs,
             imageWidth = width,
             imageHeight = height,
-            analyzedFrameCount = totalCount,
-            approximateFps = currentEstimatedFps
+            analyzedFrameCount = totalAnalyzed,
+            approximateFps = currentEstimatedFps,
+            receivedFrameCount = totalReceived,
+            droppedOrSkippedFrameCount = dropped,
+            receivedFps = currentReceivedFps,
+            processedInferenceFps = currentEstimatedFps,
+            lastProcessingDurationMs = lastDurationMs,
+            frameAgeMs = frameAgeMs
+        )
+    }
+
+    private fun publishSkippedDiagnostics(
+        width: Int,
+        height: Int,
+        currentTimeMs: Long,
+        totalReceived: Long,
+        frameAgeMs: Long?
+    ) {
+        val totalAnalyzed = frameCount.get()
+        val dropped = (totalReceived - totalAnalyzed).coerceAtLeast(0L)
+        _diagnostics.value = _diagnostics.value.copy(
+            timestampMs = currentTimeMs,
+            imageWidth = width,
+            imageHeight = height,
+            receivedFrameCount = totalReceived,
+            droppedOrSkippedFrameCount = dropped,
+            receivedFps = currentReceivedFps,
+            frameAgeMs = frameAgeMs
         )
     }
 
