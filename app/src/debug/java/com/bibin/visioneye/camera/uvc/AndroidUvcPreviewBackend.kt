@@ -26,6 +26,7 @@ import com.jiangdg.usb.USBMonitor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
 fun createPlatformDirectUvcBridge(context: Context): DirectUvcBridge {
@@ -76,6 +77,8 @@ private class AndroidUvcPreviewBackend(
     private var pendingResolution = UvcRequestedResolution.VGA_640X480
 
     private val receivedFrameCounter = AtomicLong(0L)
+    private val sessionGeneration = AtomicLong(0L)
+    private val metricsLock = Any()
     private var fpsWindowStartMs = 0L
     private var fpsWindowFrameCount = 0L
     private var lastUiEmitMs = 0L
@@ -87,6 +90,7 @@ private class AndroidUvcPreviewBackend(
             height: Int,
             format: IPreviewDataCallBack.DataFormat
         ) {
+            val callbackGen = sessionGeneration.get()
             if (!wantPreview) return
             val totalCount = receivedFrameCounter.incrementAndGet()
             val nowMs = SystemClock.elapsedRealtime()
@@ -97,24 +101,31 @@ private class AndroidUvcPreviewBackend(
                 IPreviewDataCallBack.DataFormat.RGBA -> "RGBA"
             }
 
-            if (fpsWindowStartMs == 0L) {
-                fpsWindowStartMs = nowMs
-                fpsWindowFrameCount = 0L
-            }
-            fpsWindowFrameCount += 1L
-            val windowElapsedMs = nowMs - fpsWindowStartMs
-            val currentFps = if (windowElapsedMs >= 1000L) {
-                val fps = (fpsWindowFrameCount * 1000.0) / windowElapsedMs.toDouble()
-                fpsWindowStartMs = nowMs
-                fpsWindowFrameCount = 0L
-                fps
-            } else {
-                _uvcState.value.frameMetadata.receivedFps
+            val currentFps: Double
+            val shouldEmit: Boolean
+            synchronized(metricsLock) {
+                if (fpsWindowStartMs == 0L) {
+                    fpsWindowStartMs = nowMs
+                    fpsWindowFrameCount = 0L
+                }
+                fpsWindowFrameCount += 1L
+                val windowElapsedMs = nowMs - fpsWindowStartMs
+                currentFps = if (windowElapsedMs >= 1000L) {
+                    val fps = (fpsWindowFrameCount * 1000.0) / windowElapsedMs.toDouble()
+                    fpsWindowStartMs = nowMs
+                    fpsWindowFrameCount = 0L
+                    fps
+                } else {
+                    _uvcState.value.frameMetadata.receivedFps
+                }
+
+                shouldEmit = totalCount == 1L || (nowMs - lastUiEmitMs) >= 250L
+                if (shouldEmit) {
+                    lastUiEmitMs = nowMs
+                }
             }
 
-            val shouldEmit = totalCount == 1L || (nowMs - lastUiEmitMs) >= 250L
             if (shouldEmit) {
-                lastUiEmitMs = nowMs
                 val cameraReq = activeCamera?.getCameraRequest()
                 val actualW = cameraReq?.previewWidth?.takeIf { it > 0 } ?: width
                 val actualH = cameraReq?.previewHeight?.takeIf { it > 0 } ?: height
@@ -123,25 +134,30 @@ private class AndroidUvcPreviewBackend(
                     CameraRequest.PreviewFormat.FORMAT_MJPEG -> "MJPEG -> $formatText"
                     null -> formatText
                 }
-                _uvcState.value = _uvcState.value.copy(
-                    sessionState = UvcSessionState.STREAMING,
-                    negotiatedWidth = actualW,
-                    negotiatedHeight = actualH,
-                    negotiatedFormatLabel = negotiatedFormat,
-                    frameMetadata = UvcFrameMetadata(
-                        width = width,
-                        height = height,
-                        formatLabel = formatText,
-                        byteCount = byteSize,
-                        ownershipNote =
-                            "Per-frame ByteArray copy (${byteSize}B NV21/YUV420SP) allocated by CameraUVC; valid after return, do not retain unbounded history.",
-                        receivedFrameCount = totalCount,
-                        receivedFps = currentFps,
-                        lastFrameTimestampMs = nowWallMs
-                    ),
-                    statusMessage = "Streaming UVC frames",
-                    lastError = null
-                )
+                _uvcState.update { current ->
+                    if (!wantPreview || sessionGeneration.get() != callbackGen) {
+                        return@update current
+                    }
+                    current.copy(
+                        sessionState = UvcSessionState.STREAMING,
+                        negotiatedWidth = actualW,
+                        negotiatedHeight = actualH,
+                        negotiatedFormatLabel = negotiatedFormat,
+                        frameMetadata = UvcFrameMetadata(
+                            width = width,
+                            height = height,
+                            formatLabel = formatText,
+                            byteCount = byteSize,
+                            ownershipNote =
+                                "Per-frame ByteArray copy (${byteSize}B NV21/YUV420SP) allocated by CameraUVC; valid after return, do not retain unbounded history.",
+                            receivedFrameCount = totalCount,
+                            receivedFps = currentFps,
+                            lastFrameTimestampMs = nowWallMs
+                        ),
+                        statusMessage = "Streaming UVC frames",
+                        lastError = null
+                    )
+                }
             }
         }
     }
@@ -169,35 +185,45 @@ private class AndroidUvcPreviewBackend(
                             CameraRequest.PreviewFormat.FORMAT_MJPEG -> "MJPEG"
                             null -> "Unknown"
                         }
-                        _uvcState.value = _uvcState.value.copy(
-                            sessionState = UvcSessionState.STREAMING,
-                            negotiatedWidth = req?.previewWidth ?: pendingResolution.width,
-                            negotiatedHeight = req?.previewHeight ?: pendingResolution.height,
-                            negotiatedFormatLabel = formatStr,
-                            supportedPreviewSizes = sizes,
-                            statusMessage = "UVC camera opened (${req?.previewWidth ?: 0}x${req?.previewHeight ?: 0} $formatStr)",
-                            lastError = null
-                        )
+                        _uvcState.update { current ->
+                            if (!wantPreview) return@update current
+                            current.copy(
+                                sessionState = UvcSessionState.STREAMING,
+                                negotiatedWidth = req?.previewWidth ?: pendingResolution.width,
+                                negotiatedHeight = req?.previewHeight ?: pendingResolution.height,
+                                negotiatedFormatLabel = formatStr,
+                                supportedPreviewSizes = sizes,
+                                statusMessage = "UVC camera opened (${req?.previewWidth ?: 0}x${req?.previewHeight ?: 0} $formatStr)",
+                                lastError = null
+                            )
+                        }
                     }
                     ICameraStateCallBack.State.CLOSED -> {
-                        if (_uvcState.value.sessionState != UvcSessionState.DISCONNECTED &&
-                            _uvcState.value.sessionState != UvcSessionState.ERROR
-                        ) {
-                            _uvcState.value = _uvcState.value.copy(
-                                sessionState = UvcSessionState.IDLE,
-                                statusMessage = "UVC camera closed"
-                            )
+                        _uvcState.update { current ->
+                            if (current.sessionState != UvcSessionState.DISCONNECTED &&
+                                current.sessionState != UvcSessionState.ERROR
+                            ) {
+                                current.copy(
+                                    sessionState = UvcSessionState.IDLE,
+                                    statusMessage = "UVC camera closed"
+                                )
+                            } else {
+                                current
+                            }
                         }
                     }
                     ICameraStateCallBack.State.ERROR -> {
                         val err = msg ?: "Unknown UVC error"
                         Log.w(TAG, "UVC camera error: $err")
                         wantPreview = false
-                        _uvcState.value = _uvcState.value.copy(
-                            sessionState = UvcSessionState.ERROR,
-                            statusMessage = "UVC error",
-                            lastError = err
-                        )
+                        sessionGeneration.incrementAndGet()
+                        _uvcState.update { current ->
+                            current.copy(
+                                sessionState = UvcSessionState.ERROR,
+                                statusMessage = "UVC error",
+                                lastError = err
+                            )
+                        }
                     }
                 }
             }
@@ -211,23 +237,35 @@ private class AndroidUvcPreviewBackend(
         }
 
         override fun onDetachDec(device: UsbDevice?) {
-            Log.w(TAG, "onDetachDec: ${device?.deviceName}")
-            val wasActive = activeDevice?.deviceName == device?.deviceName
+            val devName = try {
+                device?.deviceName
+            } catch (_: Throwable) {
+                null
+            }
+            val detachedLabel = try {
+                device?.productName ?: devName
+            } catch (_: Throwable) {
+                devName
+            } ?: "unknown"
+            Log.w(TAG, "onDetachDec: $devName")
+            val wasActive = activeDevice?.deviceName == devName
             if (wasActive || wantPreview) {
+                wantPreview = false
                 closeActiveCameraInternal()
                 activeCtrlBlock = null
                 activeDevice = null
-                wantPreview = false
-                _uvcState.value = _uvcState.value.copy(
-                    sessionState = UvcSessionState.DISCONNECTED,
-                    hasUsbPermission = false,
-                    connectedDeviceName = null,
-                    connectedProductName = null,
-                    vendorIdHex = null,
-                    productIdHex = null,
-                    statusMessage = "USB webcam detached",
-                    lastError = "USB webcam detached (${device?.productName ?: device?.deviceName ?: "unknown"})"
-                )
+                _uvcState.update { current ->
+                    current.copy(
+                        sessionState = UvcSessionState.DISCONNECTED,
+                        hasUsbPermission = false,
+                        connectedDeviceName = null,
+                        connectedProductName = null,
+                        vendorIdHex = null,
+                        productIdHex = null,
+                        statusMessage = "USB webcam detached",
+                        lastError = "USB webcam detached ($detachedLabel)"
+                    )
+                }
             }
             refreshDevices()
         }
@@ -470,17 +508,20 @@ private class AndroidUvcPreviewBackend(
 
     override fun stopPreview() {
         wantPreview = false
+        sessionGeneration.incrementAndGet()
         closeActiveCameraInternal()
         resetFrameCounters()
-        _uvcState.value = _uvcState.value.copy(
-            sessionState = UvcSessionState.IDLE,
-            negotiatedWidth = 0,
-            negotiatedHeight = 0,
-            negotiatedFormatLabel = "None",
-            frameMetadata = UvcFrameMetadata(),
-            statusMessage = "UVC preview stopped",
-            lastError = null
-        )
+        _uvcState.update { current ->
+            current.copy(
+                sessionState = UvcSessionState.IDLE,
+                negotiatedWidth = 0,
+                negotiatedHeight = 0,
+                negotiatedFormatLabel = "None",
+                frameMetadata = UvcFrameMetadata(),
+                statusMessage = "UVC preview stopped",
+                lastError = null
+            )
+        }
     }
 
     private fun openUvcPreviewWithCtrlBlock(
@@ -537,6 +578,7 @@ private class AndroidUvcPreviewBackend(
     }
 
     private fun closeActiveCameraInternal() {
+        sessionGeneration.incrementAndGet()
         val cam = activeCamera ?: return
         activeCamera = null
         try {
@@ -600,7 +642,7 @@ private class AndroidUvcPreviewBackend(
         if (device == null) return
         val product = try {
             device.productName
-        } catch (_: SecurityException) {
+        } catch (_: Throwable) {
             null
         }
         val devName = try {
@@ -608,25 +650,41 @@ private class AndroidUvcPreviewBackend(
         } catch (_: Throwable) {
             null
         }
-        _uvcState.value = _uvcState.value.copy(
-            connectedDeviceName = devName,
-            connectedProductName = product,
-            vendorIdHex = String.format("0x%04X", device.vendorId),
-            productIdHex = String.format("0x%04X", device.productId),
-            hasUsbPermission = hasPerm,
-            statusMessage = if (hasPerm) {
-                "UVC device ready (${product ?: devName ?: "USB webcam"})"
-            } else {
-                "UVC device detected (USB permission required)"
-            }
-        )
+        val vidHex = try {
+            String.format("0x%04X", device.vendorId)
+        } catch (_: Throwable) {
+            null
+        }
+        val pidHex = try {
+            String.format("0x%04X", device.productId)
+        } catch (_: Throwable) {
+            null
+        }
+        _uvcState.update { current ->
+            val preserveStatus = current.sessionState == UvcSessionState.STREAMING ||
+                current.sessionState == UvcSessionState.CONNECTING
+            current.copy(
+                connectedDeviceName = devName,
+                connectedProductName = product,
+                vendorIdHex = vidHex,
+                productIdHex = pidHex,
+                hasUsbPermission = hasPerm,
+                statusMessage = when {
+                    preserveStatus -> current.statusMessage
+                    hasPerm -> "UVC device ready (${product ?: devName ?: "USB webcam"})"
+                    else -> "UVC device detected (USB permission required)"
+                }
+            )
+        }
     }
 
     private fun resetFrameCounters() {
         receivedFrameCounter.set(0L)
-        fpsWindowStartMs = 0L
-        fpsWindowFrameCount = 0L
-        lastUiEmitMs = 0L
+        synchronized(metricsLock) {
+            fpsWindowStartMs = 0L
+            fpsWindowFrameCount = 0L
+            lastUiEmitMs = 0L
+        }
     }
 
     companion object {

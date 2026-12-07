@@ -718,12 +718,13 @@ class CameraManager(
         val active = _activeSessionInfo.value
         val activeExtId = active.activeCameraId
         if (isDiagnosticSessionActive && active.isExternalActive && activeExtId != null) {
-            val detached = usbSnapshot.lastEventSummary?.startsWith("USB detached:") == true ||
-                (!usbSnapshot.hasAnyUsbDevice && try {
-                    platformCamera2Manager?.cameraIdList?.contains(activeExtId) == false
-                } catch (_: Throwable) {
-                    false
-                })
+            val cameraMissing = try {
+                platformCamera2Manager?.cameraIdList?.contains(activeExtId) == false
+            } catch (_: Throwable) {
+                false
+            }
+            val detached = cameraMissing ||
+                (usbSnapshot.lastEventSummary?.startsWith("USB detached:") == true && !usbSnapshot.hasVideoClassDevice)
             if (detached) {
                 handleExternalCameraDisconnected(activeExtId)
                 return

@@ -455,11 +455,19 @@ class UsbDiagnosticsMonitor(
 
     private fun describeDeviceShort(device: UsbDevice?): String {
         if (device == null) return "unknown device"
-        val vid = String.format("0x%04X", device.vendorId)
-        val pid = String.format("0x%04X", device.productId)
+        val vid = try {
+            String.format("0x%04X", device.vendorId)
+        } catch (_: Throwable) {
+            "0x????"
+        }
+        val pid = try {
+            String.format("0x%04X", device.productId)
+        } catch (_: Throwable) {
+            "0x????"
+        }
         val label = try {
             device.productName?.takeIf { it.isNotBlank() }
-        } catch (_: SecurityException) {
+        } catch (_: Throwable) {
             null
         }
         return if (label != null) "$label ($vid:$pid)" else "$vid:$pid"
