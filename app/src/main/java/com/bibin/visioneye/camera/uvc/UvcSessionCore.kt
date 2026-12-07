@@ -1,5 +1,7 @@
 package com.bibin.visioneye.camera.uvc
 
+import com.bibin.visioneye.camera.frame.UvcPixelConverter
+
 /**
  * Outcome of validating a raw decoded UVC frame before counting or displaying it as live video.
  */
@@ -50,24 +52,18 @@ object UvcFrameValidator {
         height: Int,
         format: UvcDecodedPixelFormat
     ): UvcFrameValidationResult {
-        if (isNullBuffer) {
-            return UvcFrameValidationResult(false, 0L, "Null frame buffer")
-        }
-        if (width <= 0 || height <= 0) {
-            return UvcFrameValidationResult(false, 0L, "Invalid dimensions (${width}x${height})")
-        }
-        if (format == UvcDecodedPixelFormat.UNKNOWN) {
-            return UvcFrameValidationResult(false, 0L, "Unsupported decoded pixel format")
-        }
-        val expected = expectedMinBytes(width, height, format)
-        if (byteCount <= 0 || byteCount.toLong() < expected) {
-            return UvcFrameValidationResult(
-                isValid = false,
-                expectedMinByteCount = expected,
-                failureReason = "Truncated ${format.label} buffer (${byteCount}B < expected ${expected}B)"
-            )
-        }
-        return UvcFrameValidationResult(isValid = true, expectedMinByteCount = expected)
+        val result = UvcPixelConverter.validateLayout(
+            isNullBuffer = isNullBuffer,
+            byteCount = byteCount,
+            width = width,
+            height = height,
+            format = format
+        )
+        return UvcFrameValidationResult(
+            isValid = result.isValid,
+            expectedMinByteCount = result.expectedMinByteCount,
+            failureReason = result.failureReason
+        )
     }
 }
 

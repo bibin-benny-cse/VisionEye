@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.bibin.visioneye.camera.frame.CameraFrame
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +45,14 @@ fun interface FrameAnalyzer {
      *                   closes it in a finally block to prevent buffer starvation.
      */
     fun analyze(imageProxy: ImageProxy)
+}
+
+/**
+ * Source-independent interface for consuming [CameraFrame] instances (CameraX or Direct UVC)
+ * on a background analysis executor.
+ */
+fun interface CommonFrameAnalyzer {
+    fun analyzeFrame(frame: CameraFrame)
 }
 
 /**

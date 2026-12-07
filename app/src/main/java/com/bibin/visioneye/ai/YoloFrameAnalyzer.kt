@@ -3,7 +3,11 @@ package com.bibin.visioneye.ai
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import com.bibin.visioneye.camera.CommonFrameAnalyzer
 import com.bibin.visioneye.camera.FrameAnalyzer
+import com.bibin.visioneye.camera.frame.CameraFrame
+import com.bibin.visioneye.camera.frame.CameraXFrameAdapter
+import com.bibin.visioneye.camera.frame.FrameProcessingTimings
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import com.bibin.visioneye.fusion.decision.DecisionEngine
@@ -70,8 +74,9 @@ class YoloFrameAnalyzer(
     val decisionEngine: DecisionEngine = DefaultDecisionEngine(),
     val speechController: SpeechController? = null,
     val speechEventArbitrator: SpeechEventArbitrator? = speechController?.let { DefaultSpeechEventArbitrator(it) }
-) : FrameAnalyzer {
+) : FrameAnalyzer, CommonFrameAnalyzer {
 
+    private val analysisLock = Any()
     private val _yoloState = MutableStateFlow(YoloDebugState())
     val yoloState: StateFlow<YoloDebugState> = _yoloState.asStateFlow()
 
@@ -82,19 +87,70 @@ class YoloFrameAnalyzer(
     }
 
     override fun analyze(imageProxy: ImageProxy) {
+        val adapter = CameraXFrameAdapter(
+            imageProxy = imageProxy,
+            closeProxyOnRelease = false
+        )
+        try {
+            analyzeFrame(adapter)
+        } finally {
+            adapter.release()
+        }
+    }
+
+    override fun analyzeFrame(frame: CameraFrame) {
+        analyzeFrame(frame) { true }
+    }
+
+    /**
+     * Source-independent shared YOLO execution entry point used by both CameraX and Direct UVC.
+     *
+     * Checks [shouldPublishResult] before and after conversion/inference so stale detections and
+     * obstacle speech never publish after camera stop, disconnect, or source switch.
+     */
+    fun analyzeFrame(
+        frame: CameraFrame,
+        shouldPublishResult: () -> Boolean
+    ): FrameProcessingTimings = synchronized(analysisLock) {
+        if (!shouldPublishResult()) {
+            return FrameProcessingTimings(published = false)
+        }
         val detectorState = detector.state.value
         if (detectorState !is DetectorState.Ready) {
             updateStatusFromDetectorState(false)
-            return
+            return FrameProcessingTimings(
+                published = false,
+                errorMessage = detectorState.diagnosticDetails ?: detectorState.userStatusMessage
+            )
         }
 
-        val startTime = SystemClock.uptimeMillis()
+        val totalStart = SystemClock.uptimeMillis()
         try {
-            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val bitmap = imageProxy.toBitmap()
+            val rotationDegrees = frame.metadata.rotationDegrees
+            val conversionStart = SystemClock.uptimeMillis()
+            val bitmap = frame.toBitmap()
+            val conversionDurationMs = (SystemClock.uptimeMillis() - conversionStart).coerceAtLeast(0L)
 
+            if (!shouldPublishResult()) {
+                return FrameProcessingTimings(
+                    published = false,
+                    conversionDurationMs = conversionDurationMs
+                )
+            }
+
+            val inferenceStart = SystemClock.uptimeMillis()
             val detections = detector.detect(bitmap, rotationDegrees)
-            val elapsedMs = SystemClock.uptimeMillis() - startTime
+            val inferenceDurationMs = (SystemClock.uptimeMillis() - inferenceStart).coerceAtLeast(0L)
+            val totalDurationMs = (SystemClock.uptimeMillis() - totalStart).coerceAtLeast(0L)
+
+            if (!shouldPublishResult()) {
+                return FrameProcessingTimings(
+                    published = false,
+                    conversionDurationMs = conversionDurationMs,
+                    inferenceDurationMs = inferenceDurationMs,
+                    totalProcessingDurationMs = totalDurationMs
+                )
+            }
 
             // Execute rule-based context-aware decision engine with temporal stabilization
             val decisionResult = decisionEngine.process(detections)
@@ -133,9 +189,15 @@ class YoloFrameAnalyzer(
                     statusCode = DetectorStatusCode.INFERENCE_ERROR,
                     statusMessage = currentDetectorState.userStatusMessage,
                     diagnosticDetails = currentDetectorState.diagnosticDetails,
-                    inferenceTimeMs = elapsedMs
+                    inferenceTimeMs = totalDurationMs
                 )
-                return
+                return FrameProcessingTimings(
+                    published = false,
+                    conversionDurationMs = conversionDurationMs,
+                    inferenceDurationMs = inferenceDurationMs,
+                    totalProcessingDurationMs = totalDurationMs,
+                    errorMessage = currentDetectorState.diagnosticDetails
+                )
             }
 
             val arbitratorQueued = speechEventArbitrator?.queuedCount ?: 0
@@ -154,7 +216,7 @@ class YoloFrameAnalyzer(
                 statusCode = DetectorStatusCode.MODEL_READY,
                 statusMessage = "READY",
                 diagnosticDetails = null,
-                inferenceTimeMs = elapsedMs,
+                inferenceTimeMs = totalDurationMs,
                 detections = detections,
                 lastInferenceTimestamp = System.currentTimeMillis(),
                 selectedAlerts = decisionResult.selectedAlerts,
@@ -164,13 +226,27 @@ class YoloFrameAnalyzer(
                 ttsQueuedCount = arbitratorQueued,
                 ttsActiveMessage = arbitratorActiveMsg
             )
+            return FrameProcessingTimings(
+                published = true,
+                conversionDurationMs = conversionDurationMs,
+                inferenceDurationMs = inferenceDurationMs,
+                totalProcessingDurationMs = totalDurationMs
+            )
         } catch (t: Throwable) {
             Log.e(TAG, "Error executing YOLO frame analysis", t)
-            _yoloState.value = _yoloState.value.copy(
-                isReady = false,
-                statusCode = DetectorStatusCode.INFERENCE_ERROR,
-                statusMessage = "INFERENCE ERROR",
-                diagnosticDetails = t.localizedMessage ?: "Unknown analysis failure"
+            val errMsg = t.localizedMessage ?: "Unknown analysis failure"
+            if (shouldPublishResult()) {
+                _yoloState.value = _yoloState.value.copy(
+                    isReady = false,
+                    statusCode = DetectorStatusCode.INFERENCE_ERROR,
+                    statusMessage = "INFERENCE ERROR",
+                    diagnosticDetails = errMsg
+                )
+            }
+            return FrameProcessingTimings(
+                published = false,
+                totalProcessingDurationMs = (SystemClock.uptimeMillis() - totalStart).coerceAtLeast(0L),
+                errorMessage = errMsg
             )
         }
     }

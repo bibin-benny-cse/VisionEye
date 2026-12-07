@@ -55,6 +55,7 @@ class YoloV8Detector(
     private var outputDim2: Int = 8400
 
     private val initLock = Any()
+    private val inferenceLock = Any()
 
     override fun initialize(): Boolean = synchronized(initLock) {
         if (_state.value is DetectorState.Ready && interpreter != null) {
@@ -126,7 +127,7 @@ class YoloV8Detector(
         }
     }
 
-    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> {
+    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> = synchronized(inferenceLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
             return emptyList()
@@ -368,15 +369,17 @@ class YoloV8Detector(
 
     override fun close() {
         synchronized(initLock) {
-            try {
-                interpreter?.close()
-                interpreter = null
-                cachedInputBuffer = null
-                cachedPixelArray = null
-                _state.value = DetectorState.Closed
-                Log.i(TAG, "YoloV8Detector closed and resources released.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing TFLite interpreter: ${e.localizedMessage}", e)
+            synchronized(inferenceLock) {
+                try {
+                    interpreter?.close()
+                    interpreter = null
+                    cachedInputBuffer = null
+                    cachedPixelArray = null
+                    _state.value = DetectorState.Closed
+                    Log.i(TAG, "YoloV8Detector closed and resources released.")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error closing TFLite interpreter: ${e.localizedMessage}", e)
+                }
             }
         }
     }
