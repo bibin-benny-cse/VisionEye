@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState as CameraXCameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -21,6 +22,8 @@ import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import com.bibin.visioneye.ai.ObjectDetector
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
@@ -117,8 +120,8 @@ class CameraManager(
     private val platformCamera2Manager: PlatformCamera2Manager? =
         appContext.getSystemService(Context.CAMERA_SERVICE) as? PlatformCamera2Manager
 
-    private val usbMonitor = UsbDiagnosticsMonitor(appContext) {
-        mainHandler.post { refreshCameraDiagnostics() }
+    private val usbMonitor = UsbDiagnosticsMonitor(appContext) { usbSnap ->
+        mainHandler.post { handleUsbSnapshotChanged(usbSnap) }
     }
 
     override val usbDiagnostics: StateFlow<UsbHostDiagnosticSnapshot> = usbMonitor.snapshot
@@ -156,11 +159,25 @@ class CameraManager(
         override fun onCameraUnavailable(cameraId: String) {
             mainHandler.post {
                 val active = _activeSessionInfo.value
+                val sessionOpen = _state.value is CameraState.Streaming || _state.value is CameraState.Initializing
                 if (isDiagnosticSessionActive &&
+                    sessionOpen &&
                     active.isExternalActive &&
                     active.activeCameraId == cameraId
                 ) {
-                    handleExternalCameraDisconnected(cameraId)
+                    val stillListed = try {
+                        platformCamera2Manager?.cameraIdList?.contains(cameraId) == true
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (stillListed) {
+                        // Camera2 emits onCameraUnavailable when any client (including VisionEye)
+                        // opens the camera; do not treat in-use status as physical disconnection.
+                        Log.d(TAG, "Camera2 onCameraUnavailable($cameraId) ignored while camera remains open and enumerated.")
+                        refreshCameraDiagnostics()
+                    } else {
+                        handleExternalCameraDisconnected(cameraId)
+                    }
                 } else {
                     refreshCameraDiagnostics()
                 }
@@ -180,6 +197,8 @@ class CameraManager(
     private var currentSurfaceProvider: Preview.SurfaceProvider? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var imageCapture: ImageCapture? = null
+    private var observedCameraStateLiveData: LiveData<CameraXCameraState>? = null
+    private var observedCameraStateObserver: Observer<CameraXCameraState>? = null
 
     init {
         readCoordinator.captureProvider = { onSuccess, onError ->
@@ -584,6 +603,13 @@ class CameraManager(
                 }
 
                 camera = boundCamera
+                attachCameraXStateObserver(
+                    boundCamera = boundCamera,
+                    lifecycleOwner = lifecycleOwner,
+                    generation = generation,
+                    cameraId = actualId,
+                    isExternal = isActualExternal
+                )
                 _state.value = CameraState.Streaming
                 _activeSessionInfo.value = ActiveCameraSessionInfo(
                     selectedSource = source,
@@ -637,6 +663,71 @@ class CameraManager(
         recomputeFeasibility()
     }
 
+    private fun attachCameraXStateObserver(
+        boundCamera: Camera,
+        lifecycleOwner: LifecycleOwner,
+        generation: Long,
+        cameraId: String,
+        isExternal: Boolean
+    ) {
+        detachCameraXStateObserver()
+        val liveData = boundCamera.cameraInfo.cameraState
+        val observer = Observer<CameraXCameraState> { camState ->
+            if (generation != bindingGeneration.get()) return@Observer
+            val err = camState.error ?: return@Observer
+            Log.w(TAG, "CameraX state error for id=$cameraId (type=${camState.type}, code=${err.code})")
+            if (isDiagnosticSessionActive && isExternal) {
+                val cameraMissing = try {
+                    platformCamera2Manager?.cameraIdList?.contains(cameraId) == false
+                } catch (_: Throwable) {
+                    false
+                }
+                if (cameraMissing || err.code == CameraXCameraState.ERROR_CAMERA_FATAL_ERROR) {
+                    handleExternalCameraDisconnected(cameraId)
+                } else {
+                    val msg = "CameraX error on external camera id=$cameraId (code=${err.code})"
+                    _state.value = CameraState.Error(msg)
+                    _activeSessionInfo.value = _activeSessionInfo.value.copy(lastError = msg)
+                }
+            }
+        }
+        observedCameraStateLiveData = liveData
+        observedCameraStateObserver = observer
+        liveData.observe(lifecycleOwner, observer)
+    }
+
+    private fun detachCameraXStateObserver() {
+        val liveData = observedCameraStateLiveData
+        val observer = observedCameraStateObserver
+        if (liveData != null && observer != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                liveData.removeObserver(observer)
+            } else {
+                mainHandler.post { liveData.removeObserver(observer) }
+            }
+        }
+        observedCameraStateLiveData = null
+        observedCameraStateObserver = null
+    }
+
+    private fun handleUsbSnapshotChanged(usbSnapshot: UsbHostDiagnosticSnapshot) {
+        val active = _activeSessionInfo.value
+        val activeExtId = active.activeCameraId
+        if (isDiagnosticSessionActive && active.isExternalActive && activeExtId != null) {
+            val detached = usbSnapshot.lastEventSummary?.startsWith("USB detached:") == true ||
+                (!usbSnapshot.hasAnyUsbDevice && try {
+                    platformCamera2Manager?.cameraIdList?.contains(activeExtId) == false
+                } catch (_: Throwable) {
+                    false
+                })
+            if (detached) {
+                handleExternalCameraDisconnected(activeExtId)
+                return
+            }
+        }
+        refreshCameraDiagnostics()
+    }
+
     private fun handleExternalCameraDisconnected(cameraId: String) {
         Log.w(TAG, "External USB camera disconnected during active session (id=$cameraId)")
         val current = _activeSessionInfo.value
@@ -680,6 +771,7 @@ class CameraManager(
 
     private fun releaseCurrentBindingsOnly() {
         bindingGeneration.incrementAndGet()
+        detachCameraXStateObserver()
         clearFrameAnalyzer()
         yoloAnalyzer.reset()
         readCoordinator.deactivate()
@@ -890,6 +982,11 @@ class CameraManager(
             appendLine("Feasibility state: ${feasibility.summary}")
             appendLine("USB host supported: ${usb.isUsbHostSupported}")
             appendLine("USB manager available: ${usb.usbManagerAvailable}")
+            appendLine("Android CAMERA permission: ${usb.hasCameraPermission}")
+            appendLine("USB raw deviceList size: ${usb.rawDeviceCount} (inspected=${usb.inspectedDeviceCount})")
+            if (usb.enumerationErrorCategory != null || usb.enumerationErrorMessage != null) {
+                appendLine("USB enumeration error: [${usb.enumerationErrorCategory}] ${usb.enumerationErrorMessage}")
+            }
             appendLine("USB event: ${usb.lastEventSummary ?: "None"}")
             appendLine("USB devices (${usb.devices.size}):")
             if (usb.devices.isEmpty()) {
@@ -899,10 +996,11 @@ class CameraManager(
                     val ifaces = dev.interfaces.joinToString(", ") {
                         "if#${it.id}=${it.classLabel}(sub=${it.interfaceSubclass},proto=${it.interfaceProtocol})"
                     }
+                    val devErr = dev.deviceInspectionError?.let { " inspectionErr=[$it]" } ?: ""
                     appendLine(
                         "  - ${dev.productName ?: dev.deviceName} VID=${dev.vendorIdHex} PID=${dev.productIdHex} " +
                             "class=${dev.deviceClassLabel} videoClass=${dev.hasVideoClassInterface} " +
-                            "perm=${dev.hasPermission} interfaces=[$ifaces]"
+                            "perm=${dev.hasPermission} interfaces=[$ifaces]$devErr"
                     )
                 }
             }

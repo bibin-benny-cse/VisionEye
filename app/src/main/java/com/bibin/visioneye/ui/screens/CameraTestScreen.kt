@@ -40,6 +40,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.camera.ActiveCameraSessionInfo
 import com.bibin.visioneye.camera.CameraController
@@ -128,9 +130,17 @@ fun CameraTestScreen(
         onBack()
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
         cameraController.startDiagnosticMonitoring()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = cameraController.checkCameraPermission()
+                cameraController.refreshCameraDiagnostics()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             cameraController.stopDiagnosticMonitoring()
         }
     }
@@ -155,6 +165,7 @@ fun CameraTestScreen(
             iconType = VisionIconType.RETRY,
             onClick = {
                 reportCopied = false
+                hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
             }
         )
@@ -416,6 +427,26 @@ private fun UsbConnectionSection(
                 color = colors.primaryText
             )
 
+            Text(
+                text = "Android CAMERA permission: ${if (usbSnapshot.hasCameraPermission) "Granted" else "Not granted"}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (usbSnapshot.hasCameraPermission) colors.successAccent else colors.emergencyAccent
+            )
+
+            Text(
+                text = "UsbManager.deviceList size: ${usbSnapshot.rawDeviceCount} (inspected: ${usbSnapshot.inspectedDeviceCount})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.primaryText
+            )
+
+            if (usbSnapshot.enumerationErrorCategory != null || !usbSnapshot.enumerationErrorMessage.isNullOrBlank()) {
+                Text(
+                    text = "USB enumeration error [${usbSnapshot.enumerationErrorCategory ?: "Error"}]: ${usbSnapshot.enumerationErrorMessage ?: "Unknown"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.emergencyAccent
+                )
+            }
+
             if (!usbSnapshot.lastEventSummary.isNullOrBlank()) {
                 Text(
                     text = "Last USB event: ${usbSnapshot.lastEventSummary}",
@@ -425,8 +456,16 @@ private fun UsbConnectionSection(
             }
 
             if (usbSnapshot.devices.isEmpty()) {
+                val emptyText = when {
+                    !usbSnapshot.usbManagerAvailable -> "Android UsbManager system service is unavailable."
+                    !usbSnapshot.hasCameraPermission ->
+                        "UsbManager.deviceList reported 0 devices. Grant Android CAMERA permission above because Android may hide USB video devices without CAMERA permission."
+                    usbSnapshot.enumerationErrorCategory != null ->
+                        "USB enumeration failed before devices could be listed."
+                    else -> "No USB devices reported in UsbManager.deviceList."
+                }
                 Text(
-                    text = "No USB devices connected.",
+                    text = emptyText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.supportingText
                 )
@@ -475,10 +514,17 @@ private fun UsbConnectionSection(
                                 color = if (dev.hasVideoClassInterface) colors.successAccent else colors.supportingText
                             )
                             Text(
-                                text = "USB permission: ${if (dev.hasPermission) "Granted" else "Not granted"}",
+                                text = "USB host permission: ${if (dev.hasPermission) "Granted" else "Not granted"}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (dev.hasPermission) colors.successAccent else colors.primaryAction
                             )
+                            if (!dev.deviceInspectionError.isNullOrBlank()) {
+                                Text(
+                                    text = "Device inspection note: ${dev.deviceInspectionError}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.emergencyAccent
+                                )
+                            }
                             if (!dev.hasPermission) {
                                 VisionSecondaryButton(
                                     text = "Request USB permission",

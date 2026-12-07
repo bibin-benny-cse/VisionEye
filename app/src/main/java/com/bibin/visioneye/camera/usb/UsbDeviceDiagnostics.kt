@@ -1,5 +1,6 @@
 package com.bibin.visioneye.camera.usb
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -44,7 +45,8 @@ data class UsbDeviceDiagnostic(
     val interfaces: List<UsbInterfaceDiagnostic>,
     val hasVideoClassInterface: Boolean,
     val hasAudioClassInterface: Boolean,
-    val hasPermission: Boolean
+    val hasPermission: Boolean,
+    val deviceInspectionError: String? = null
 ) {
     val vendorIdHex: String
         get() = String.format("0x%04X", vendorId)
@@ -59,12 +61,17 @@ data class UsbDeviceDiagnostic(
 data class UsbHostDiagnosticSnapshot(
     val isUsbHostSupported: Boolean = false,
     val usbManagerAvailable: Boolean = false,
+    val hasCameraPermission: Boolean = false,
+    val rawDeviceCount: Int = 0,
+    val inspectedDeviceCount: Int = 0,
     val devices: List<UsbDeviceDiagnostic> = emptyList(),
+    val enumerationErrorCategory: String? = null,
+    val enumerationErrorMessage: String? = null,
     val lastEventSummary: String? = null,
     val lastUpdatedAtMs: Long = 0L
 ) {
     val hasAnyUsbDevice: Boolean
-        get() = devices.isNotEmpty()
+        get() = rawDeviceCount > 0 || devices.isNotEmpty()
 
     val hasVideoClassDevice: Boolean
         get() = devices.any { it.hasVideoClassInterface }
@@ -87,34 +94,72 @@ class UsbDiagnosticsMonitor(
     private val _snapshot = MutableStateFlow(buildSnapshot(eventSummary = null))
     val snapshot: StateFlow<UsbHostDiagnosticSnapshot> = _snapshot.asStateFlow()
 
-    private var isReceiverRegistered = false
+    private var isSystemReceiverRegistered = false
+    private var isPermissionReceiverRegistered = false
     private val receiverLock = Any()
 
-    private val usbReceiver = object : BroadcastReceiver() {
+    @Volatile
+    private var pendingPermissionDeviceName: String? = null
+
+    private val usbSystemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-            }
-
+            val device: UsbDevice? = extractUsbDeviceExtra(intent)
             val summary = when (action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED ->
                     "USB attached: ${describeDeviceShort(device)}"
                 UsbManager.ACTION_USB_DEVICE_DETACHED ->
                     "USB detached: ${describeDeviceShort(device)}"
-                ACTION_USB_PERMISSION -> {
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    "USB permission ${if (granted) "granted" else "denied"}: ${describeDeviceShort(device)}"
-                }
                 else -> action
             }
             Log.d(TAG, summary)
             val updated = buildSnapshot(eventSummary = summary)
             _snapshot.value = updated
             onDevicesChanged?.invoke(updated)
+        }
+    }
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != ACTION_USB_PERMISSION) return
+
+            val manager = usbManager
+            val extraDevice = extractUsbDeviceExtra(intent)
+            val fallbackName = pendingPermissionDeviceName
+            val resolvedDevice = extraDevice ?: fallbackName?.let { name ->
+                try {
+                    manager?.deviceList?.get(name)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            pendingPermissionDeviceName = null
+
+            val verifiedGranted = if (manager != null && resolvedDevice != null) {
+                try {
+                    manager.hasPermission(resolvedDevice)
+                } catch (_: Throwable) {
+                    intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                }
+            } else {
+                intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            }
+
+            val summary = "USB permission ${if (verifiedGranted) "granted" else "denied"}: ${describeDeviceShort(resolvedDevice)}"
+            Log.d(TAG, summary)
+            val updated = buildSnapshot(eventSummary = summary)
+            _snapshot.value = updated
+            onDevicesChanged?.invoke(updated)
+        }
+    }
+
+    private fun extractUsbDeviceExtra(intent: Intent): UsbDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
         }
     }
 
@@ -128,43 +173,68 @@ class UsbDiagnosticsMonitor(
     }
 
     /**
-     * Starts listening for USB attach/detach and permission broadcasts. Idempotent.
+     * Starts listening for system USB attach/detach (exported) and app-private USB permission
+     * results (not exported). Idempotent.
      */
     fun startMonitoring() {
         synchronized(receiverLock) {
-            if (isReceiverRegistered) return
-            val filter = IntentFilter().apply {
-                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-                addAction(ACTION_USB_PERMISSION)
+            if (!isSystemReceiverRegistered) {
+                val systemFilter = IntentFilter().apply {
+                    addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                    addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+                }
+                try {
+                    ContextCompat.registerReceiver(
+                        appContext,
+                        usbSystemReceiver,
+                        systemFilter,
+                        ContextCompat.RECEIVER_EXPORTED
+                    )
+                    isSystemReceiverRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Unable to register system USB broadcast receiver", t)
+                }
             }
-            try {
-                ContextCompat.registerReceiver(
-                    appContext,
-                    usbReceiver,
-                    filter,
-                    ContextCompat.RECEIVER_EXPORTED
-                )
-                isReceiverRegistered = true
-            } catch (t: Throwable) {
-                Log.w(TAG, "Unable to register USB broadcast receiver", t)
+            if (!isPermissionReceiverRegistered) {
+                val permissionFilter = IntentFilter(ACTION_USB_PERMISSION)
+                try {
+                    ContextCompat.registerReceiver(
+                        appContext,
+                        usbPermissionReceiver,
+                        permissionFilter,
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    isPermissionReceiverRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Unable to register app-private USB permission receiver", t)
+                }
             }
         }
         refresh()
     }
 
     /**
-     * Unregisters the USB broadcast receiver cleanly. Safe to call multiple times.
+     * Unregisters both USB broadcast receivers cleanly. Safe to call multiple times.
      */
     fun stopMonitoring() {
         synchronized(receiverLock) {
-            if (!isReceiverRegistered) return
-            try {
-                appContext.unregisterReceiver(usbReceiver)
-            } catch (t: Throwable) {
-                Log.w(TAG, "Error unregistering USB broadcast receiver", t)
-            } finally {
-                isReceiverRegistered = false
+            if (isSystemReceiverRegistered) {
+                try {
+                    appContext.unregisterReceiver(usbSystemReceiver)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Error unregistering system USB broadcast receiver", t)
+                } finally {
+                    isSystemReceiverRegistered = false
+                }
+            }
+            if (isPermissionReceiverRegistered) {
+                try {
+                    appContext.unregisterReceiver(usbPermissionReceiver)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Error unregistering USB permission broadcast receiver", t)
+                } finally {
+                    isPermissionReceiverRegistered = false
+                }
             }
         }
     }
@@ -174,12 +244,24 @@ class UsbDiagnosticsMonitor(
      */
     fun requestPermission(deviceName: String): Boolean {
         val manager = usbManager ?: return false
-        val device = manager.deviceList[deviceName] ?: return false
-        if (manager.hasPermission(device)) {
+        val device = try {
+            manager.deviceList[deviceName]
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed reading UsbManager.deviceList during permission request", t)
+            null
+        } ?: return false
+
+        val alreadyGranted = try {
+            manager.hasPermission(device)
+        } catch (_: Throwable) {
+            false
+        }
+        if (alreadyGranted) {
             refresh("USB permission already granted: ${describeDeviceShort(device)}")
             return true
         }
         return try {
+            pendingPermissionDeviceName = deviceName
             val permissionIntent = Intent(ACTION_USB_PERMISSION).apply {
                 setPackage(appContext.packageName)
             }
@@ -189,6 +271,7 @@ class UsbDiagnosticsMonitor(
             manager.requestPermission(device, pendingIntent)
             true
         } catch (t: Throwable) {
+            pendingPermissionDeviceName = null
             Log.w(TAG, "Failed to request USB permission for $deviceName", t)
             false
         }
@@ -196,73 +279,177 @@ class UsbDiagnosticsMonitor(
 
     private fun buildSnapshot(eventSummary: String?): UsbHostDiagnosticSnapshot {
         val hostFeature = appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+        val hasCameraPerm = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
         val manager = usbManager
-        val diagnostics = try {
-            manager?.deviceList?.values
-                ?.sortedBy { it.deviceName }
-                ?.map { toDeviceDiagnostic(it, manager) }
-                ?: emptyList()
+
+        if (manager == null) {
+            return UsbHostDiagnosticSnapshot(
+                isUsbHostSupported = hostFeature,
+                usbManagerAvailable = false,
+                hasCameraPermission = hasCameraPerm,
+                rawDeviceCount = 0,
+                inspectedDeviceCount = 0,
+                devices = emptyList(),
+                enumerationErrorCategory = "ServiceUnavailable",
+                enumerationErrorMessage = "UsbManager system service is unavailable.",
+                lastEventSummary = eventSummary,
+                lastUpdatedAtMs = System.currentTimeMillis()
+            )
+        }
+
+        var errorCategory: String? = null
+        var errorMessage: String? = null
+        val rawMap: Map<String, UsbDevice>? = try {
+            manager.deviceList
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed enumerating USB devices", t)
-            emptyList()
+            Log.w(TAG, "Failed reading UsbManager.deviceList", t)
+            errorCategory = t.javaClass.simpleName
+            errorMessage = t.localizedMessage ?: "Failed reading UsbManager.deviceList"
+            null
+        }
+
+        val rawCount = rawMap?.size ?: 0
+        val diagnostics = rawMap?.values
+            ?.sortedBy { dev ->
+                try {
+                    dev.deviceName
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+            ?.map { dev -> toDeviceDiagnostic(dev, manager) }
+            ?: emptyList()
+
+        if (errorCategory == null) {
+            val firstDeviceError = diagnostics.firstNotNullOfOrNull { it.deviceInspectionError }
+            if (firstDeviceError != null) {
+                errorCategory = "PartialDescriptorFailure"
+                errorMessage = firstDeviceError
+            }
         }
 
         return UsbHostDiagnosticSnapshot(
             isUsbHostSupported = hostFeature,
-            usbManagerAvailable = manager != null,
+            usbManagerAvailable = true,
+            hasCameraPermission = hasCameraPerm,
+            rawDeviceCount = rawCount,
+            inspectedDeviceCount = diagnostics.size,
             devices = diagnostics,
+            enumerationErrorCategory = errorCategory,
+            enumerationErrorMessage = errorMessage,
             lastEventSummary = eventSummary,
             lastUpdatedAtMs = System.currentTimeMillis()
         )
     }
 
     private fun toDeviceDiagnostic(device: UsbDevice, manager: UsbManager): UsbDeviceDiagnostic {
-        val interfaceList = (0 until device.interfaceCount).map { idx ->
-            val iface = device.getInterface(idx)
-            UsbInterfaceDiagnostic(
-                id = iface.id,
-                interfaceClass = iface.interfaceClass,
-                interfaceSubclass = iface.interfaceSubclass,
-                interfaceProtocol = iface.interfaceProtocol,
-                classLabel = usbClassLabel(iface.interfaceClass),
-                isVideoClass = iface.interfaceClass == UsbConstants.USB_CLASS_VIDEO
-            )
+        val deviceErrors = mutableListOf<String>()
+
+        val safeName = try {
+            device.deviceName
+        } catch (t: Throwable) {
+            deviceErrors.add("deviceName: ${t.javaClass.simpleName}")
+            "unknown"
         }
-        val hasVideo = device.deviceClass == UsbConstants.USB_CLASS_VIDEO ||
+        val safeVid = try {
+            device.vendorId
+        } catch (t: Throwable) {
+            deviceErrors.add("vendorId: ${t.javaClass.simpleName}")
+            0
+        }
+        val safePid = try {
+            device.productId
+        } catch (t: Throwable) {
+            deviceErrors.add("productId: ${t.javaClass.simpleName}")
+            0
+        }
+        val safeClass = try {
+            device.deviceClass
+        } catch (t: Throwable) {
+            deviceErrors.add("deviceClass: ${t.javaClass.simpleName}")
+            UsbConstants.USB_CLASS_PER_INTERFACE
+        }
+        val safeSubclass = try {
+            device.deviceSubclass
+        } catch (_: Throwable) {
+            0
+        }
+        val safeProtocol = try {
+            device.deviceProtocol
+        } catch (_: Throwable) {
+            0
+        }
+
+        val interfaceList = mutableListOf<UsbInterfaceDiagnostic>()
+        try {
+            val count = device.interfaceCount
+            for (idx in 0 until count) {
+                try {
+                    val iface = device.getInterface(idx)
+                    interfaceList.add(
+                        UsbInterfaceDiagnostic(
+                            id = iface.id,
+                            interfaceClass = iface.interfaceClass,
+                            interfaceSubclass = iface.interfaceSubclass,
+                            interfaceProtocol = iface.interfaceProtocol,
+                            classLabel = usbClassLabel(iface.interfaceClass),
+                            isVideoClass = iface.interfaceClass == UsbConstants.USB_CLASS_VIDEO
+                        )
+                    )
+                } catch (t: Throwable) {
+                    deviceErrors.add("interface#$idx: ${t.javaClass.simpleName}: ${t.localizedMessage ?: "error"}")
+                }
+            }
+        } catch (t: Throwable) {
+            deviceErrors.add("interfaceCount: ${t.javaClass.simpleName}: ${t.localizedMessage ?: "error"}")
+        }
+
+        val hasVideo = safeClass == UsbConstants.USB_CLASS_VIDEO ||
             interfaceList.any { it.isVideoClass }
-        val hasAudio = device.deviceClass == UsbConstants.USB_CLASS_AUDIO ||
+        val hasAudio = safeClass == UsbConstants.USB_CLASS_AUDIO ||
             interfaceList.any { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }
 
         val product = try {
             device.productName
-        } catch (_: SecurityException) {
+        } catch (t: Throwable) {
+            if (t !is SecurityException) {
+                deviceErrors.add("productName: ${t.javaClass.simpleName}")
+            }
             null
         }
         val manufacturer = try {
             device.manufacturerName
-        } catch (_: SecurityException) {
+        } catch (t: Throwable) {
+            if (t !is SecurityException) {
+                deviceErrors.add("manufacturerName: ${t.javaClass.simpleName}")
+            }
             null
         }
         val hasPerm = try {
             manager.hasPermission(device)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            deviceErrors.add("hasPermission: ${t.javaClass.simpleName}")
             false
         }
 
         return UsbDeviceDiagnostic(
-            deviceName = device.deviceName,
-            vendorId = device.vendorId,
-            productId = device.productId,
+            deviceName = safeName,
+            vendorId = safeVid,
+            productId = safePid,
             productName = product,
             manufacturerName = manufacturer,
-            deviceClass = device.deviceClass,
-            deviceSubclass = device.deviceSubclass,
-            deviceProtocol = device.deviceProtocol,
-            deviceClassLabel = usbClassLabel(device.deviceClass),
+            deviceClass = safeClass,
+            deviceSubclass = safeSubclass,
+            deviceProtocol = safeProtocol,
+            deviceClassLabel = usbClassLabel(safeClass),
             interfaces = interfaceList,
             hasVideoClassInterface = hasVideo,
             hasAudioClassInterface = hasAudio,
-            hasPermission = hasPerm
+            hasPermission = hasPerm,
+            deviceInspectionError = deviceErrors.takeIf { it.isNotEmpty() }?.joinToString("; ")
         )
     }
 
