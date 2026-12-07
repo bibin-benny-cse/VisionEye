@@ -671,7 +671,7 @@ class CameraManager(
         boundCamera: Camera,
         lifecycleOwner: LifecycleOwner,
         generation: Long,
-        cameraId: String,
+        cameraId: String?,
         isExternal: Boolean
     ) {
         detachCameraXStateObserver()
@@ -679,17 +679,22 @@ class CameraManager(
         val observer = Observer<CameraXCameraState> { camState ->
             if (generation != bindingGeneration.get()) return@Observer
             val err = camState.error ?: return@Observer
-            Log.w(TAG, "CameraX state error for id=$cameraId (type=${camState.type}, code=${err.code})")
+            val idLabel = cameraId ?: "unavailable"
+            Log.w(TAG, "CameraX state error for id=$idLabel (type=${camState.type}, code=${err.code})")
             if (isDiagnosticSessionActive && isExternal) {
-                val cameraMissing = try {
+                val cameraMissing = cameraId != null && try {
                     platformCamera2Manager?.cameraIdList?.contains(cameraId) == false
                 } catch (_: Throwable) {
                     false
                 }
-                if (cameraMissing || err.code == CameraXCameraState.ERROR_CAMERA_FATAL_ERROR) {
+                if (cameraId != null && (cameraMissing || err.code == CameraXCameraState.ERROR_CAMERA_FATAL_ERROR)) {
                     handleExternalCameraDisconnected(cameraId)
                 } else {
-                    val msg = "CameraX error on external camera id=$cameraId (code=${err.code})"
+                    val msg = if (err.code == CameraXCameraState.ERROR_CAMERA_FATAL_ERROR) {
+                        "Fatal CameraX error on external camera (id=$idLabel, code=${err.code})"
+                    } else {
+                        "CameraX error on external camera id=$idLabel (code=${err.code})"
+                    }
                     _state.value = CameraState.Error(msg)
                     _activeSessionInfo.value = _activeSessionInfo.value.copy(lastError = msg)
                 }
