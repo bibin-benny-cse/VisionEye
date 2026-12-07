@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.camera.ActiveCameraSessionInfo
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
@@ -57,6 +59,7 @@ import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.camera.uvc.DirectUvcBridgeFactory
 import com.bibin.visioneye.camera.uvc.UvcCapabilityResolver
@@ -99,6 +102,7 @@ fun CameraTestScreen(
     val activeSession by cameraController.activeSessionInfo.collectAsState()
     val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
     val uvcState by directUvcBridge.uvcState.collectAsState()
+    val uvcInferenceMetrics by cameraController.uvcPipelineMetrics.collectAsState()
 
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
     var selectedExternalId by remember { mutableStateOf<String?>(null) }
@@ -113,6 +117,43 @@ fun CameraTestScreen(
 
     LaunchedEffect(usbDiagnostics.lastUpdatedAtMs) {
         directUvcBridge.refreshDevices()
+    }
+
+    LaunchedEffect(
+        selectedSource,
+        enableObjectDetection,
+        uvcState.sessionState,
+        uvcState.sessionGeneration
+    ) {
+        if (selectedSource == CameraSourceType.DIRECT_UVC &&
+            (uvcState.sessionState == UvcSessionState.DISCONNECTED ||
+                uvcState.sessionState == UvcSessionState.ERROR ||
+                uvcState.sessionState == UvcSessionState.IDLE) &&
+            enableObjectDetection
+        ) {
+            enableObjectDetection = false
+        }
+        val activeUvcInference = selectedSource == CameraSourceType.DIRECT_UVC &&
+            enableObjectDetection &&
+            uvcState.sessionState.isLiveVideoActive &&
+            uvcState.sessionGeneration > 0L
+        if (activeUvcInference) {
+            cameraController.attachDirectUvcSession(
+                sessionId = uvcState.sessionGeneration,
+                isStreaming = true,
+                isDetectionEnabled = true
+            )
+            directUvcBridge.setFrameConsumer { frame ->
+                cameraController.submitDirectUvcFrame(frame)
+            }
+        } else {
+            directUvcBridge.setFrameConsumer(null)
+            cameraController.attachDirectUvcSession(
+                sessionId = uvcState.sessionGeneration,
+                isStreaming = false,
+                isDetectionEnabled = false
+            )
+        }
     }
 
     LaunchedEffect(uvcState.supportedResolutions, uvcState.requestedResolution) {
@@ -156,6 +197,8 @@ fun CameraTestScreen(
         }
 
         // Stop Direct UVC before binding any CameraX source
+        directUvcBridge.setFrameConsumer(null)
+        cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
         directUvcBridge.stopPreview()
         val targetExtId = if (sourceOverride == CameraSourceType.EXTERNAL_USB) {
             selectedExternalId ?: hardwareSnapshot.externalCameraXIds.firstOrNull()
@@ -173,6 +216,9 @@ fun CameraTestScreen(
     }
 
     fun exitScreen() {
+        enableObjectDetection = false
+        directUvcBridge.setFrameConsumer(null)
+        cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
         directUvcBridge.stopMonitoring()
         cameraController.stopDiagnosticMonitoring()
         onBack()
@@ -191,6 +237,8 @@ fun CameraTestScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            directUvcBridge.setFrameConsumer(null)
+            cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
             directUvcBridge.stopMonitoring()
             cameraController.stopDiagnosticMonitoring()
         }
@@ -369,6 +417,8 @@ fun CameraTestScreen(
                 iconType = VisionIconType.BACK,
                 onClick = {
                     enableObjectDetection = false
+                    directUvcBridge.setFrameConsumer(null)
+                    cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
                     cameraController.stopDiagnosticPreview()
                     directUvcBridge.stopPreview()
                 }
@@ -395,7 +445,7 @@ fun CameraTestScreen(
                     modifier = Modifier.semantics { heading() }
                 )
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(240.dp)
@@ -403,10 +453,47 @@ fun CameraTestScreen(
                         .background(colors.background)
                 ) {
                     if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx -> directUvcBridge.createPreviewView(ctx) }
-                        )
+                        val uvcStreamW = uvcState.frameMetadata.width.takeIf { it > 0 }
+                            ?: uvcState.negotiatedResolution?.width?.takeIf { it > 0 }
+                            ?: uvcState.requestedResolution.width
+                        val uvcStreamH = uvcState.frameMetadata.height.takeIf { it > 0 }
+                            ?: uvcState.negotiatedResolution?.height?.takeIf { it > 0 }
+                            ?: uvcState.requestedResolution.height
+                        val streamAspect = uvcStreamW.toFloat() / uvcStreamH.toFloat()
+                        val boxAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else streamAspect
+                        val (fittedW, fittedH) = if (boxAspect > streamAspect) {
+                            (maxHeight * streamAspect) to maxHeight
+                        } else {
+                            maxWidth to (maxWidth / streamAspect)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(fittedW, fittedH)
+                                .align(Alignment.Center)
+                        ) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx -> directUvcBridge.createPreviewView(ctx) }
+                            )
+                        }
+
+                        if (enableObjectDetection &&
+                            uvcState.sessionState.isLiveVideoActive &&
+                            yoloState.isReady &&
+                            yoloState.detections.isNotEmpty()
+                        ) {
+                            DetectionOverlay(
+                                detections = yoloState.detections,
+                                streamWidth = uvcStreamW,
+                                streamHeight = uvcStreamH,
+                                selectedAlerts = yoloState.selectedAlerts,
+                                scaleMode = PreviewScaleMode.FIT_CENTER,
+                                preserveSourceAspect = true,
+                                isMirrored = false
+                            )
+                        }
+
                         if (!uvcState.sessionState.isLiveVideoActive) {
                             Box(
                                 modifier = Modifier
@@ -482,14 +569,23 @@ fun CameraTestScreen(
                     }
                 }
 
-                // Test object detection toggle (disabled for PREVIEW_ONLY and DIRECT_UVC feasibility test)
-                val canTestDetection = selectedSource != CameraSourceType.DIRECT_UVC &&
+                // Test object detection toggle (enabled for CameraX non-Preview-Only OR active Direct UVC streaming)
+                val canTestDetection = if (selectedSource == CameraSourceType.DIRECT_UVC) {
+                    uvcState.isSupportedInBuild && uvcState.sessionState.isLiveVideoActive
+                } else {
                     selectedProfile != CameraUseCaseProfile.PREVIEW_ONLY
+                }
                 VisionSecondaryButton(
                     text = if (enableObjectDetection) "Test object detection: On" else "Test object detection: Off",
                     subtitle = when {
+                        selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.isSupportedInBuild ->
+                            "Direct UVC is enabled in debug builds only"
+                        selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.sessionState.isLiveVideoActive ->
+                            "Start Direct UVC preview and receive valid frames to test YOLO"
+                        selectedSource == CameraSourceType.DIRECT_UVC && enableObjectDetection ->
+                            "Shared YOLO running (~5 FPS bounded) on live UVC frames (${uvcInferenceMetrics.completedInferenceCount} inferred)"
                         selectedSource == CameraSourceType.DIRECT_UVC ->
-                            "Disabled for Direct UVC stream diagnostics in this phase"
+                            "Reuses existing YOLO detector and speech controller on Direct UVC frames"
                         !canTestDetection -> "Unavailable in Preview only profile"
                         enableObjectDetection && activeSession.awaitingFreshFrameForDetection ->
                             "Waiting for fresh analysis frames before starting alerts"
@@ -501,7 +597,9 @@ fun CameraTestScreen(
                     onClick = {
                         val next = !enableObjectDetection
                         enableObjectDetection = next
-                        cameraController.setDiagnosticObjectDetectionEnabled(next)
+                        if (selectedSource != CameraSourceType.DIRECT_UVC) {
+                            cameraController.setDiagnosticObjectDetectionEnabled(next)
+                        }
                     }
                 )
             }
@@ -540,8 +638,10 @@ fun CameraTestScreen(
             sessionInfo = activeSession,
             frameDiagnostics = frameDiagnostics,
             uvcState = uvcState,
+            uvcInferenceMetrics = uvcInferenceMetrics,
             yoloDetectionsCount = yoloState.detections.size,
             detectorStatus = yoloState.statusMessage,
+            detectorDiagnosticDetails = yoloState.diagnosticDetails,
             objectDetectionEnabled = enableObjectDetection
         )
 
@@ -553,7 +653,8 @@ fun CameraTestScreen(
                 val report = buildString {
                     append(cameraController.buildDiagnosticReport())
                     appendLine()
-                    append(directUvcBridge.formatDiagnosticReportSection())
+                    append(directUvcBridge.formatDiagnosticReportSection(uvcInferenceMetrics))
+                    appendLine("  yoloEnabled=$enableObjectDetection status=${yoloState.statusMessage} detections=${yoloState.detections.size}")
                 }
                 clipboardManager.setText(AnnotatedString(report))
                 reportCopied = true
@@ -1004,8 +1105,10 @@ private fun DiagnosticMetricsSection(
     sessionInfo: ActiveCameraSessionInfo,
     frameDiagnostics: FrameAnalysisDiagnostics,
     uvcState: UvcDiagnosticState,
+    uvcInferenceMetrics: BoundedPipelineMetrics,
     yoloDetectionsCount: Int,
     detectorStatus: String,
+    detectorDiagnosticDetails: String?,
     objectDetectionEnabled: Boolean
 ) {
     val colors = VisionEyeTheme.colors
@@ -1035,6 +1138,8 @@ private fun DiagnosticMetricsSection(
                 } else {
                     uvcState.supportedResolutions.joinToString(", ") { it.sizeKey }
                 }
+                MetricLine("Active source", selectedSource.displayName)
+                MetricLine("Active session ID", uvcState.sessionGeneration.toString())
                 MetricLine("Direct UVC state", uvcState.sessionState.label)
                 MetricLine(
                     "UVC device",
@@ -1067,12 +1172,36 @@ private fun DiagnosticMetricsSection(
                 MetricLine("Valid frames", frame.validFrameCount.toString())
                 MetricLine("Invalid frames", frame.invalidFrameCount.toString())
                 MetricLine(
-                    "Received FPS",
+                    "Received valid FPS",
                     if (isLive) {
                         "${String.format(Locale.US, "%.1f", frame.receivedFps)} FPS"
                     } else {
                         "0.0 FPS"
                     }
+                )
+                MetricLine(
+                    "Object detection state",
+                    if (objectDetectionEnabled && isLive) "On ($detectorStatus)" else "Off ($detectorStatus)"
+                )
+                MetricLine(
+                    "Current detections",
+                    if (objectDetectionEnabled && isLive) yoloDetectionsCount.toString() else "0"
+                )
+                MetricLine(
+                    "Completed inference FPS",
+                    if (objectDetectionEnabled && isLive) {
+                        "${String.format(Locale.US, "%.1f", uvcInferenceMetrics.completedInferenceFps)} FPS"
+                    } else {
+                        "0.0 FPS"
+                    }
+                )
+                MetricLine("Analysis frame count", uvcInferenceMetrics.completedInferenceCount.toString())
+                MetricLine("Dropped / skipped frames", uvcInferenceMetrics.droppedOrSkippedCount.toString())
+                MetricLine("Conversion latency", "${uvcInferenceMetrics.lastConversionDurationMs} ms")
+                MetricLine("Inference latency", "${uvcInferenceMetrics.lastInferenceDurationMs} ms")
+                MetricLine(
+                    "Last processed frame age",
+                    uvcInferenceMetrics.lastProcessedFrameAgeMs?.let { "$it ms" } ?: "Unavailable"
                 )
                 MetricLine(
                     "Frame buffer size",
@@ -1086,10 +1215,14 @@ private fun DiagnosticMetricsSection(
                     "Time since last valid frame",
                     frame.timeSinceLastValidFrameMs?.let { "$it ms" } ?: "Unavailable"
                 )
+                val combinedError = uvcState.lastError
+                    ?: uvcInferenceMetrics.lastError
+                    ?: detectorDiagnosticDetails
+                    ?: "None"
                 MetricLine(
-                    "Last UVC error",
-                    uvcState.lastError ?: "None",
-                    forceVertical = (uvcState.lastError?.length ?: 0) > 20
+                    "Last camera / inference error",
+                    combinedError,
+                    forceVertical = combinedError.length > 20
                 )
                 Text(
                     text = "Buffer ownership: ${frame.ownershipNote}",

@@ -14,6 +14,9 @@ import android.util.Log
 import android.view.TextureView
 import android.view.View
 import androidx.core.content.ContextCompat
+import com.bibin.visioneye.camera.frame.CameraFrame
+import com.bibin.visioneye.camera.frame.UvcCameraFrame
+import com.bibin.visioneye.camera.frame.UvcReusableConversionBuffers
 import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.callback.ICameraStateCallBack
 import com.jiangdg.ausbc.callback.IDeviceConnectCallBack
@@ -86,6 +89,11 @@ private class AndroidUvcPreviewBackend(
 
     @Volatile
     private var stateEnteredElapsedMs: Long = 0L
+
+    @Volatile
+    private var frameConsumer: ((CameraFrame) -> Unit)? = null
+
+    private val uvcConversionBuffers = UvcReusableConversionBuffers()
 
     private val sessionGeneration = AtomicLong(0L)
     private val validFrameCounter = AtomicLong(0L)
@@ -248,6 +256,30 @@ private class AndroidUvcPreviewBackend(
                     if (wantPreview && UvcSessionPolicy.isGenerationCurrent(expectedGeneration, sessionGeneration.get())) {
                         setPreviewSurfaceVisible(true)
                     }
+                }
+            }
+
+            // Deliver every validated active-session frame independently of UI diagnostic throttling
+            val activeConsumer = frameConsumer
+            if (activeConsumer != null && data != null &&
+                wantPreview && UvcSessionPolicy.isGenerationCurrent(expectedGeneration, sessionGeneration.get())
+            ) {
+                val uvcFrame = UvcCameraFrame(
+                    data = data,
+                    sessionId = expectedGeneration,
+                    width = width,
+                    height = height,
+                    decodedFormat = pixelFormat,
+                    arrivalElapsedMs = nowMs,
+                    rotationDegrees = 0,
+                    isMirrored = false,
+                    reusableBuffers = uvcConversionBuffers
+                )
+                try {
+                    activeConsumer.invoke(uvcFrame)
+                } catch (t: Throwable) {
+                    uvcFrame.release()
+                    Log.w(TAG, "UVC frame consumer rejected frame", t)
                 }
             }
 
@@ -608,12 +640,17 @@ private class AndroidUvcPreviewBackend(
                 isMonitoring = false
             }
             resetFrameCounters()
+            uvcConversionBuffers.release()
             _uvcState.value = UvcDiagnosticState(
                 isSupportedInBuild = true,
                 sessionState = UvcSessionState.IDLE,
                 statusMessage = "UVC monitor stopped"
             )
         }
+    }
+
+    override fun setFrameConsumer(consumer: ((CameraFrame) -> Unit)?) {
+        frameConsumer = consumer
     }
 
     override fun refreshDevices() {

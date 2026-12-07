@@ -33,6 +33,9 @@ import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
+import com.bibin.visioneye.camera.frame.CameraFrame
+import com.bibin.visioneye.camera.frame.LatestFrameAnalysisRunner
 import com.bibin.visioneye.camera.usb.UsbDiagnosticsMonitor
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.core.mode.VisionMode
@@ -83,6 +86,16 @@ class CameraManager(
 
     val yoloAnalyzer = YoloFrameAnalyzer(objectDetector, speechController = speechController)
     override val yoloState: StateFlow<YoloDebugState> = yoloAnalyzer.yoloState
+
+    private val uvcAnalysisRunner = LatestFrameAnalysisRunner(
+        executor = analysisExecutor,
+        scheduler = FrameScheduler(targetFps = targetAnalysisFps),
+        onSessionReset = { yoloAnalyzer.reset() },
+        onAnalyzeFrame = { frame, shouldPublish ->
+            yoloAnalyzer.analyzeFrame(frame, shouldPublish)
+        }
+    )
+    override val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics> = uvcAnalysisRunner.metrics
 
     val readCoordinator = ReadCoordinator(speechController = speechController)
     override val readState: StateFlow<ReadState> = readCoordinator.readState
@@ -262,6 +275,7 @@ class CameraManager(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
     ) {
+        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
         isDiagnosticSessionActive = false
         diagnosticObjectDetectionRequested = false
         bindCameraInternal(
@@ -289,6 +303,7 @@ class CameraManager(
     }
 
     override fun stopDiagnosticMonitoring() {
+        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
         stopDiagnosticPreview()
         usbMonitor.stopMonitoring()
         if (isCamera2CallbackRegistered) {
@@ -342,7 +357,8 @@ class CameraManager(
         profile: CameraUseCaseProfile,
         enableObjectDetection: Boolean
     ) {
-        // Release previous active camera cleanly before switching source or profile
+        // Release previous UVC and CameraX active bindings cleanly before switching source or profile
+        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
         releaseCurrentBindingsOnly()
 
         isDiagnosticSessionActive = true
@@ -409,6 +425,7 @@ class CameraManager(
     }
 
     override fun stopDiagnosticPreview() {
+        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
         val wasDiagnostic = isDiagnosticSessionActive
         isDiagnosticSessionActive = false
         diagnosticObjectDetectionRequested = false
@@ -879,6 +896,26 @@ class CameraManager(
         readCoordinator.capturePageNow()
     }
 
+    override fun attachDirectUvcSession(
+        sessionId: Long,
+        isStreaming: Boolean,
+        isDetectionEnabled: Boolean
+    ) {
+        val active = isStreaming && isDetectionEnabled && sessionId > 0L
+        if (active && (camera != null || _state.value is CameraState.Streaming || _state.value is CameraState.Initializing)) {
+            releaseCurrentBindingsOnly()
+        }
+        uvcAnalysisRunner.configure(
+            sessionId = sessionId.coerceAtLeast(0L),
+            isEnabled = active,
+            resetDetectionsOnStop = true
+        )
+    }
+
+    override fun submitDirectUvcFrame(frame: CameraFrame) {
+        uvcAnalysisRunner.submit(frame)
+    }
+
     fun setTargetAnalysisFps(fps: Double) {
         frameScheduler.targetFps = fps
     }
@@ -1046,6 +1083,7 @@ class CameraManager(
     }
 
     fun release() {
+        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
         stopDiagnosticMonitoring()
         stopCamera()
         objectDetector.close()

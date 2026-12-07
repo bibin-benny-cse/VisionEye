@@ -2,6 +2,8 @@ package com.bibin.visioneye.camera.uvc
 
 import android.content.Context
 import android.view.View
+import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
+import com.bibin.visioneye.camera.frame.CameraFrame
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
@@ -172,8 +174,11 @@ interface DirectUvcBridge {
     fun selectResolution(resolution: UvcResolution)
     fun retryConnection()
     fun stopPreview()
+    fun setFrameConsumer(consumer: ((CameraFrame) -> Unit)?)
 
-    fun formatDiagnosticReportSection(): String {
+    fun formatDiagnosticReportSection(
+        inferenceMetrics: BoundedPipelineMetrics? = null
+    ): String {
         val state = uvcState.value
         val frame = state.frameMetadata
         val supportedSizesText = if (state.supportedResolutions.isEmpty()) {
@@ -204,6 +209,24 @@ interface DirectUvcBridge {
             )
             if (frame.lastInvalidFrameReason != null) {
                 appendLine("  lastInvalidFrame=${frame.lastInvalidFrameReason}")
+            }
+            if (inferenceMetrics != null) {
+                appendLine(
+                    "  uvcYoloEnabled=${inferenceMetrics.isEnabled} " +
+                        "admittedFps=${String.format(Locale.US, "%.1f", inferenceMetrics.admittedAnalysisFps)} " +
+                        "completedFps=${String.format(Locale.US, "%.1f", inferenceMetrics.completedInferenceFps)}"
+                )
+                appendLine(
+                    "  uvcYoloAnalyzed=${inferenceMetrics.completedInferenceCount} " +
+                        "droppedOrSkipped=${inferenceMetrics.droppedOrSkippedCount} " +
+                        "convertMs=${inferenceMetrics.lastConversionDurationMs} " +
+                        "inferMs=${inferenceMetrics.lastInferenceDurationMs} " +
+                        "totalMs=${inferenceMetrics.lastTotalProcessingDurationMs} " +
+                        "frameAgeAtCompletionMs=${inferenceMetrics.lastProcessedFrameAgeMs ?: "N/A"}"
+                )
+                if (inferenceMetrics.lastError != null) {
+                    appendLine("  uvcYoloError=${inferenceMetrics.lastError}")
+                }
             }
             appendLine("  uvcBufferOwnership=${frame.ownershipNote}")
             appendLine("  uvcStatus=${state.statusMessage} stalled=${state.isStreamStalled} error=${state.lastError ?: "None"}")

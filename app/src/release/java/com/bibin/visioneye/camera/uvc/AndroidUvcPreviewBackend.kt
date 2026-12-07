@@ -2,6 +2,7 @@ package com.bibin.visioneye.camera.uvc
 
 import android.content.Context
 import android.view.View
+import com.bibin.visioneye.camera.frame.CameraFrame
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,4 +30,5 @@ private class ReleaseNoOpUvcBridge : DirectUvcBridge {
     override fun selectResolution(resolution: UvcResolution) = Unit
     override fun retryConnection() = Unit
     override fun stopPreview() = Unit
+    override fun setFrameConsumer(consumer: ((CameraFrame) -> Unit)?) = Unit
 }

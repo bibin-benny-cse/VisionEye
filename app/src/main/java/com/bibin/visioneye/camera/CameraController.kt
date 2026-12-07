@@ -6,6 +6,8 @@ import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
+import com.bibin.visioneye.camera.frame.CameraFrame
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.core.contract.ModeAwareComponent
 import com.bibin.visioneye.core.mode.VisionMode
@@ -78,6 +80,9 @@ interface CameraController : ModeAwareComponent {
     val externalFeasibilityState: StateFlow<ExternalCameraFeasibilityState>
         get() = MutableStateFlow(ExternalCameraFeasibilityState.USB_DEVICE_NOT_DETECTED)
 
+    val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics>
+        get() = MutableStateFlow(BoundedPipelineMetrics())
+
     val isEnrollmentActive: Boolean
         get() = false
 
@@ -131,5 +136,7 @@ interface CameraController : ModeAwareComponent {
 
     fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {}
     fun stopDiagnosticPreview() {}
+    fun attachDirectUvcSession(sessionId: Long, isStreaming: Boolean, isDetectionEnabled: Boolean) {}
+    fun submitDirectUvcFrame(frame: CameraFrame) {}
     fun buildDiagnosticReport(): String = ""
 }

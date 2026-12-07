@@ -50,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
+import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
@@ -559,6 +560,9 @@ internal fun DetectionOverlay(
     streamWidth: Int,
     streamHeight: Int,
     selectedAlerts: List<AlertCandidate> = emptyList(),
+    scaleMode: PreviewScaleMode = PreviewScaleMode.FILL_CENTER,
+    preserveSourceAspect: Boolean = false,
+    isMirrored: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -576,7 +580,10 @@ internal fun DetectionOverlay(
                 viewWidth = viewW,
                 viewHeight = viewH,
                 streamWidth = effectiveStreamW,
-                streamHeight = effectiveStreamH
+                streamHeight = effectiveStreamH,
+                scaleMode = scaleMode,
+                preserveSourceAspect = preserveSourceAspect,
+                isMirrored = isMirrored
             )
 
             drawRect(
