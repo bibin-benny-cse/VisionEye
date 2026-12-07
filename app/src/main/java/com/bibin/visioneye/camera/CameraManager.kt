@@ -484,7 +484,11 @@ class CameraManager(
 
                 val selector: CameraSelector
                 var resolvedExternalId: String? = null
-                if (source == CameraSourceType.EXTERNAL_USB) {
+                if (source == CameraSourceType.DIRECT_UVC) {
+                    val err = "Direct UVC source must use the debug direct UVC backend rather than CameraX."
+                    failBindingWithoutFallback(source, null, profile, err)
+                    return@addListener
+                } else if (source == CameraSourceType.EXTERNAL_USB) {
                     val availableExternalIds = _cameraHardwareSnapshot.value.externalCameraXIds
                     resolvedExternalId = externalCameraId ?: availableExternalIds.firstOrNull()
                     if (resolvedExternalId == null) {

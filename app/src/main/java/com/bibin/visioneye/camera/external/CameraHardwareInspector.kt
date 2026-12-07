@@ -26,7 +26,8 @@ import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
  */
 enum class CameraSourceType(val displayName: String) {
     PHONE_BACK("Phone camera (Back)"),
-    EXTERNAL_USB("USB webcam (External)")
+    EXTERNAL_USB("USB webcam (External CameraX)"),
+    DIRECT_UVC("USB webcam (Direct UVC)")
 }
 
 /**

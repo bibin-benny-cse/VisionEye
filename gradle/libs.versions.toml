@@ -18,6 +18,7 @@ mlkitFaceDetection = "16.1.7"
 playServicesLocation = "21.3.0"
 okhttp = "4.12.0"
 json = "20240303"
+androidUsbCamera = "3.6.0"
 
 
 [libraries]
@@ -47,6 +48,7 @@ play-services-location = { group = "com.google.android.gms", name = "play-servic
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 json = { group = "org.json", name = "json", version.ref = "json" }
+android-usb-camera = { group = "com.github.ernestp.AndroidUSBCamera", name = "libausbc", version.ref = "androidUsbCamera" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

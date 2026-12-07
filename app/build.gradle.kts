@@ -84,6 +84,7 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+    debugImplementation(libs.android.usb.camera)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)
