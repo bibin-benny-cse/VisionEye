@@ -5,12 +5,14 @@ import com.bibin.visioneye.ai.BoundingBox
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.DetectorConfig
 import com.bibin.visioneye.ai.DetectorState
+import com.bibin.visioneye.ai.DetectorStatusCode
 import com.bibin.visioneye.ai.ObjectDetector
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
 import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
 import com.bibin.visioneye.camera.FrameScheduler
 import com.bibin.visioneye.camera.uvc.UvcDecodedPixelFormat
+import com.bibin.visioneye.fusion.decision.DefaultDecisionEngine
 import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechPriority
@@ -26,6 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 
 class CameraFrameAndUvcYoloTest {
@@ -240,7 +243,7 @@ class CameraFrameAndUvcYoloTest {
             executor = executor,
             scheduler = FrameScheduler(targetFps = 5.0),
             clockMs = { clock },
-            onAnalyzeFrame = { frame, shouldPublish ->
+            onAnalyzeFrame = { frame, _, shouldPublish ->
                 val active = concurrentCount.incrementAndGet()
                 if (active > maxConcurrentObserved) maxConcurrentObserved = active
                 try {
@@ -309,7 +312,7 @@ class CameraFrameAndUvcYoloTest {
             scheduler = FrameScheduler(targetFps = 5.0),
             clockMs = { clock },
             onSessionReset = { analyzer.reset() },
-            onAnalyzeFrame = { _, shouldPublish ->
+            onAnalyzeFrame = { _, _, shouldPublish ->
                 // Simulate webcam disconnect happening mid-inference BEFORE result publication!
                 runnerRef.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
                 shouldPublishSeenInsideWorker = shouldPublish()
@@ -392,5 +395,236 @@ class CameraFrameAndUvcYoloTest {
         )
         assertEquals(0.7f * 1280f, mirrored.left, 0.5f)
         assertEquals(0.9f * 1280f, mirrored.right, 0.5f)
+    }
+
+    @Test
+    fun nv21AndRgbaValidation_rejectsOversizedAndTruncatedAmbiguousBuffers() {
+        val oversizedNv21 = UvcPixelConverter.validateLayout(
+            isNullBuffer = false,
+            byteCount = (640 * 480 * 3 / 2) + 8,
+            width = 640,
+            height = 480,
+            format = UvcDecodedPixelFormat.NV21
+        )
+        assertFalse("Oversized ambiguous NV21 buffer must be rejected", oversizedNv21.isValid)
+
+        val oversizedRgba = UvcPixelConverter.validateLayout(
+            isNullBuffer = false,
+            byteCount = (4 * 4 * 4) + 4,
+            width = 4,
+            height = 4,
+            format = UvcDecodedPixelFormat.RGBA
+        )
+        assertFalse("Oversized ambiguous RGBA buffer must be rejected", oversizedRgba.isValid)
+
+        val zeroHeight = UvcPixelConverter.validateLayout(
+            isNullBuffer = false,
+            byteCount = 0,
+            width = 640,
+            height = 0,
+            format = UvcDecodedPixelFormat.NV21
+        )
+        assertFalse("Zero dimensions must be rejected", zeroHeight.isValid)
+    }
+
+    @Test
+    fun latestFrameRunner_rapidDisableReEnableInSameSession_rejectsStaleResultsAndResetsMetrics() {
+        val executor = QueueExecutor()
+        var clock = 10_000L
+        lateinit var runnerRef: LatestFrameAnalysisRunner
+        val seenGenerations = mutableListOf<Long>()
+        var staleWorkerPublished = true
+
+        runnerRef = LatestFrameAnalysisRunner(
+            executor = executor,
+            scheduler = FrameScheduler(targetFps = 5.0),
+            clockMs = { clock },
+            onAnalyzeFrame = { _, capturedGen, isCurrent ->
+                seenGenerations.add(capturedGen)
+                if (capturedGen == 2L) {
+                    // Rapid toggle disable -> re-enable INSIDE the SAME sessionId = 1L!
+                    runnerRef.configure(sessionId = 1L, isEnabled = false, resetDetectionsOnStop = true)
+                    runnerRef.configure(sessionId = 1L, isEnabled = true, resetDetectionsOnStop = true)
+                    staleWorkerPublished = isCurrent()
+                    return@LatestFrameAnalysisRunner FrameProcessingTimings(published = staleWorkerPublished)
+                }
+                FrameProcessingTimings(
+                    published = isCurrent(),
+                    conversionDurationMs = 5L,
+                    inferenceDurationMs = 20L,
+                    totalProcessingDurationMs = 25L
+                )
+            }
+        )
+
+        val genA = runnerRef.configure(sessionId = 1L, isEnabled = true)
+        assertEquals(2L, genA)
+
+        val f1 = FakeCameraFrame(sessionId = 1L, arrivalElapsedMs = 10_000L)
+        runnerRef.submit(f1)
+        assertEquals(1, executor.drainAll())
+
+        assertFalse("Rapid disable+re-enable in same session must invalidate in-flight worker", staleWorkerPublished)
+        assertTrue(f1.isReleased)
+        assertEquals(0L, runnerRef.metrics.value.completedInferenceCount)
+        assertTrue(runnerRef.currentAnalysisGeneration() > genA)
+
+        // Fresh frame after re-enable succeeds cleanly under new generation
+        clock = 10_300L
+        val f2 = FakeCameraFrame(sessionId = 1L, arrivalElapsedMs = 10_300L)
+        runnerRef.submit(f2)
+        assertEquals(1, executor.drainAll())
+        assertTrue(f2.isReleased)
+        assertEquals(1L, runnerRef.metrics.value.completedInferenceCount)
+        assertEquals(listOf(2L, runnerRef.currentAnalysisGeneration()), seenGenerations)
+    }
+
+    @Test
+    fun latestFrameRunner_executorRejectionAndShutdown_releasesPendingAndAdmittedFrames() {
+        val rejectingExecutor = Executor { throw RejectedExecutionException("Executor saturated") }
+        val clock = 5_000L
+        val runner = LatestFrameAnalysisRunner(
+            executor = rejectingExecutor,
+            scheduler = FrameScheduler(targetFps = 5.0),
+            clockMs = { clock },
+            onAnalyzeFrame = { _, _, _ -> FrameProcessingTimings(published = true) }
+        )
+
+        runner.configure(sessionId = 4L, isEnabled = true)
+        val f1 = FakeCameraFrame(sessionId = 4L, arrivalElapsedMs = 5_000L)
+        runner.submit(f1)
+
+        assertTrue("Rejected frame must be released immediately", f1.isReleased)
+        assertEquals(1, f1.releaseCount)
+        assertEquals(1L, runner.metrics.value.droppedOrSkippedCount)
+        assertTrue(runner.metrics.value.lastError?.contains("Executor rejected") == true)
+
+        // Verify shutdown releases queued pending frames without running worker
+        val manualQueue = QueueExecutor()
+        val shutdownRunner = LatestFrameAnalysisRunner(
+            executor = manualQueue,
+            scheduler = FrameScheduler(targetFps = 5.0),
+            clockMs = { clock },
+            onAnalyzeFrame = { _, _, _ ->
+                fail("Shutdown runner must not execute queued work")
+                FrameProcessingTimings(published = false)
+            }
+        )
+        shutdownRunner.configure(sessionId = 5L, isEnabled = true)
+        val f2 = FakeCameraFrame(sessionId = 5L, arrivalElapsedMs = 5_000L)
+        shutdownRunner.submit(f2)
+        shutdownRunner.shutdown()
+        manualQueue.drainAll()
+        assertTrue(f2.isReleased)
+        assertEquals(0L, shutdownRunner.metrics.value.completedInferenceCount)
+    }
+
+    @Test
+    fun yoloFrameAnalyzer_midInferenceInvalidation_blocksDetectionSpeechErrorAndTrackingLeak() {
+        var fakeElapsedMs = 1_000L
+        var fakeWallMs = 1_700_000_000_000L
+        val speech = RecordingSpeechController()
+        val decisionEngine = DefaultDecisionEngine()
+        var throwErrorOnNextDetect = false
+        var hookDuringDetect: () -> Unit = {}
+
+        val detector = object : ObjectDetector {
+            private val _state = MutableStateFlow<DetectorState>(DetectorState.Ready)
+            override val config = DetectorConfig()
+            override val state: StateFlow<DetectorState> = _state
+            override val labels = listOf("person")
+            override fun initialize(): Boolean = true
+            override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> {
+                hookDuringDetect()
+                if (throwErrorOnNextDetect) {
+                    throw IllegalStateException("Transient TFLite failure")
+                }
+                return listOf(
+                    Detection(
+                        label = "person",
+                        confidence = 0.92f,
+                        boundingBox = BoundingBox(0.35f, 0.25f, 0.65f, 0.85f)
+                    )
+                )
+            }
+            override fun close() {}
+        }
+
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val dummyBitmap = unsafe.allocateInstance(Bitmap::class.java) as Bitmap
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            decisionEngine = decisionEngine,
+            speechController = speech,
+            elapsedTimeProvider = { fakeElapsedMs },
+            wallTimeProvider = { fakeWallMs }
+        )
+
+        val validFrame = object : CameraFrame {
+            override val metadata = CameraFrameMetadata(
+                source = CameraFrameSource.DIRECT_UVC,
+                sessionId = 1L,
+                width = 640,
+                height = 480,
+                pixelFormat = CameraFramePixelFormat.NV21,
+                rotationDegrees = 0,
+                isMirrored = false,
+                arrivalElapsedMs = 1_000L,
+                sensorTimestampNs = null,
+                ownership = FrameBufferOwnership.OWNED_PER_FRAME_COPY
+            )
+            override var isReleased = false
+            override fun toBitmap(): Bitmap = dummyBitmap
+            override fun release() { isReleased = true }
+        }
+
+        // Case 1: Invalidate mid-inference during valid detection
+        val capturedGen1 = analyzer.currentGeneration()
+        hookDuringDetect = {
+            analyzer.invalidateGeneration(reEnable = false, reason = "Detection toggled off mid-inference")
+        }
+        val timings1 = analyzer.analyzeFrameWithGeneration(validFrame, capturedGen1)
+        assertFalse("Invalidated mid-inference result must not publish", timings1.published)
+        assertTrue(analyzer.yoloState.value.detections.isEmpty())
+        assertTrue(decisionEngine.getActiveTracks().isEmpty())
+        assertTrue(speech.submittedMessages.isEmpty())
+
+        // Case 2: Re-enable, invalidate mid-inference while detector throws error -> stale error discarded
+        val capturedGen2 = analyzer.invalidateGeneration(reEnable = true)
+        throwErrorOnNextDetect = true
+        hookDuringDetect = {
+            analyzer.invalidateGeneration(reEnable = true, reason = "Source switched mid-error")
+        }
+        val timings2 = analyzer.analyzeFrameWithGeneration(validFrame, capturedGen2)
+        assertFalse(timings2.published)
+        assertEquals(0, analyzer.yoloState.value.consecutiveErrors)
+        assertEquals(DetectorStatusCode.MODEL_READY, analyzer.yoloState.value.statusCode)
+
+        // Case 3: Fresh inference in current generation commits cleanly and stamps monotonic elapsed time
+        throwErrorOnNextDetect = false
+        hookDuringDetect = {}
+        fakeElapsedMs = 1_250L
+        val currentGen = analyzer.currentGeneration()
+        val timings3 = analyzer.analyzeFrameWithGeneration(validFrame, currentGen)
+        assertTrue(timings3.published)
+        assertEquals(1, analyzer.yoloState.value.detections.size)
+        assertEquals(currentGen, analyzer.yoloState.value.analysisGeneration)
+        assertEquals(1_250L, analyzer.yoloState.value.lastValidInferenceElapsedMs)
+    }
+
+    @Test
+    fun uvcReusableConversionBuffers_defersReleaseWhileBorrowedAndFreesOnEndBorrow() {
+        val buffers = UvcReusableConversionBuffers()
+        buffers.beginBorrow()
+        assertTrue(buffers.hasActiveBorrow())
+
+        // Releasing while borrowed marks retired without throwing or corrupting active worker
+        buffers.release()
+        assertTrue(buffers.hasActiveBorrow())
+
+        // Ending final borrow retires deferred buffers cleanly
+        buffers.endBorrow()
+        assertFalse(buffers.hasActiveBorrow())
     }
 }
