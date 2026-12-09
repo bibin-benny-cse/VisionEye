@@ -88,7 +88,10 @@ data class TrackedObject(
     var currentProximity: ProximityLevel = ProximityLevel.FAR,
     var candidateProximity: ProximityLevel = ProximityLevel.FAR,
     var candidateProximityObservationCount: Int = 1,
-    var lastSpokenProximity: ProximityLevel? = null
+    var lastSpokenProximity: ProximityLevel? = null,
+    var firstSeenElapsedMs: Long = firstSeenTimestampMs,
+    var lastSeenElapsedMs: Long = lastSeenTimestampMs,
+    var lastAlertElapsedMs: Long = 0L
 )
 
 /**
@@ -115,6 +118,16 @@ interface DecisionEngine {
         detections: List<Detection>,
         timestampMs: Long = System.currentTimeMillis()
     ): DecisionResult
+
+    /**
+     * Evaluates detections using separate wall-clock [timestampMs] for reporting and
+     * monotonic [elapsedNowMs] for disappearance, persistence, and cooldown intervals.
+     */
+    fun process(
+        detections: List<Detection>,
+        timestampMs: Long,
+        elapsedNowMs: Long
+    ): DecisionResult = process(detections, timestampMs)
 
     /**
      * Legacy evaluation for discrete [AlertItem]s.
@@ -157,6 +170,7 @@ class DefaultDecisionEngine(
         }
 
     private val lastAlertTimestamps = mutableMapOf<String, Long>()
+    private val lastAlertElapsedTimestamps = mutableMapOf<String, Long>()
     private val trackedObjects = mutableListOf<TrackedObject>()
     private val lastSpokenPositions = mutableMapOf<String, HorizontalPosition>()
     private var nextTrackId = 1
@@ -165,13 +179,24 @@ class DefaultDecisionEngine(
     override fun process(
         detections: List<Detection>,
         timestampMs: Long
+    ): DecisionResult = process(detections = detections, timestampMs = timestampMs, elapsedNowMs = timestampMs)
+
+    override fun process(
+        detections: List<Detection>,
+        timestampMs: Long,
+        elapsedNowMs: Long
     ): DecisionResult = synchronized(lock) {
-        // 1. Purge stale tracked objects that disappeared beyond timeout
-        val disappearedTracks = trackedObjects.filter { timestampMs - it.lastSeenTimestampMs > config.objectDisappearanceTimeoutMs }
+        // 1. Purge stale tracked objects using monotonic interval time and stable track IDs
+        val disappearedTracks = trackedObjects.filter {
+            (elapsedNowMs - it.lastSeenElapsedMs) > config.objectDisappearanceTimeoutMs
+        }
+        val disappearedIds = disappearedTracks.map { it.trackId }.toSet()
         for (stale in disappearedTracks) {
             lastSpokenPositions.remove(stale.className.lowercase())
         }
-        trackedObjects.removeAll(disappearedTracks.toSet())
+        if (disappearedIds.isNotEmpty()) {
+            trackedObjects.removeAll { it.trackId in disappearedIds }
+        }
 
         if (detections.isEmpty()) {
             return DecisionResult(
@@ -188,8 +213,8 @@ class DefaultDecisionEngine(
         // 2. Centralized confidence filtering
         val validDetections = detections.filter { it.confidence >= config.alertConfidenceThreshold }
 
-        // 3. Lightweight temporal tracking & association
-        val updatedTracksInThisCycle = mutableSetOf<TrackedObject>()
+        // 3. Lightweight temporal tracking & association (indexed by stable Int track IDs)
+        val updatedTrackIds = mutableSetOf<Int>()
         val matchedDetectionIndices = mutableSetOf<Int>()
 
         for (track in trackedObjects) {
@@ -222,6 +247,7 @@ class DefaultDecisionEngine(
                 track.lastBoundingBox = matchedDet.boundingBox
                 track.confidence = matchedDet.confidence
                 track.lastSeenTimestampMs = timestampMs
+                track.lastSeenElapsedMs = elapsedNowMs
                 track.observationCount++
 
                 // Exponential Moving Average (EMA) smoothing for normalized height
@@ -255,7 +281,7 @@ class DefaultDecisionEngine(
                     }
                 }
 
-                updatedTracksInThisCycle.add(track)
+                updatedTrackIds.add(track.trackId)
             }
         }
 
@@ -280,10 +306,12 @@ class DefaultDecisionEngine(
                     currentProximity = initialProximity,
                     candidateProximity = initialProximity,
                     candidateProximityObservationCount = 1,
-                    lastSpokenProximity = null
+                    lastSpokenProximity = null,
+                    firstSeenElapsedMs = elapsedNowMs,
+                    lastSeenElapsedMs = elapsedNowMs
                 )
                 trackedObjects.add(newTrack)
-                updatedTracksInThisCycle.add(newTrack)
+                updatedTrackIds.add(newTrack.trackId)
             }
         }
 
@@ -291,7 +319,8 @@ class DefaultDecisionEngine(
         val candidates = mutableListOf<AlertCandidate>()
         var transientSuppressed = 0
 
-        for (track in updatedTracksInThisCycle) {
+        for (track in trackedObjects) {
+            if (track.trackId !in updatedTrackIds) continue
             // Enforce temporal stability requirement for track persistence and position sector
             if (track.observationCount < config.minimumStableObservations ||
                 track.positionObservationCount < config.minimumStableObservations) {
@@ -353,8 +382,8 @@ class DefaultDecisionEngine(
 
         for (candidate in sortedCandidates) {
             val key = candidate.deduplicationKey
-            val lastEmitted = lastAlertTimestamps[key]
-            val isWithinCooldown = lastEmitted != null && (timestampMs - lastEmitted) < activeCooldown
+            val lastEmittedElapsed = lastAlertElapsedTimestamps[key]
+            val isWithinCooldown = lastEmittedElapsed != null && (elapsedNowMs - lastEmittedElapsed) < activeCooldown
             val isDuplicateInSameCycle = seenInCurrentCycle.contains(key)
 
             if (isWithinCooldown || isDuplicateInSameCycle) {
@@ -366,6 +395,7 @@ class DefaultDecisionEngine(
                 selected.add(candidate)
                 seenInCurrentCycle.add(key)
                 lastAlertTimestamps[key] = timestampMs
+                lastAlertElapsedTimestamps[key] = elapsedNowMs
 
                 // Record alert emission on tracked object
                 val track = trackedObjects.find { it.trackId == candidate.trackId }
@@ -374,6 +404,7 @@ class DefaultDecisionEngine(
                     }
                 track?.let {
                     it.lastAlertTimestampMs = timestampMs
+                    it.lastAlertElapsedMs = elapsedNowMs
                     it.lastAlertPosition = candidate.position
                 }
             } else {
@@ -456,6 +487,7 @@ class DefaultDecisionEngine(
 
     override fun resetCooldowns() = synchronized(lock) {
         lastAlertTimestamps.clear()
+        lastAlertElapsedTimestamps.clear()
         trackedObjects.clear()
         lastSpokenPositions.clear()
         nextTrackId = 1

@@ -55,12 +55,20 @@ interface SpeechEventArbitrator {
         }
     }
 
+    fun submitForGeneration(alerts: List<AlertCandidate>, generation: Long) {
+        submit(alerts)
+    }
+
     val queuedCount: Int
     val isSpeaking: Boolean
     val activeAlert: AlertCandidate?
     val state: StateFlow<SpeechArbitratorState>
 
     fun clear(stopActiveSpeech: Boolean = true)
+
+    fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean = true) {
+        clear(stopActiveSpeech)
+    }
 }
 
 /**
@@ -83,6 +91,7 @@ class DefaultSpeechEventArbitrator(
     private var activeUtteranceId: String? = null
     private var activeUtteranceStartedAtMs: Long = 0L
     private var lastCompletedMessage: String? = null
+    private var activeGeneration: Long = 0L
 
     private val _state = MutableStateFlow(SpeechArbitratorState())
     override val state: StateFlow<SpeechArbitratorState> = _state.asStateFlow()
@@ -101,6 +110,23 @@ class DefaultSpeechEventArbitrator(
     }
 
     override fun submit(alert: AlertCandidate): Boolean = synchronized(lock) {
+        submitLocked(alert)
+    }
+
+    override fun submitForGeneration(alerts: List<AlertCandidate>, generation: Long) {
+        synchronized(lock) {
+            if (generation != activeGeneration) {
+                Log.d(TAG, "Rejecting stale obstacle speech batch for generation=$generation (active=$activeGeneration)")
+                return
+            }
+            for (alert in alerts) {
+                if (generation != activeGeneration) return
+                submitLocked(alert)
+            }
+        }
+    }
+
+    private fun submitLocked(alert: AlertCandidate): Boolean {
         val now = clock()
 
         // Recover automatically if a previous utterance's completion callback never arrived
@@ -178,7 +204,8 @@ class DefaultSpeechEventArbitrator(
             createdAtMs = item.enqueuedTimestampMs,
             ttlMs = pendingAlertMaxAgeMs,
             deduplicationKey = item.semanticKey,
-            mode = VisionMode.NAVIGATE
+            mode = VisionMode.NAVIGATE,
+            sessionId = "obstacle_gen_$activeGeneration"
         )
 
         Log.d(TAG, "Speaking obstacle alert id=$utteranceId priority=$priority")
@@ -275,8 +302,14 @@ class DefaultSpeechEventArbitrator(
     }
 
     override fun clear(stopActiveSpeech: Boolean) {
+        val nextGen = synchronized(lock) { activeGeneration + 1L }
+        invalidateGeneration(newGeneration = nextGen, stopActiveSpeech = stopActiveSpeech)
+    }
+
+    override fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean) {
         var shouldStopController = false
         synchronized(lock) {
+            activeGeneration = newGeneration
             shouldStopController = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
             pendingQueue.clear()
             activeOrPendingKeys.clear()
@@ -285,7 +318,7 @@ class DefaultSpeechEventArbitrator(
             activeUtteranceId = null
             activeUtteranceStartedAtMs = 0L
             updateStateLocked()
-            Log.d(TAG, "SpeechEventArbitrator cleared.")
+            Log.d(TAG, "SpeechEventArbitrator invalidated/cleared for gen=$newGeneration.")
         }
         // Call outside lock so synchronous cancellation callbacks from SpeechController cannot deadlock
         if (shouldStopController) {

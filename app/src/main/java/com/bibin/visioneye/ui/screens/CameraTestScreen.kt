@@ -50,6 +50,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bibin.visioneye.ai.PerceptionHealthSnapshot
+import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.camera.ActiveCameraSessionInfo
 import com.bibin.visioneye.camera.CameraController
@@ -97,6 +99,7 @@ fun CameraTestScreen(
     val cameraState by cameraController.state.collectAsState()
     val frameDiagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
+    val perceptionHealth by cameraController.perceptionHealth.collectAsState()
     val usbDiagnostics by cameraController.usbDiagnostics.collectAsState()
     val hardwareSnapshot by cameraController.cameraHardwareSnapshot.collectAsState()
     val activeSession by cameraController.activeSessionInfo.collectAsState()
@@ -117,6 +120,10 @@ fun CameraTestScreen(
 
     LaunchedEffect(usbDiagnostics.lastUpdatedAtMs) {
         directUvcBridge.refreshDevices()
+    }
+
+    LaunchedEffect(selectedSource, uvcState) {
+        cameraController.syncDirectUvcDiagnosticState(selectedSource, uvcState)
     }
 
     LaunchedEffect(
@@ -478,10 +485,15 @@ fun CameraTestScreen(
                             )
                         }
 
+                        val overlayHealthy = perceptionHealth.state != PerceptionHealthState.UNAVAILABLE &&
+                            perceptionHealth.state != PerceptionHealthState.ERROR &&
+                            perceptionHealth.state != PerceptionHealthState.STALE &&
+                            perceptionHealth.state != PerceptionHealthState.INACTIVE
                         if (enableObjectDetection &&
                             uvcState.sessionState.isLiveVideoActive &&
                             yoloState.isReady &&
-                            yoloState.detections.isNotEmpty()
+                            yoloState.detections.isNotEmpty() &&
+                            overlayHealthy
                         ) {
                             DetectionOverlay(
                                 detections = yoloState.detections,
@@ -554,10 +566,15 @@ fun CameraTestScreen(
                             }
                         )
 
+                        val overlayHealthy = perceptionHealth.state != PerceptionHealthState.UNAVAILABLE &&
+                            perceptionHealth.state != PerceptionHealthState.ERROR &&
+                            perceptionHealth.state != PerceptionHealthState.STALE &&
+                            perceptionHealth.state != PerceptionHealthState.INACTIVE
                         if (enableObjectDetection &&
                             !activeSession.awaitingFreshFrameForDetection &&
                             yoloState.isReady &&
-                            yoloState.detections.isNotEmpty()
+                            yoloState.detections.isNotEmpty() &&
+                            overlayHealthy
                         ) {
                             DetectionOverlay(
                                 detections = yoloState.detections,
@@ -639,6 +656,8 @@ fun CameraTestScreen(
             frameDiagnostics = frameDiagnostics,
             uvcState = uvcState,
             uvcInferenceMetrics = uvcInferenceMetrics,
+            perceptionHealth = perceptionHealth,
+            yoloAnalysisGeneration = yoloState.analysisGeneration,
             yoloDetectionsCount = yoloState.detections.size,
             detectorStatus = yoloState.statusMessage,
             detectorDiagnosticDetails = yoloState.diagnosticDetails,
@@ -1106,6 +1125,8 @@ private fun DiagnosticMetricsSection(
     frameDiagnostics: FrameAnalysisDiagnostics,
     uvcState: UvcDiagnosticState,
     uvcInferenceMetrics: BoundedPipelineMetrics,
+    perceptionHealth: PerceptionHealthSnapshot,
+    yoloAnalysisGeneration: Long,
     yoloDetectionsCount: Int,
     detectorStatus: String,
     detectorDiagnosticDetails: String?,
@@ -1129,6 +1150,13 @@ private fun DiagnosticMetricsSection(
                 color = colors.primaryText,
                 modifier = Modifier.semantics { heading() }
             )
+
+            MetricLine(
+                "Perception health",
+                "${perceptionHealth.state.label}: ${perceptionHealth.reason}",
+                forceVertical = true
+            )
+            MetricLine("Analysis generation", yoloAnalysisGeneration.toString())
 
             if (selectedSource == CameraSourceType.DIRECT_UVC) {
                 val frame = uvcState.frameMetadata

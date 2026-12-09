@@ -2,6 +2,7 @@ package com.bibin.visioneye.camera
 
 import androidx.camera.core.Preview
 import androidx.lifecycle.LifecycleOwner
+import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
@@ -9,6 +10,7 @@ import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
 import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.frame.CameraFrame
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
+import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
 import com.bibin.visioneye.core.contract.ModeAwareComponent
 import com.bibin.visioneye.core.mode.VisionMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,9 @@ interface CameraController : ModeAwareComponent {
     val state: StateFlow<CameraState>
     val diagnostics: StateFlow<FrameAnalysisDiagnostics>
     val yoloState: StateFlow<com.bibin.visioneye.ai.YoloDebugState>
+
+    val perceptionHealth: StateFlow<PerceptionHealthSnapshot>
+        get() = MutableStateFlow(PerceptionHealthSnapshot())
 
     val speechController: com.bibin.visioneye.speech.SpeechController?
         get() = null
@@ -137,6 +142,8 @@ interface CameraController : ModeAwareComponent {
     fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {}
     fun stopDiagnosticPreview() {}
     fun attachDirectUvcSession(sessionId: Long, isStreaming: Boolean, isDetectionEnabled: Boolean) {}
+    fun syncDirectUvcDiagnosticState(selectedSource: CameraSourceType, uvcState: UvcDiagnosticState) {}
     fun submitDirectUvcFrame(frame: CameraFrame) {}
+    fun refreshPerceptionHealth() {}
     fun buildDiagnosticReport(): String = ""
 }

@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.Detection
+import com.bibin.visioneye.ai.PerceptionHealthSnapshot
+import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
 import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.ai.YoloDebugState
@@ -100,6 +102,7 @@ fun CameraAssistanceScreen(
     val cameraState by cameraController.state.collectAsState()
     val diagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
+    val perceptionHealth by cameraController.perceptionHealth.collectAsState()
     val readState by cameraController.readState.collectAsState()
     val peopleState by cameraController.peopleState.collectAsState()
     val currencyState by cameraController.currencyState.collectAsState()
@@ -201,7 +204,13 @@ fun CameraAssistanceScreen(
 
             // 2. Preserved detection overlays for low-vision & visual debugging
             if (showDebugOverlay) {
-                if (currentMode == VisionMode.NAVIGATE && yoloState.isReady && yoloState.detections.isNotEmpty()) {
+                val navOverlayHealthy = perceptionHealth.state == PerceptionHealthState.OPERATIONAL ||
+                    perceptionHealth.state == PerceptionHealthState.DEGRADED
+                if (currentMode == VisionMode.NAVIGATE &&
+                    navOverlayHealthy &&
+                    yoloState.isReady &&
+                    yoloState.detections.isNotEmpty()
+                ) {
                     DetectionOverlay(
                         detections = yoloState.detections,
                         streamWidth = diagnostics.imageWidth,
@@ -277,6 +286,7 @@ fun CameraAssistanceScreen(
                         currentMode = currentMode,
                         cameraState = cameraState,
                         yoloState = yoloState,
+                        perceptionHealth = perceptionHealth,
                         readState = readState,
                         currencyState = currencyState,
                         peopleState = peopleState,
@@ -313,6 +323,7 @@ private fun ModeResultAndActionPanel(
     currentMode: VisionMode,
     cameraState: CameraState,
     yoloState: YoloDebugState,
+    perceptionHealth: PerceptionHealthSnapshot,
     readState: ReadState,
     currencyState: CurrencyState,
     peopleState: PeopleState,
@@ -353,20 +364,35 @@ private fun ModeResultAndActionPanel(
 
             when (currentMode) {
                 VisionMode.NAVIGATE -> {
-                    val primaryAlert = yoloState.selectedAlerts.firstOrNull()?.message
-                        ?: if (yoloState.isReady) "Scanning path ahead" else yoloState.statusMessage
+                    val primaryAlert = when (perceptionHealth.state) {
+                        PerceptionHealthState.OPERATIONAL ->
+                            yoloState.selectedAlerts.firstOrNull()?.message ?: "Scanning ahead"
+                        PerceptionHealthState.DEGRADED ->
+                            yoloState.selectedAlerts.firstOrNull()?.message ?: "Obstacle detection slowed"
+                        PerceptionHealthState.WAITING_FOR_FRAMES,
+                        PerceptionHealthState.INITIALIZING -> "Starting obstacle detection"
+                        PerceptionHealthState.STALE,
+                        PerceptionHealthState.UNAVAILABLE,
+                        PerceptionHealthState.ERROR,
+                        PerceptionHealthState.INACTIVE -> "Obstacle detection paused or unavailable"
+                    }
                     Text(
                         text = primaryAlert,
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.primaryText,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
-                    Text(
-                        text = if (yoloState.detections.isNotEmpty()) {
+                    val supportingNotice = when (perceptionHealth.state) {
+                        PerceptionHealthState.OPERATIONAL,
+                        PerceptionHealthState.DEGRADED -> if (yoloState.detections.isNotEmpty()) {
                             "${yoloState.detections.size} object(s) detected in view"
                         } else {
                             "Point rear camera forward"
-                        },
+                        }
+                        else -> perceptionHealth.reason
+                    }
+                    Text(
+                        text = supportingNotice,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.supportingText
                     )

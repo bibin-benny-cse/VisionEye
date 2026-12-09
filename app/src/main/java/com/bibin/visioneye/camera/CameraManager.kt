@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.hardware.camera2.CameraManager as PlatformCamera2Manager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -25,6 +26,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.bibin.visioneye.ai.ObjectDetector
+import com.bibin.visioneye.ai.PerceptionHealthEvaluator
+import com.bibin.visioneye.ai.PerceptionHealthInput
+import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
 import com.bibin.visioneye.ai.YoloV8Detector
@@ -38,6 +42,8 @@ import com.bibin.visioneye.camera.frame.CameraFrame
 import com.bibin.visioneye.camera.frame.LatestFrameAnalysisRunner
 import com.bibin.visioneye.camera.usb.UsbDiagnosticsMonitor
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
+import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
+import com.bibin.visioneye.camera.uvc.UvcSessionState
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyCoordinator
 import com.bibin.visioneye.currency.CurrencyState
@@ -87,12 +93,40 @@ class CameraManager(
     val yoloAnalyzer = YoloFrameAnalyzer(objectDetector, speechController = speechController)
     override val yoloState: StateFlow<YoloDebugState> = yoloAnalyzer.yoloState
 
+    private val _perceptionHealth = MutableStateFlow(PerceptionHealthSnapshot())
+    override val perceptionHealth: StateFlow<PerceptionHealthSnapshot> = _perceptionHealth.asStateFlow()
+
+    @Volatile
+    private var lastAttachedUvcSessionId: Long = 0L
+
+    @Volatile
+    private var lastAttachedUvcDetectionEnabled: Boolean = false
+
+    @Volatile
+    private var lastDirectUvcState: UvcDiagnosticState = UvcDiagnosticState()
+
+    @Volatile
+    private var isDirectUvcSelectedInDiagnostics: Boolean = false
+
+    @Volatile
+    private var pipelineActivatedElapsedMs: Long = SystemClock.elapsedRealtime()
+
     private val uvcAnalysisRunner = LatestFrameAnalysisRunner(
         executor = analysisExecutor,
         scheduler = FrameScheduler(targetFps = targetAnalysisFps),
-        onSessionReset = { yoloAnalyzer.reset() },
-        onAnalyzeFrame = { frame, shouldPublish ->
-            yoloAnalyzer.analyzeFrame(frame, shouldPublish)
+        onSessionReset = {
+            yoloAnalyzer.invalidateGeneration(
+                reEnable = lastAttachedUvcDetectionEnabled,
+                reason = "Direct UVC session reset"
+            )
+            refreshPerceptionHealth()
+        },
+        onAnalyzeFrame = { frame, analysisGeneration, isGenerationCurrent ->
+            yoloAnalyzer.analyzeFrame(
+                frame = frame,
+                capturedGeneration = analysisGeneration,
+                shouldPublishResult = isGenerationCurrent
+            )
         }
     )
     override val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics> = uvcAnalysisRunner.metrics
@@ -214,6 +248,8 @@ class CameraManager(
     private var observedCameraStateObserver: Observer<CameraXCameraState>? = null
 
     init {
+        frameDispatcher.activeGenerationProvider = { yoloAnalyzer.currentGeneration() }
+        yoloAnalyzer.onEvaluationUpdated = { refreshPerceptionHealth() }
         readCoordinator.captureProvider = { onSuccess, onError ->
             captureImage(onSuccess, onError)
         }
@@ -222,11 +258,12 @@ class CameraManager(
                 onFirstDiagnosticOrSessionFrameArrived()
             }
         }
+        refreshPerceptionHealth()
     }
 
     override fun startPersonEnrollment(name: String) {
         _isEnrollmentActive = true
-        yoloAnalyzer.reset()
+        invalidateMobilityPerception(reEnable = false, reason = "Person enrollment active")
         readCoordinator.deactivate()
         currencyCoordinator.deactivate()
         peopleCoordinator.deactivate()
@@ -239,7 +276,10 @@ class CameraManager(
         _isEnrollmentActive = false
         enrollmentCoordinator.stopEnrollment()
         when (currentActiveMode) {
-            VisionMode.NAVIGATE -> setFrameAnalyzer(yoloAnalyzer)
+            VisionMode.NAVIGATE -> {
+                invalidateMobilityPerception(reEnable = true, reason = "Resumed NAVIGATE after enrollment", disableUvcRunner = false)
+                setFrameAnalyzer(yoloAnalyzer)
+            }
             VisionMode.READ -> {
                 readCoordinator.activate()
                 setFrameAnalyzer(readCoordinator.frameAnalyzer)
@@ -275,9 +315,13 @@ class CameraManager(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
     ) {
-        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
+        isDirectUvcSelectedInDiagnostics = false
         isDiagnosticSessionActive = false
         diagnosticObjectDetectionRequested = false
+        invalidateMobilityPerception(
+            reEnable = (currentActiveMode == VisionMode.NAVIGATE && !_isEnrollmentActive),
+            reason = "Binding CameraX production pipeline"
+        )
         bindCameraInternal(
             lifecycleOwner = lifecycleOwner,
             surfaceProvider = surfaceProvider,
@@ -303,7 +347,8 @@ class CameraManager(
     }
 
     override fun stopDiagnosticMonitoring() {
-        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
+        invalidateMobilityPerception(reEnable = false, reason = "Diagnostic monitoring stopped")
+        isDirectUvcSelectedInDiagnostics = false
         stopDiagnosticPreview()
         usbMonitor.stopMonitoring()
         if (isCamera2CallbackRegistered) {
@@ -315,6 +360,7 @@ class CameraManager(
                 isCamera2CallbackRegistered = false
             }
         }
+        refreshPerceptionHealth()
     }
 
     override fun refreshCameraDiagnostics() {
@@ -358,14 +404,16 @@ class CameraManager(
         enableObjectDetection: Boolean
     ) {
         // Release previous UVC and CameraX active bindings cleanly before switching source or profile
-        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
+        isDirectUvcSelectedInDiagnostics = (source == CameraSourceType.DIRECT_UVC)
+        val allowDetection = enableObjectDetection && profile != CameraUseCaseProfile.PREVIEW_ONLY
+        invalidateMobilityPerception(reEnable = allowDetection, reason = "Starting diagnostic preview ($source)")
         releaseCurrentBindingsOnly()
 
         isDiagnosticSessionActive = true
         diagnosticSource = source
         diagnosticExternalCameraId = externalCameraId
         diagnosticProfile = profile
-        diagnosticObjectDetectionRequested = enableObjectDetection && profile != CameraUseCaseProfile.PREVIEW_ONLY
+        diagnosticObjectDetectionRequested = allowDetection
 
         _activeSessionInfo.value = ActiveCameraSessionInfo(
             selectedSource = source,
@@ -389,6 +437,7 @@ class CameraManager(
             isDiagnostic = true,
             enableObjectDetection = diagnosticObjectDetectionRequested
         )
+        refreshPerceptionHealth()
     }
 
     override fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {
@@ -398,14 +447,17 @@ class CameraManager(
 
         if (!allowDetection) {
             clearFrameAnalyzer()
-            yoloAnalyzer.reset()
+            invalidateMobilityPerception(reEnable = false, reason = "Diagnostic object detection disabled")
             _activeSessionInfo.value = _activeSessionInfo.value.copy(
                 isDiagnosticObjectDetectionEnabled = false,
                 awaitingFreshFrameForDetection = false
             )
+            refreshPerceptionHealth()
             return
         }
 
+        // Advance analysis generation on every disable -> re-enable transition inside the same session
+        invalidateMobilityPerception(reEnable = true, reason = "Diagnostic object detection enabled", disableUvcRunner = false)
         val hasFreshFrames = frameDispatcher.diagnostics.value.receivedFrameCount > 0L
         if (_state.value is CameraState.Streaming && hasFreshFrames) {
             setFrameAnalyzer(yoloAnalyzer)
@@ -416,27 +468,42 @@ class CameraManager(
         } else {
             // Defer attaching YOLO & obstacle speech until at least 1 fresh frame arrives
             clearFrameAnalyzer()
-            yoloAnalyzer.reset()
             _activeSessionInfo.value = _activeSessionInfo.value.copy(
                 isDiagnosticObjectDetectionEnabled = true,
                 awaitingFreshFrameForDetection = true
             )
         }
+        refreshPerceptionHealth()
     }
 
     override fun stopDiagnosticPreview() {
-        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
+        val preserveUvcSource = isDirectUvcSelectedInDiagnostics && lastDirectUvcState.sessionState.isConnectingOrActive
+        if (!preserveUvcSource) {
+            invalidateMobilityPerception(reEnable = false, reason = "Diagnostic preview stopped")
+        } else {
+            // Stopping CameraX only while Direct UVC remains active: leave UVC session untouched
+            releaseCurrentBindingsOnly()
+        }
         val wasDiagnostic = isDiagnosticSessionActive
         isDiagnosticSessionActive = false
         diagnosticObjectDetectionRequested = false
-        diagnosticSource = CameraSourceType.PHONE_BACK
+        diagnosticSource = if (preserveUvcSource) CameraSourceType.DIRECT_UVC else CameraSourceType.PHONE_BACK
         diagnosticExternalCameraId = null
         diagnosticProfile = CameraUseCaseProfile.FULL_THREE_USE_CASES
         if (wasDiagnostic) {
-            stopCamera()
-            _activeSessionInfo.value = ActiveCameraSessionInfo()
+            if (preserveUvcSource) {
+                camera = null
+                currentLifecycleOwner = null
+                if (_state.value is CameraState.Streaming || _state.value is CameraState.Initializing) {
+                    _state.value = CameraState.Idle
+                }
+            } else {
+                stopCamera()
+                _activeSessionInfo.value = ActiveCameraSessionInfo()
+            }
             recomputeFeasibility()
         }
+        refreshPerceptionHealth()
     }
 
     private fun onFirstDiagnosticOrSessionFrameArrived() {
@@ -454,6 +521,7 @@ class CameraManager(
             }
         }
         recomputeFeasibility()
+        refreshPerceptionHealth()
     }
 
     private fun bindCameraInternal(
@@ -573,33 +641,45 @@ class CameraManager(
                 if (isDiagnostic) {
                     // Start clean; only attach YOLO once fresh analysis frames are actually arriving
                     clearFrameAnalyzer()
-                    yoloAnalyzer.reset()
+                    yoloAnalyzer.invalidateGeneration(
+                        reEnable = enableObjectDetection && profile != CameraUseCaseProfile.PREVIEW_ONLY,
+                        reason = "Diagnostic CameraX session bound"
+                    )
                     if (!enableObjectDetection) {
                         readCoordinator.deactivate()
                         currencyCoordinator.deactivate()
                         peopleCoordinator.deactivate()
                     }
                 } else if (_isEnrollmentActive) {
+                    yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "Person enrollment active")
                     setFrameAnalyzer(enrollmentCoordinator.frameAnalyzer)
                 } else {
                     when (currentActiveMode) {
                         VisionMode.NAVIGATE -> {
+                            pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
+                            yoloAnalyzer.invalidateGeneration(reEnable = true, reason = "NAVIGATE CameraX session bound")
                             setFrameAnalyzer(yoloAnalyzer)
                             speechController?.announceMode(VisionMode.NAVIGATE)
                         }
                         VisionMode.READ -> {
+                            yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "READ CameraX session bound")
                             readCoordinator.activate()
                             setFrameAnalyzer(readCoordinator.frameAnalyzer)
                         }
                         VisionMode.PEOPLE -> {
+                            yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "PEOPLE CameraX session bound")
                             peopleCoordinator.activate()
                             setFrameAnalyzer(peopleCoordinator.frameAnalyzer)
                         }
                         VisionMode.CURRENCY -> {
+                            yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "CURRENCY CameraX session bound")
                             currencyCoordinator.activate()
                             setFrameAnalyzer(currencyCoordinator.frameAnalyzer)
                         }
-                        else -> clearFrameAnalyzer()
+                        else -> {
+                            yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "Non-camera mode $currentActiveMode")
+                            clearFrameAnalyzer()
+                        }
                     }
                 }
 
@@ -645,6 +725,7 @@ class CameraManager(
                     lastError = null
                 )
                 recomputeFeasibility()
+                refreshPerceptionHealth()
                 Log.d(TAG, "Camera bound: source=$source id=$actualId profile=$profile")
             } catch (t: Throwable) {
                 if (generation != bindingGeneration.get()) return@addListener
@@ -667,7 +748,7 @@ class CameraManager(
         imageAnalysis = null
         imageCapture = null
         clearFrameAnalyzer()
-        yoloAnalyzer.reset()
+        yoloAnalyzer.invalidateGeneration(reEnable = false, reason = errorMsg)
         _state.value = CameraState.Error(errorMsg, cause)
         _activeSessionInfo.value = ActiveCameraSessionInfo(
             selectedSource = source,
@@ -682,6 +763,7 @@ class CameraManager(
             lastError = errorMsg
         )
         recomputeFeasibility()
+        refreshPerceptionHealth()
     }
 
     private fun attachCameraXStateObserver(
@@ -758,8 +840,8 @@ class CameraManager(
     private fun handleExternalCameraDisconnected(cameraId: String) {
         Log.w(TAG, "External USB camera disconnected during active session (id=$cameraId)")
         val current = _activeSessionInfo.value
-        releaseCurrentBindingsOnly()
         val msg = "External USB webcam disconnected (cameraId=$cameraId)"
+        releaseCurrentBindingsOnly()
         _state.value = CameraState.Error(msg)
         _activeSessionInfo.value = current.copy(
             activeCameraId = null,
@@ -770,6 +852,7 @@ class CameraManager(
             awaitingFreshFrameForDetection = false,
             lastError = msg
         )
+        invalidateMobilityPerception(reEnable = false, reason = msg)
         refreshCameraDiagnostics()
     }
 
@@ -800,7 +883,7 @@ class CameraManager(
         bindingGeneration.incrementAndGet()
         detachCameraXStateObserver()
         clearFrameAnalyzer()
-        yoloAnalyzer.reset()
+        yoloAnalyzer.invalidateGeneration(reEnable = false, reason = "Camera bindings released")
         readCoordinator.deactivate()
         currencyCoordinator.deactivate()
         peopleCoordinator.deactivate()
@@ -822,13 +905,16 @@ class CameraManager(
             if (_state.value is CameraState.Streaming || _state.value is CameraState.Initializing) {
                 _state.value = CameraState.Idle
             }
-            _activeSessionInfo.value = _activeSessionInfo.value.copy(
-                activeCameraId = null,
-                activeLensFacingLabel = "None",
-                isExternalActive = false,
-                awaitingFreshFrameForDetection = false
-            )
+            if (!isDirectUvcSelectedInDiagnostics) {
+                _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                    activeCameraId = null,
+                    activeLensFacingLabel = "None",
+                    isExternalActive = false,
+                    awaitingFreshFrameForDetection = false
+                )
+            }
             recomputeFeasibility()
+            refreshPerceptionHealth()
             Log.d(TAG, "Camera unbind and analyzer release complete.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to unbind camera", e)
@@ -836,6 +922,7 @@ class CameraManager(
                 message = "Failed to unbind camera: ${e.localizedMessage}",
                 cause = e
             )
+            refreshPerceptionHealth()
         }
     }
 
@@ -867,6 +954,7 @@ class CameraManager(
                 activeCameraId = null,
                 isExternalActive = false
             )
+            invalidateMobilityPerception(reEnable = false, reason = "Camera paused")
             Log.d(TAG, "Camera paused.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pause camera", e)
@@ -877,6 +965,7 @@ class CameraManager(
         unbindCamera()
         currentLifecycleOwner = null
         _state.value = CameraState.Idle
+        invalidateMobilityPerception(reEnable = false, reason = "Camera stopped")
     }
 
     override fun setFrameAnalyzer(analyzer: FrameAnalyzer) {
@@ -901,15 +990,68 @@ class CameraManager(
         isStreaming: Boolean,
         isDetectionEnabled: Boolean
     ) {
-        val active = isStreaming && isDetectionEnabled && sessionId > 0L
+        val normalizedSessionId = if (isStreaming && sessionId > 0L) sessionId else 0L
+        val active = isStreaming && isDetectionEnabled && normalizedSessionId > 0L
+        val changed = normalizedSessionId != lastAttachedUvcSessionId || active != lastAttachedUvcDetectionEnabled
         if (active && (camera != null || _state.value is CameraState.Streaming || _state.value is CameraState.Initializing)) {
             releaseCurrentBindingsOnly()
         }
-        uvcAnalysisRunner.configure(
-            sessionId = sessionId.coerceAtLeast(0L),
-            isEnabled = active,
-            resetDetectionsOnStop = true
-        )
+        if (changed) {
+            lastAttachedUvcSessionId = normalizedSessionId
+            lastAttachedUvcDetectionEnabled = active
+            if (active) {
+                pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
+            }
+            val newGen = yoloAnalyzer.invalidateGeneration(
+                reEnable = active,
+                reason = if (active) {
+                    "Direct UVC object detection active (session=$normalizedSessionId)"
+                } else {
+                    "Direct UVC object detection inactive"
+                }
+            )
+            uvcAnalysisRunner.configure(
+                sessionId = normalizedSessionId,
+                isEnabled = active,
+                resetDetectionsOnStop = false,
+                explicitAnalysisGeneration = newGen
+            )
+            refreshPerceptionHealth()
+        }
+    }
+
+    override fun syncDirectUvcDiagnosticState(
+        selectedSource: CameraSourceType,
+        uvcState: UvcDiagnosticState
+    ) {
+        lastDirectUvcState = uvcState
+        val selectingUvc = selectedSource == CameraSourceType.DIRECT_UVC
+        isDirectUvcSelectedInDiagnostics = selectingUvc
+        if (selectingUvc) {
+            diagnosticSource = CameraSourceType.DIRECT_UVC
+            _activeSessionInfo.value = ActiveCameraSessionInfo(
+                selectedSource = CameraSourceType.DIRECT_UVC,
+                requestedCameraId = uvcState.activeDevice?.identityKey,
+                activeCameraId = if (uvcState.sessionState.isConnectingOrActive || uvcState.activeDevice != null) {
+                    uvcState.activeDevice?.let { "${it.deviceName} (${it.vendorIdHex}:${it.productIdHex})" }
+                } else {
+                    null
+                },
+                activeLensFacingLabel = "Direct UVC (${uvcState.sessionState.label})",
+                useCaseProfile = diagnosticProfile,
+                isExternalActive = uvcState.sessionState.isLiveVideoActive,
+                isDisconnected = uvcState.sessionState == UvcSessionState.DISCONNECTED,
+                isDiagnosticObjectDetectionEnabled = lastAttachedUvcDetectionEnabled,
+                awaitingFreshFrameForDetection = lastAttachedUvcDetectionEnabled &&
+                    uvcState.sessionState == UvcSessionState.WAITING_FOR_FIRST_FRAME,
+                lastError = uvcState.lastError
+            )
+        } else if (_activeSessionInfo.value.selectedSource == CameraSourceType.DIRECT_UVC) {
+            _activeSessionInfo.value = _activeSessionInfo.value.copy(
+                selectedSource = selectedSource
+            )
+        }
+        refreshPerceptionHealth()
     }
 
     override fun submitDirectUvcFrame(frame: CameraFrame) {
@@ -976,27 +1118,29 @@ class CameraManager(
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
+                pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
+                invalidateMobilityPerception(reEnable = true, reason = "Switched to NAVIGATE mode")
                 setFrameAnalyzer(yoloAnalyzer)
                 if (_state.value is CameraState.Streaming) {
                     speechController?.announceMode(VisionMode.NAVIGATE)
                 }
             }
             VisionMode.READ -> {
-                yoloAnalyzer.reset()
+                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to READ")
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 readCoordinator.activate()
                 setFrameAnalyzer(readCoordinator.frameAnalyzer)
             }
             VisionMode.PEOPLE -> {
-                yoloAnalyzer.reset()
+                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to PEOPLE")
                 readCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 peopleCoordinator.activate()
                 setFrameAnalyzer(peopleCoordinator.frameAnalyzer)
             }
             VisionMode.CURRENCY -> {
-                yoloAnalyzer.reset()
+                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to CURRENCY")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.activate()
@@ -1004,7 +1148,7 @@ class CameraManager(
             }
             else -> {
                 clearFrameAnalyzer()
-                yoloAnalyzer.reset()
+                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to $newMode")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
@@ -1014,15 +1158,110 @@ class CameraManager(
         if (!isEnabledFor(newMode)) {
             Log.d(TAG, "Active mode switched to $newMode (no camera needed). Releasing camera.")
             stopCamera()
+        } else {
+            refreshPerceptionHealth()
         }
     }
 
+    private fun invalidateMobilityPerception(
+        reEnable: Boolean,
+        reason: String?,
+        disableUvcRunner: Boolean = true
+    ) {
+        if (reEnable) {
+            pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
+        }
+        val newGen = yoloAnalyzer.invalidateGeneration(reEnable = reEnable, reason = reason)
+        if (disableUvcRunner) {
+            lastAttachedUvcSessionId = 0L
+            lastAttachedUvcDetectionEnabled = false
+            uvcAnalysisRunner.configure(
+                sessionId = 0L,
+                isEnabled = false,
+                resetDetectionsOnStop = false,
+                explicitAnalysisGeneration = newGen
+            )
+        }
+        refreshPerceptionHealth()
+    }
+
+    override fun refreshPerceptionHealth() {
+        val yolo = yoloAnalyzer.yoloState.value
+        val uvc = lastDirectUvcState
+        val isUvcPath = isDirectUvcSelectedInDiagnostics || lastAttachedUvcSessionId > 0L
+
+        val input = if (isUvcPath) {
+            val isEnabled = lastAttachedUvcDetectionEnabled
+            val isInitializing = uvc.sessionState == UvcSessionState.WAITING_USB_PERMISSION ||
+                uvc.sessionState == UvcSessionState.CONNECTING ||
+                uvc.sessionState == UvcSessionState.WAITING_FOR_FIRST_FRAME
+            val isAvailable = uvc.sessionState == UvcSessionState.STREAMING && !uvc.isStreamStalled
+            val unavailableReason = uvc.lastError
+                ?: if (uvc.isStreamStalled) "Direct UVC frame stream stalled" else uvc.statusMessage
+            PerceptionHealthInput(
+                isPipelineEnabled = isEnabled,
+                isCameraInitializing = isInitializing,
+                isCameraAvailable = isAvailable,
+                cameraUnavailableReason = unavailableReason,
+                detectorState = objectDetector.state.value,
+                analysisGeneration = yolo.analysisGeneration,
+                sessionActivatedElapsedMs = pipelineActivatedElapsedMs,
+                lastFrameElapsedMs = uvc.frameMetadata.lastValidFrameElapsedMs,
+                lastValidInferenceElapsedMs = yolo.lastValidInferenceElapsedMs.takeIf { it > 0L },
+                lastInferenceDurationMs = yolo.inferenceTimeMs,
+                consecutiveInferenceErrors = yolo.consecutiveErrors,
+                latestInferenceError = yolo.diagnosticDetails,
+                lastDetectionCount = yolo.detections.size,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
+        } else {
+            val camState = _state.value
+            val frameDiag = frameDispatcher.diagnostics.value
+            val isEnabled = when {
+                isDiagnosticSessionActive -> diagnosticObjectDetectionRequested
+                _isEnrollmentActive -> false
+                else -> currentActiveMode == VisionMode.NAVIGATE
+            }
+            val unavailableReason = when (camState) {
+                is CameraState.Error -> camState.message
+                is CameraState.PermissionRequired -> "Camera permission required"
+                is CameraState.Paused -> "Camera paused"
+                is CameraState.Idle -> "Camera stopped"
+                CameraState.Initializing -> "Camera initializing"
+                CameraState.Streaming -> null
+            }
+            PerceptionHealthInput(
+                isPipelineEnabled = isEnabled,
+                isCameraInitializing = camState is CameraState.Initializing,
+                isCameraAvailable = camState is CameraState.Streaming,
+                cameraUnavailableReason = unavailableReason,
+                detectorState = objectDetector.state.value,
+                analysisGeneration = yolo.analysisGeneration,
+                sessionActivatedElapsedMs = pipelineActivatedElapsedMs,
+                lastFrameElapsedMs = frameDiag.lastFrameElapsedMs.takeIf { it > 0L },
+                lastValidInferenceElapsedMs = yolo.lastValidInferenceElapsedMs.takeIf { it > 0L },
+                lastInferenceDurationMs = yolo.inferenceTimeMs,
+                consecutiveInferenceErrors = yolo.consecutiveErrors,
+                latestInferenceError = yolo.diagnosticDetails,
+                lastDetectionCount = yolo.detections.size,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+        _perceptionHealth.value = PerceptionHealthEvaluator.evaluate(input)
+    }
+
     override fun buildDiagnosticReport(): String {
+        refreshPerceptionHealth()
         val usb = usbMonitor.snapshot.value
         val hw = _cameraHardwareSnapshot.value
         val session = _activeSessionInfo.value
         val frameDiag = frameDispatcher.diagnostics.value
         val feasibility = _externalFeasibilityState.value
+        val uvc = lastDirectUvcState
+        val uvcMetrics = uvcAnalysisRunner.metrics.value
+        val yolo = yoloAnalyzer.yoloState.value
+        val health = _perceptionHealth.value
+        val isUvcActiveSource = isDirectUvcSelectedInDiagnostics || session.selectedSource == CameraSourceType.DIRECT_UVC
 
         return buildString {
             appendLine("=== VisionEye USB & Camera Feasibility Report ===")
@@ -1070,20 +1309,53 @@ class CameraManager(
             }
             appendLine("Active session:")
             appendLine("  selectedSource=${session.selectedSource.displayName}")
-            appendLine("  activeCameraId=${session.activeCameraId ?: "None"} facing=${session.activeLensFacingLabel}")
-            appendLine("  profile=${session.useCaseProfile.displayName} isExternalActive=${session.isExternalActive}")
-            appendLine("  disconnected=${session.isDisconnected} error=${session.lastError ?: "None"}")
-            appendLine("Metrics (note: YOLO inference is throttled to ~5 FPS):")
-            appendLine("  frameSize=${frameDiag.imageWidth}x${frameDiag.imageHeight}")
-            appendLine("  receivedFps=${String.format(Locale.US, "%.1f", frameDiag.receivedFps)} receivedCount=${frameDiag.receivedFrameCount}")
-            appendLine("  inferenceFps=${String.format(Locale.US, "%.1f", frameDiag.processedInferenceFps)} analyzedCount=${frameDiag.analyzedFrameCount}")
-            appendLine("  droppedOrSkipped=${frameDiag.droppedOrSkippedFrameCount}")
-            appendLine("  processingMs=${frameDiag.lastProcessingDurationMs} frameAgeMs=${frameDiag.frameAgeMs?.toString() ?: "Unavailable"}")
+            if (isUvcActiveSource) {
+                val devNode = uvc.activeDevice?.let { "${it.displayName} (${it.deviceName})" } ?: "None"
+                appendLine("  backend=Direct UVC (CameraX inactive)")
+                appendLine("  uvcDevice=$devNode uvcSessionState=${uvc.sessionState.label} gen=${uvc.sessionGeneration}")
+                appendLine("  negotiatedResolution=${uvc.negotiatedResolutionLabel} requestedResolution=${uvc.requestedResolutionLabel}")
+                appendLine("  disconnected=${uvc.sessionState == UvcSessionState.DISCONNECTED} error=${uvc.lastError ?: "None"}")
+            } else {
+                appendLine("  backend=CameraX (Direct UVC inactive)")
+                appendLine("  activeCameraId=${session.activeCameraId ?: "None"} facing=${session.activeLensFacingLabel}")
+                appendLine("  profile=${session.useCaseProfile.displayName} isExternalActive=${session.isExternalActive}")
+                appendLine("  disconnected=${session.isDisconnected} error=${session.lastError ?: "None"}")
+            }
+            appendLine("Mobility perception & health:")
+            appendLine(
+                "  health=${health.state.label} reason=\"${health.reason}\" " +
+                    "analysisGen=${yolo.analysisGeneration} consecutiveErrors=${yolo.consecutiveErrors}"
+            )
+            appendLine(
+                "  yoloStatus=${yolo.statusMessage} detections=${yolo.detections.size} " +
+                    "lastInferenceMs=${yolo.inferenceTimeMs}"
+            )
+            if (isUvcActiveSource) {
+                val frame = uvc.frameMetadata
+                appendLine("Direct UVC & YOLO pipeline metrics (YOLO throttled to ~5 FPS):")
+                appendLine("  frameSize=${frame.width}x${frame.height} format=${frame.decodedPixelFormat} bytes=${frame.byteCount}")
+                appendLine("  receivedFps=${String.format(Locale.US, "%.1f", frame.receivedFps)} validFrames=${frame.validFrameCount} invalidFrames=${frame.invalidFrameCount}")
+                appendLine("  admittedFps=${String.format(Locale.US, "%.1f", uvcMetrics.admittedAnalysisFps)} completedInferenceFps=${String.format(Locale.US, "%.1f", uvcMetrics.completedInferenceFps)}")
+                appendLine("  analyzedFrames=${uvcMetrics.completedInferenceCount} droppedOrSkipped=${uvcMetrics.droppedOrSkippedCount}")
+                appendLine(
+                    "  conversionMs=${uvcMetrics.lastConversionDurationMs} inferenceMs=${uvcMetrics.lastInferenceDurationMs} " +
+                        "totalProcessingMs=${uvcMetrics.lastTotalProcessingDurationMs} " +
+                        "arrivalToCompletionMs=${uvcMetrics.lastProcessedFrameAgeMs?.toString() ?: "Unavailable"}"
+                )
+            } else {
+                appendLine("CameraX pipeline metrics (note: YOLO inference is throttled to ~5 FPS):")
+                appendLine("  frameSize=${frameDiag.imageWidth}x${frameDiag.imageHeight}")
+                appendLine("  receivedFps=${String.format(Locale.US, "%.1f", frameDiag.receivedFps)} receivedCount=${frameDiag.receivedFrameCount}")
+                appendLine("  inferenceFps=${String.format(Locale.US, "%.1f", frameDiag.processedInferenceFps)} analyzedCount=${frameDiag.analyzedFrameCount}")
+                appendLine("  droppedOrSkipped=${frameDiag.droppedOrSkippedFrameCount}")
+                appendLine("  processingMs=${frameDiag.lastProcessingDurationMs} frameAgeMs=${frameDiag.frameAgeMs?.toString() ?: "Unavailable"}")
+            }
         }
     }
 
     fun release() {
-        uvcAnalysisRunner.configure(sessionId = 0L, isEnabled = false, resetDetectionsOnStop = true)
+        invalidateMobilityPerception(reEnable = false, reason = "CameraManager released")
+        uvcAnalysisRunner.shutdown()
         stopDiagnosticMonitoring()
         stopCamera()
         objectDetector.close()
