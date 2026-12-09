@@ -96,6 +96,7 @@ class YoloFrameAnalyzer(
     private val wallTimeProvider: () -> Long = { System.currentTimeMillis() }
 ) : FrameAnalyzer, CommonFrameAnalyzer, GenerationAwareFrameAnalyzer {
 
+    private val transitionLock = Any()
     private val commitLock = Any()
     private val analysisGeneration = AtomicLong(1L)
     private val generationActive = AtomicBoolean(true)
@@ -106,8 +107,12 @@ class YoloFrameAnalyzer(
     var onEvaluationUpdated: (() -> Unit)? = null
 
     init {
-        // Initialize detector when analyzer is created
+        // Initialize detector and align speech arbitrator generation from the very first frame.
         val success = detector.initialize()
+        speechEventArbitrator?.invalidateGeneration(
+            newGeneration = analysisGeneration.get(),
+            stopActiveSpeech = false
+        )
         updateStatusFromDetectorState(success)
     }
 
@@ -372,39 +377,51 @@ class YoloFrameAnalyzer(
      */
     fun invalidateGeneration(reEnable: Boolean, reason: String? = null): Long {
         val newGeneration: Long
-        synchronized(commitLock) {
-            newGeneration = analysisGeneration.incrementAndGet()
-            generationActive.set(reEnable)
-            decisionEngine.resetCooldowns()
-            val state = detector.state.value
-            _yoloState.value = YoloDebugState(
-                isReady = state is DetectorState.Ready,
-                statusCode = state.statusCode,
-                statusMessage = state.userStatusMessage,
-                diagnosticDetails = reason ?: state.diagnosticDetails,
-                ttsStatus = "IDLE",
-                ttsQueuedCount = 0,
-                ttsActiveMessage = null,
-                analysisGeneration = newGeneration,
-                consecutiveErrors = 0,
-                lastValidInferenceElapsedMs = 0L
-            )
-        }
-        // Perform speech cancellation outside commitLock to preserve strict lock hierarchy.
-        if (speechEventArbitrator != null) {
-            speechEventArbitrator.invalidateGeneration(newGeneration, stopActiveSpeech = true)
-        } else {
-            speechController?.stopForSource(SpeechSource.OBSTACLE)
+        synchronized(transitionLock) {
+            // 1. Advance generation while holding publication inactive until obsolete speech is cancelled
+            synchronized(commitLock) {
+                newGeneration = analysisGeneration.incrementAndGet()
+                generationActive.set(false)
+                decisionEngine.resetCooldowns()
+                val state = detector.state.value
+                _yoloState.value = YoloDebugState(
+                    isReady = state is DetectorState.Ready,
+                    statusCode = state.statusCode,
+                    statusMessage = state.userStatusMessage,
+                    diagnosticDetails = reason ?: state.diagnosticDetails,
+                    ttsStatus = "IDLE",
+                    ttsQueuedCount = 0,
+                    ttsActiveMessage = null,
+                    analysisGeneration = newGeneration,
+                    consecutiveErrors = 0,
+                    lastValidInferenceElapsedMs = 0L
+                )
+            }
+            // 2. Cancel obsolete obstacle speech outside commitLock, preserving only newGeneration
+            val preservedSessionId = "obstacle_gen_$newGeneration"
+            if (speechEventArbitrator != null) {
+                speechEventArbitrator.invalidateGeneration(newGeneration, stopActiveSpeech = true)
+            } else {
+                speechController?.stopForSourceExcludingSession(SpeechSource.OBSTACLE, preservedSessionId)
+            }
+            // 3. Only activate publication after obsolete speech cancellation finishes
+            if (reEnable) {
+                synchronized(commitLock) {
+                    if (analysisGeneration.get() == newGeneration) {
+                        generationActive.set(true)
+                    }
+                }
+            }
         }
         onEvaluationUpdated?.invoke()
         return newGeneration
     }
 
     /**
-     * Resets detection output state when camera stops or mode changes.
+     * Resets detection output state without unintentionally re-enabling a paused/disabled session.
      */
     fun reset() {
-        invalidateGeneration(reEnable = true)
+        invalidateGeneration(reEnable = generationActive.get())
     }
 
     companion object {

@@ -102,6 +102,17 @@ interface SpeechController {
     }
 
     /**
+     * Stops active/pending speech belonging to [source] while preserving any utterance scoped to
+     * [preservedSessionId] as well as [SpeechPriority.IMMEDIATE_SAFETY] (unless SOS).
+     */
+    fun stopForSourceExcludingSession(
+        source: SpeechSource,
+        preservedSessionId: String?
+    ) {
+        stopForSource(source)
+    }
+
+    /**
      * Suspends non-critical speech output (e.g. while microphone voice recognition is active).
      */
     fun suspendNonCriticalSpeech(reason: String = "voice_listening") {}

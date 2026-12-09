@@ -80,7 +80,8 @@ class DefaultSpeechEventArbitrator(
     private val speechController: SpeechController,
     val pendingAlertMaxAgeMs: Long = 4000L,
     val activeUtteranceTimeoutMs: Long = 10000L,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    initialGeneration: Long = 1L
 ) : SpeechEventArbitrator, SpeechUtteranceListener {
 
     private val lock = Any()
@@ -91,7 +92,7 @@ class DefaultSpeechEventArbitrator(
     private var activeUtteranceId: String? = null
     private var activeUtteranceStartedAtMs: Long = 0L
     private var lastCompletedMessage: String? = null
-    private var activeGeneration: Long = 0L
+    private var activeGeneration: Long = initialGeneration
 
     private val _state = MutableStateFlow(SpeechArbitratorState())
     override val state: StateFlow<SpeechArbitratorState> = _state.asStateFlow()
@@ -308,7 +309,12 @@ class DefaultSpeechEventArbitrator(
 
     override fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean) {
         var shouldStopController = false
+        val preservedSessionId = "obstacle_gen_$newGeneration"
         synchronized(lock) {
+            if (newGeneration < activeGeneration) {
+                Log.d(TAG, "Ignoring out-of-order speech invalidation gen=$newGeneration < active=$activeGeneration")
+                return
+            }
             activeGeneration = newGeneration
             shouldStopController = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
             pendingQueue.clear()
@@ -320,9 +326,9 @@ class DefaultSpeechEventArbitrator(
             updateStateLocked()
             Log.d(TAG, "SpeechEventArbitrator invalidated/cleared for gen=$newGeneration.")
         }
-        // Call outside lock so synchronous cancellation callbacks from SpeechController cannot deadlock
+        // Call outside lock and exclude any newly active generation session so out-of-order stops cannot preempt it
         if (shouldStopController) {
-            speechController.stopForSource(SpeechSource.OBSTACLE)
+            speechController.stopForSourceExcludingSession(SpeechSource.OBSTACLE, preservedSessionId)
         }
     }
 

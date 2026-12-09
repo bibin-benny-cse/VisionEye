@@ -367,6 +367,15 @@ class YoloV8Detector(
         return DEFAULT_COCO_LABELS
     }
 
+    override fun recoverFromTransientError() {
+        synchronized(inferenceLock) {
+            if (interpreter != null && _state.value is DetectorState.InferenceError) {
+                _state.value = DetectorState.Ready
+                Log.i(TAG, "Recovered YoloV8Detector from transient InferenceError back to Ready.")
+            }
+        }
+    }
+
     override fun close() {
         synchronized(initLock) {
             synchronized(inferenceLock) {

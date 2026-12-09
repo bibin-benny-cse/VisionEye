@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -26,8 +27,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.bibin.visioneye.ai.ObjectDetector
-import com.bibin.visioneye.ai.PerceptionHealthEvaluator
-import com.bibin.visioneye.ai.PerceptionHealthInput
 import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
@@ -39,10 +38,16 @@ import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
 import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.frame.CameraFrame
-import com.bibin.visioneye.camera.frame.LatestFrameAnalysisRunner
+import com.bibin.visioneye.camera.source.MobilityCameraPreferencesRepository
+import com.bibin.visioneye.camera.source.MobilityCameraSourcePreference
+import com.bibin.visioneye.camera.source.MobilitySessionCoordinator
+import com.bibin.visioneye.camera.source.SharedPreferencesMobilityCameraPreferencesRepository
 import com.bibin.visioneye.camera.usb.UsbDiagnosticsMonitor
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
+import com.bibin.visioneye.camera.uvc.DirectUvcBridge
+import com.bibin.visioneye.camera.uvc.DirectUvcBridgeFactory
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
+import com.bibin.visioneye.camera.uvc.UvcResolution
 import com.bibin.visioneye.camera.uvc.UvcSessionState
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyCoordinator
@@ -51,20 +56,27 @@ import com.bibin.visioneye.people.PeopleCoordinator
 import com.bibin.visioneye.people.PeopleState
 import com.bibin.visioneye.read.ReadCoordinator
 import com.bibin.visioneye.read.ReadState
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Concrete CameraX-backed controller for the VisionEye camera subsystem.
+ * Concrete CameraX + Direct UVC coordinator for the VisionEye camera subsystem.
  *
- * Defaults strictly to [CameraSelector.DEFAULT_BACK_CAMERA] with [CameraUseCaseProfile.FULL_THREE_USE_CASES]
- * for all production assistance modes, while providing reversible source selection and diagnostics for
- * debug USB external-camera feasibility verification.
+ * Centralizes single-session ownership across both phone CameraX ([CameraSelector.DEFAULT_BACK_CAMERA])
+ * and Direct UVC external webcams ([DirectUvcBridge]), backed by persisted mobility source preferences
+ * ([MobilityCameraPreferencesRepository]), generation-safe [YoloFrameAnalyzer], and live
+ * [PerceptionHealthSnapshot] evaluation.
  */
 class CameraManager(
     private val context: Context,
@@ -75,11 +87,16 @@ class CameraManager(
         Thread(runnable, "VisionEye-FrameAnalyzer").apply {
             priority = Thread.NORM_PRIORITY - 1
         }
-    }
+    },
+    private val directUvcBridge: DirectUvcBridge = DirectUvcBridgeFactory.create(context.applicationContext),
+    private val mobilityPreferences: MobilityCameraPreferencesRepository =
+        SharedPreferencesMobilityCameraPreferencesRepository(context.applicationContext),
+    mainScopeDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) : CameraController {
 
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val managerScope = CoroutineScope(SupervisorJob() + mainScopeDispatcher)
     private val bindingGeneration = AtomicLong(0L)
 
     private val _state = MutableStateFlow<CameraState>(CameraState.Idle)
@@ -93,43 +110,71 @@ class CameraManager(
     val yoloAnalyzer = YoloFrameAnalyzer(objectDetector, speechController = speechController)
     override val yoloState: StateFlow<YoloDebugState> = yoloAnalyzer.yoloState
 
-    private val _perceptionHealth = MutableStateFlow(PerceptionHealthSnapshot())
-    override val perceptionHealth: StateFlow<PerceptionHealthSnapshot> = _perceptionHealth.asStateFlow()
-
-    @Volatile
-    private var lastAttachedUvcSessionId: Long = 0L
-
-    @Volatile
-    private var lastAttachedUvcDetectionEnabled: Boolean = false
-
-    @Volatile
-    private var lastDirectUvcState: UvcDiagnosticState = UvcDiagnosticState()
-
     @Volatile
     private var isDirectUvcSelectedInDiagnostics: Boolean = false
 
     @Volatile
-    private var pipelineActivatedElapsedMs: Long = SystemClock.elapsedRealtime()
+    private var isDiagnosticUvcDetectionRequested: Boolean = false
 
-    private val uvcAnalysisRunner = LatestFrameAnalysisRunner(
-        executor = analysisExecutor,
-        scheduler = FrameScheduler(targetFps = targetAnalysisFps),
-        onSessionReset = {
-            yoloAnalyzer.invalidateGeneration(
-                reEnable = lastAttachedUvcDetectionEnabled,
-                reason = "Direct UVC session reset"
-            )
+    @Volatile
+    private var isHealthTickerScheduled: Boolean = false
+
+    private val healthTickerRunnable = object : Runnable {
+        override fun run() {
+            if (!isHealthTickerScheduled) return
             refreshPerceptionHealth()
-        },
-        onAnalyzeFrame = { frame, analysisGeneration, isGenerationCurrent ->
-            yoloAnalyzer.analyzeFrame(
-                frame = frame,
-                capturedGeneration = analysisGeneration,
-                shouldPublishResult = isGenerationCurrent
-            )
+            if (isHealthTickerScheduled) {
+                mainHandler.postDelayed(this, HEALTH_TICKER_INTERVAL_MS)
+            }
         }
+    }
+
+    val mobilityCoordinator: MobilitySessionCoordinator = MobilitySessionCoordinator(
+        directUvcBridge = directUvcBridge,
+        preferences = mobilityPreferences,
+        objectDetector = objectDetector,
+        yoloAnalyzer = yoloAnalyzer,
+        analysisExecutor = analysisExecutor,
+        targetAnalysisFps = targetAnalysisFps,
+        speechController = speechController,
+        getCameraXState = { _state.value },
+        getCameraXFrameDiagnostics = { frameDispatcher.diagnostics.value },
+        getUsbSnapshot = { usbMonitor.snapshot.value },
+        onBindPhoneCameraX = {
+            val owner = currentLifecycleOwner
+            if (owner != null) {
+                bindCameraInternal(
+                    lifecycleOwner = owner,
+                    surfaceProvider = currentSurfaceProvider,
+                    source = CameraSourceType.PHONE_BACK,
+                    externalCameraId = null,
+                    profile = CameraUseCaseProfile.FULL_THREE_USE_CASES,
+                    isDiagnostic = false,
+                    enableObjectDetection = false
+                )
+            }
+        },
+        onReleasePhoneCameraX = { targetState ->
+            releaseCurrentBindingsOnly()
+            _state.value = targetState
+        },
+        onAttachPhoneYoloAnalyzer = { setFrameAnalyzer(yoloAnalyzer) },
+        onClearFrameAnalyzers = { clearFrameAnalyzer() },
+        onStartUsbHostMonitoring = { usbMonitor.startMonitoring() },
+        onStopUsbHostMonitoring = { usbMonitor.stopMonitoring() },
+        onUpdateHealthTicker = { updateHealthTickerState() }
     )
-    override val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics> = uvcAnalysisRunner.metrics
+
+    override val perceptionHealth: StateFlow<PerceptionHealthSnapshot> =
+        mobilityCoordinator.perceptionHealth
+
+    override val uvcState: StateFlow<UvcDiagnosticState> = mobilityCoordinator.uvcState
+
+    override val mobilityCameraState: StateFlow<MobilityCameraUiState> =
+        mobilityCoordinator.mobilityCameraState
+
+    override val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics> =
+        mobilityCoordinator.uvcPipelineMetrics
 
     val readCoordinator = ReadCoordinator(speechController = speechController)
     override val readState: StateFlow<ReadState> = readCoordinator.readState
@@ -249,7 +294,9 @@ class CameraManager(
 
     init {
         frameDispatcher.activeGenerationProvider = { yoloAnalyzer.currentGeneration() }
-        yoloAnalyzer.onEvaluationUpdated = { refreshPerceptionHealth() }
+        yoloAnalyzer.onEvaluationUpdated = {
+            mobilityCoordinator.onYoloEvaluationUpdated()
+        }
         readCoordinator.captureProvider = { onSuccess, onError ->
             captureImage(onSuccess, onError)
         }
@@ -258,7 +305,21 @@ class CameraManager(
                 onFirstDiagnosticOrSessionFrameArrived()
             }
         }
-        refreshPerceptionHealth()
+        managerScope.launch {
+            directUvcBridge.uvcState.collect { uvcSnap ->
+                mobilityCoordinator.onUvcStateChanged(uvcSnap)
+                if (isDiagnosticSessionActive && isDirectUvcSelectedInDiagnostics) {
+                    syncDirectUvcDiagnosticState(CameraSourceType.DIRECT_UVC, uvcSnap)
+                }
+            }
+        }
+        managerScope.launch {
+            usbMonitor.snapshot.collect {
+                mobilityCoordinator.refreshMobilityCameraState()
+            }
+        }
+        mobilityCoordinator.refreshMobilityCameraState()
+        mobilityCoordinator.refreshPerceptionHealth()
     }
 
     override fun startPersonEnrollment(name: String) {
@@ -315,11 +376,27 @@ class CameraManager(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
     ) {
+        // Production CameraX binding for non-NAVIGATE modes (READ/CURRENCY/PEOPLE) or Phone NAVIGATE.
+        directUvcBridge.setFrameConsumer(null)
+        directUvcBridge.stopPreview()
         isDirectUvcSelectedInDiagnostics = false
         isDiagnosticSessionActive = false
         diagnosticObjectDetectionRequested = false
+        isDiagnosticUvcDetectionRequested = false
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = false,
+            isDirectUvcSelected = false,
+            cameraXDetectionRequested = false,
+            uvcDetectionRequested = false
+        )
+        objectDetector.recoverFromTransientError()
+        val shouldEnableYolo = currentActiveMode == VisionMode.NAVIGATE &&
+            !_isEnrollmentActive &&
+            !mobilityCoordinator.isMobilityPaused &&
+            (!mobilityCoordinator.isMobilityAssistanceActive ||
+                mobilityPreferences.preferredSource.value == MobilityCameraSourcePreference.PHONE_CAMERA)
         invalidateMobilityPerception(
-            reEnable = (currentActiveMode == VisionMode.NAVIGATE && !_isEnrollmentActive),
+            reEnable = shouldEnableYolo,
             reason = "Binding CameraX production pipeline"
         )
         bindCameraInternal(
@@ -331,10 +408,70 @@ class CameraManager(
             isDiagnostic = false,
             enableObjectDetection = false
         )
+        updateHealthTickerState()
+        mobilityCoordinator.refreshMobilityCameraState()
+    }
+
+    override fun createDirectUvcPreviewView(context: Context): View {
+        return directUvcBridge.createPreviewView(context)
+    }
+
+    override fun detachDirectUvcPreviewView(view: View) {
+        directUvcBridge.detachPreviewView(view)
+    }
+
+    override fun startMobilityAssistance(
+        lifecycleOwner: LifecycleOwner,
+        surfaceProvider: Preview.SurfaceProvider?
+    ) {
+        currentLifecycleOwner = lifecycleOwner
+        if (surfaceProvider != null) {
+            currentSurfaceProvider = surfaceProvider
+        }
+        isDiagnosticSessionActive = false
+        diagnosticObjectDetectionRequested = false
+        isDiagnosticUvcDetectionRequested = false
+        isDirectUvcSelectedInDiagnostics = false
+        mobilityCoordinator.startMobilityAssistance()
+    }
+
+    override fun stopMobilityAssistance() {
+        mobilityCoordinator.stopMobilityAssistance()
+        currentLifecycleOwner = null
+        currentSurfaceProvider = null
+    }
+
+    override fun pauseMobilityAssistance() {
+        mobilityCoordinator.pauseMobilityAssistance()
+    }
+
+    override fun resumeMobilityAssistance() {
+        mobilityCoordinator.resumeMobilityAssistance()
+    }
+
+    override fun selectMobilityCameraSource(source: MobilityCameraSourcePreference) {
+        mobilityCoordinator.selectMobilityCameraSource(source)
+    }
+
+    override fun selectMobilityUvcDevice(deviceName: String) {
+        mobilityCoordinator.selectMobilityUvcDevice(deviceName)
+    }
+
+    override fun selectMobilityUvcResolution(resolution: UvcResolution) {
+        mobilityCoordinator.selectMobilityUvcResolution(resolution)
+    }
+
+    override fun retryMobilityCamera() {
+        mobilityCoordinator.retryMobilityCamera()
+    }
+
+    override fun requestMobilityUsbPermission(): Boolean {
+        return mobilityCoordinator.requestMobilityUsbPermission()
     }
 
     override fun startDiagnosticMonitoring() {
         usbMonitor.startMonitoring()
+        directUvcBridge.startMonitoring()
         if (!isCamera2CallbackRegistered) {
             try {
                 platformCamera2Manager?.registerAvailabilityCallback(camera2AvailabilityCallback, mainHandler)
@@ -344,13 +481,26 @@ class CameraManager(
             }
         }
         refreshCameraDiagnostics()
+        updateHealthTickerState()
     }
 
     override fun stopDiagnosticMonitoring() {
         invalidateMobilityPerception(reEnable = false, reason = "Diagnostic monitoring stopped")
         isDirectUvcSelectedInDiagnostics = false
+        isDiagnosticUvcDetectionRequested = false
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = false,
+            isDirectUvcSelected = false,
+            cameraXDetectionRequested = false,
+            uvcDetectionRequested = false
+        )
         stopDiagnosticPreview()
-        usbMonitor.stopMonitoring()
+        directUvcBridge.setFrameConsumer(null)
+        directUvcBridge.stopPreview()
+        if (!mobilityCoordinator.isMobilityAssistanceActive) {
+            directUvcBridge.stopMonitoring()
+            usbMonitor.stopMonitoring()
+        }
         if (isCamera2CallbackRegistered) {
             try {
                 platformCamera2Manager?.unregisterAvailabilityCallback(camera2AvailabilityCallback)
@@ -360,6 +510,54 @@ class CameraManager(
                 isCamera2CallbackRegistered = false
             }
         }
+        updateHealthTickerState()
+        refreshPerceptionHealth()
+    }
+
+    override fun refreshDiagnosticUvcDevices() {
+        directUvcBridge.refreshDevices()
+    }
+
+    override fun requestDiagnosticUsbPermission(): Boolean {
+        return directUvcBridge.requestUsbPermission()
+    }
+
+    override fun startDiagnosticUvcPreview(requestedResolution: UvcResolution) {
+        isDirectUvcSelectedInDiagnostics = true
+        isDiagnosticSessionActive = true
+        diagnosticSource = CameraSourceType.DIRECT_UVC
+        diagnosticObjectDetectionRequested = false
+        isDiagnosticUvcDetectionRequested = false
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = true,
+            isDirectUvcSelected = true,
+            cameraXDetectionRequested = false,
+            uvcDetectionRequested = false
+        )
+        invalidateMobilityPerception(reEnable = false, reason = "Starting diagnostic Direct UVC preview")
+        releaseCurrentBindingsOnly()
+        _state.value = CameraState.Idle
+        objectDetector.recoverFromTransientError()
+        directUvcBridge.startMonitoring()
+        directUvcBridge.startPreview(requestedResolution)
+        updateHealthTickerState()
+        refreshPerceptionHealth()
+    }
+
+    override fun selectDiagnosticUvcResolution(resolution: UvcResolution) {
+        directUvcBridge.selectResolution(resolution)
+    }
+
+    override fun retryDiagnosticUvcConnection() {
+        directUvcBridge.retryConnection()
+    }
+
+    override fun stopDiagnosticUvcPreview() {
+        isDiagnosticUvcDetectionRequested = false
+        directUvcBridge.setFrameConsumer(null)
+        invalidateMobilityPerception(reEnable = false, reason = "Diagnostic UVC preview stopped")
+        directUvcBridge.stopPreview()
+        updateHealthTickerState()
         refreshPerceptionHealth()
     }
 
@@ -403,11 +601,17 @@ class CameraManager(
         profile: CameraUseCaseProfile,
         enableObjectDetection: Boolean
     ) {
-        // Release previous UVC and CameraX active bindings cleanly before switching source or profile
+        // Enforce single active source: stop Direct UVC before binding any CameraX diagnostic source
+        if (source != CameraSourceType.DIRECT_UVC) {
+            isDiagnosticUvcDetectionRequested = false
+            directUvcBridge.setFrameConsumer(null)
+            directUvcBridge.stopPreview()
+        }
         isDirectUvcSelectedInDiagnostics = (source == CameraSourceType.DIRECT_UVC)
         val allowDetection = enableObjectDetection && profile != CameraUseCaseProfile.PREVIEW_ONLY
         invalidateMobilityPerception(reEnable = allowDetection, reason = "Starting diagnostic preview ($source)")
         releaseCurrentBindingsOnly()
+        objectDetector.recoverFromTransientError()
 
         isDiagnosticSessionActive = true
         diagnosticSource = source
@@ -437,13 +641,42 @@ class CameraManager(
             isDiagnostic = true,
             enableObjectDetection = diagnosticObjectDetectionRequested
         )
+        updateHealthTickerState()
         refreshPerceptionHealth()
     }
 
     override fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {
+        if (isDirectUvcSelectedInDiagnostics) {
+            val uvc = directUvcBridge.uvcState.value
+            val canRunUvc = enabled && uvc.sessionState.isLiveVideoActive && uvc.sessionGeneration > 0L
+            isDiagnosticUvcDetectionRequested = canRunUvc
+            mobilityCoordinator.setDiagnosticFlags(
+                isDiagnosticActive = true,
+                isDirectUvcSelected = true,
+                cameraXDetectionRequested = false,
+                uvcDetectionRequested = canRunUvc
+            )
+            objectDetector.recoverFromTransientError()
+            if (canRunUvc) {
+                directUvcBridge.setFrameConsumer { frame -> submitDirectUvcFrame(frame) }
+                attachDirectUvcSession(uvc.sessionGeneration, isStreaming = true, isDetectionEnabled = true)
+            } else {
+                directUvcBridge.setFrameConsumer(null)
+                attachDirectUvcSession(uvc.sessionGeneration, isStreaming = false, isDetectionEnabled = false)
+            }
+            updateHealthTickerState()
+            refreshPerceptionHealth()
+            return
+        }
         if (!isDiagnosticSessionActive) return
         val allowDetection = enabled && diagnosticProfile != CameraUseCaseProfile.PREVIEW_ONLY
         diagnosticObjectDetectionRequested = allowDetection
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = true,
+            isDirectUvcSelected = false,
+            cameraXDetectionRequested = allowDetection,
+            uvcDetectionRequested = false
+        )
 
         if (!allowDetection) {
             clearFrameAnalyzer()
@@ -457,6 +690,7 @@ class CameraManager(
         }
 
         // Advance analysis generation on every disable -> re-enable transition inside the same session
+        objectDetector.recoverFromTransientError()
         invalidateMobilityPerception(reEnable = true, reason = "Diagnostic object detection enabled", disableUvcRunner = false)
         val hasFreshFrames = frameDispatcher.diagnostics.value.receivedFrameCount > 0L
         if (_state.value is CameraState.Streaming && hasFreshFrames) {
@@ -477,7 +711,7 @@ class CameraManager(
     }
 
     override fun stopDiagnosticPreview() {
-        val preserveUvcSource = isDirectUvcSelectedInDiagnostics && lastDirectUvcState.sessionState.isConnectingOrActive
+        val preserveUvcSource = isDirectUvcSelectedInDiagnostics && directUvcBridge.uvcState.value.sessionState.isConnectingOrActive
         if (!preserveUvcSource) {
             invalidateMobilityPerception(reEnable = false, reason = "Diagnostic preview stopped")
         } else {
@@ -490,6 +724,12 @@ class CameraManager(
         diagnosticSource = if (preserveUvcSource) CameraSourceType.DIRECT_UVC else CameraSourceType.PHONE_BACK
         diagnosticExternalCameraId = null
         diagnosticProfile = CameraUseCaseProfile.FULL_THREE_USE_CASES
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = preserveUvcSource,
+            isDirectUvcSelected = preserveUvcSource,
+            cameraXDetectionRequested = false,
+            uvcDetectionRequested = isDiagnosticUvcDetectionRequested
+        )
         if (wasDiagnostic) {
             if (preserveUvcSource) {
                 camera = null
@@ -656,7 +896,6 @@ class CameraManager(
                 } else {
                     when (currentActiveMode) {
                         VisionMode.NAVIGATE -> {
-                            pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
                             yoloAnalyzer.invalidateGeneration(reEnable = true, reason = "NAVIGATE CameraX session bound")
                             setFrameAnalyzer(yoloAnalyzer)
                             speechController?.announceMode(VisionMode.NAVIGATE)
@@ -948,6 +1187,8 @@ class CameraManager(
 
     override fun pauseCamera() {
         try {
+            directUvcBridge.setFrameConsumer(null)
+            directUvcBridge.stopPreview()
             releaseCurrentBindingsOnly()
             _state.value = CameraState.Paused
             _activeSessionInfo.value = _activeSessionInfo.value.copy(
@@ -955,6 +1196,8 @@ class CameraManager(
                 isExternalActive = false
             )
             invalidateMobilityPerception(reEnable = false, reason = "Camera paused")
+            updateHealthTickerState()
+            mobilityCoordinator.refreshMobilityCameraState()
             Log.d(TAG, "Camera paused.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pause camera", e)
@@ -962,10 +1205,14 @@ class CameraManager(
     }
 
     override fun stopCamera() {
+        directUvcBridge.setFrameConsumer(null)
+        directUvcBridge.stopPreview()
         unbindCamera()
         currentLifecycleOwner = null
         _state.value = CameraState.Idle
         invalidateMobilityPerception(reEnable = false, reason = "Camera stopped")
+        updateHealthTickerState()
+        mobilityCoordinator.refreshMobilityCameraState()
     }
 
     override fun setFrameAnalyzer(analyzer: FrameAnalyzer) {
@@ -990,45 +1237,32 @@ class CameraManager(
         isStreaming: Boolean,
         isDetectionEnabled: Boolean
     ) {
-        val normalizedSessionId = if (isStreaming && sessionId > 0L) sessionId else 0L
-        val active = isStreaming && isDetectionEnabled && normalizedSessionId > 0L
-        val changed = normalizedSessionId != lastAttachedUvcSessionId || active != lastAttachedUvcDetectionEnabled
+        val active = isStreaming && isDetectionEnabled && sessionId > 0L
         if (active && (camera != null || _state.value is CameraState.Streaming || _state.value is CameraState.Initializing)) {
             releaseCurrentBindingsOnly()
         }
-        if (changed) {
-            lastAttachedUvcSessionId = normalizedSessionId
-            lastAttachedUvcDetectionEnabled = active
-            if (active) {
-                pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
-            }
-            val newGen = yoloAnalyzer.invalidateGeneration(
-                reEnable = active,
-                reason = if (active) {
-                    "Direct UVC object detection active (session=$normalizedSessionId)"
-                } else {
-                    "Direct UVC object detection inactive"
-                }
-            )
-            uvcAnalysisRunner.configure(
-                sessionId = normalizedSessionId,
-                isEnabled = active,
-                resetDetectionsOnStop = false,
-                explicitAnalysisGeneration = newGen
-            )
-            refreshPerceptionHealth()
-        }
+        mobilityCoordinator.attachDirectUvcSession(
+            sessionId = sessionId,
+            isStreaming = isStreaming,
+            isDetectionEnabled = isDetectionEnabled
+        )
     }
 
     override fun syncDirectUvcDiagnosticState(
         selectedSource: CameraSourceType,
         uvcState: UvcDiagnosticState
     ) {
-        lastDirectUvcState = uvcState
         val selectingUvc = selectedSource == CameraSourceType.DIRECT_UVC
         isDirectUvcSelectedInDiagnostics = selectingUvc
+        mobilityCoordinator.setDiagnosticFlags(
+            isDiagnosticActive = isDiagnosticSessionActive,
+            isDirectUvcSelected = selectingUvc,
+            cameraXDetectionRequested = diagnosticObjectDetectionRequested,
+            uvcDetectionRequested = isDiagnosticUvcDetectionRequested
+        )
         if (selectingUvc) {
             diagnosticSource = CameraSourceType.DIRECT_UVC
+            val metrics = mobilityCoordinator.uvcPipelineMetrics.value
             _activeSessionInfo.value = ActiveCameraSessionInfo(
                 selectedSource = CameraSourceType.DIRECT_UVC,
                 requestedCameraId = uvcState.activeDevice?.identityKey,
@@ -1041,8 +1275,8 @@ class CameraManager(
                 useCaseProfile = diagnosticProfile,
                 isExternalActive = uvcState.sessionState.isLiveVideoActive,
                 isDisconnected = uvcState.sessionState == UvcSessionState.DISCONNECTED,
-                isDiagnosticObjectDetectionEnabled = lastAttachedUvcDetectionEnabled,
-                awaitingFreshFrameForDetection = lastAttachedUvcDetectionEnabled &&
+                isDiagnosticObjectDetectionEnabled = metrics.isEnabled,
+                awaitingFreshFrameForDetection = metrics.isEnabled &&
                     uvcState.sessionState == UvcSessionState.WAITING_FOR_FIRST_FRAME,
                 lastError = uvcState.lastError
             )
@@ -1055,7 +1289,7 @@ class CameraManager(
     }
 
     override fun submitDirectUvcFrame(frame: CameraFrame) {
-        uvcAnalysisRunner.submit(frame)
+        mobilityCoordinator.submitDirectUvcFrame(frame)
     }
 
     fun setTargetAnalysisFps(fps: Double) {
@@ -1106,6 +1340,7 @@ class CameraManager(
 
     override fun onModeChanged(newMode: VisionMode, previousMode: VisionMode) {
         currentActiveMode = newMode
+        mobilityCoordinator.onModeChanged(newMode, _isEnrollmentActive)
         if (_isEnrollmentActive) {
             Log.d(TAG, "onModeChanged ignored for active frame analyzer while face enrollment is in progress.")
             return
@@ -1118,29 +1353,28 @@ class CameraManager(
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
-                pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
-                invalidateMobilityPerception(reEnable = true, reason = "Switched to NAVIGATE mode")
-                setFrameAnalyzer(yoloAnalyzer)
-                if (_state.value is CameraState.Streaming) {
-                    speechController?.announceMode(VisionMode.NAVIGATE)
+                val enableNavYolo = !mobilityCoordinator.isMobilityPaused &&
+                    mobilityPreferences.preferredSource.value == MobilityCameraSourcePreference.PHONE_CAMERA
+                if (enableNavYolo) {
+                    setFrameAnalyzer(yoloAnalyzer)
+                    if (_state.value is CameraState.Streaming) {
+                        speechController?.announceMode(VisionMode.NAVIGATE)
+                    }
                 }
             }
             VisionMode.READ -> {
-                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to READ")
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 readCoordinator.activate()
                 setFrameAnalyzer(readCoordinator.frameAnalyzer)
             }
             VisionMode.PEOPLE -> {
-                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to PEOPLE")
                 readCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 peopleCoordinator.activate()
                 setFrameAnalyzer(peopleCoordinator.frameAnalyzer)
             }
             VisionMode.CURRENCY -> {
-                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to CURRENCY")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.activate()
@@ -1148,7 +1382,6 @@ class CameraManager(
             }
             else -> {
                 clearFrameAnalyzer()
-                invalidateMobilityPerception(reEnable = false, reason = "Exited NAVIGATE to $newMode")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
@@ -1163,91 +1396,32 @@ class CameraManager(
         }
     }
 
+    private fun updateHealthTickerState() {
+        val shouldRun = mobilityCoordinator.isHealthTickerNeeded || isDiagnosticSessionActive
+        if (shouldRun && !isHealthTickerScheduled) {
+            isHealthTickerScheduled = true
+            mainHandler.removeCallbacks(healthTickerRunnable)
+            mainHandler.postDelayed(healthTickerRunnable, HEALTH_TICKER_INTERVAL_MS)
+        } else if (!shouldRun && isHealthTickerScheduled) {
+            isHealthTickerScheduled = false
+            mainHandler.removeCallbacks(healthTickerRunnable)
+        }
+    }
+
     private fun invalidateMobilityPerception(
         reEnable: Boolean,
         reason: String?,
         disableUvcRunner: Boolean = true
     ) {
-        if (reEnable) {
-            pipelineActivatedElapsedMs = SystemClock.elapsedRealtime()
-        }
-        val newGen = yoloAnalyzer.invalidateGeneration(reEnable = reEnable, reason = reason)
-        if (disableUvcRunner) {
-            lastAttachedUvcSessionId = 0L
-            lastAttachedUvcDetectionEnabled = false
-            uvcAnalysisRunner.configure(
-                sessionId = 0L,
-                isEnabled = false,
-                resetDetectionsOnStop = false,
-                explicitAnalysisGeneration = newGen
-            )
-        }
-        refreshPerceptionHealth()
+        mobilityCoordinator.invalidateMobilityPerception(
+            reEnable = reEnable,
+            reason = reason,
+            disableUvcRunner = disableUvcRunner
+        )
     }
 
     override fun refreshPerceptionHealth() {
-        val yolo = yoloAnalyzer.yoloState.value
-        val uvc = lastDirectUvcState
-        val isUvcPath = isDirectUvcSelectedInDiagnostics || lastAttachedUvcSessionId > 0L
-
-        val input = if (isUvcPath) {
-            val isEnabled = lastAttachedUvcDetectionEnabled
-            val isInitializing = uvc.sessionState == UvcSessionState.WAITING_USB_PERMISSION ||
-                uvc.sessionState == UvcSessionState.CONNECTING ||
-                uvc.sessionState == UvcSessionState.WAITING_FOR_FIRST_FRAME
-            val isAvailable = uvc.sessionState == UvcSessionState.STREAMING && !uvc.isStreamStalled
-            val unavailableReason = uvc.lastError
-                ?: if (uvc.isStreamStalled) "Direct UVC frame stream stalled" else uvc.statusMessage
-            PerceptionHealthInput(
-                isPipelineEnabled = isEnabled,
-                isCameraInitializing = isInitializing,
-                isCameraAvailable = isAvailable,
-                cameraUnavailableReason = unavailableReason,
-                detectorState = objectDetector.state.value,
-                analysisGeneration = yolo.analysisGeneration,
-                sessionActivatedElapsedMs = pipelineActivatedElapsedMs,
-                lastFrameElapsedMs = uvc.frameMetadata.lastValidFrameElapsedMs,
-                lastValidInferenceElapsedMs = yolo.lastValidInferenceElapsedMs.takeIf { it > 0L },
-                lastInferenceDurationMs = yolo.inferenceTimeMs,
-                consecutiveInferenceErrors = yolo.consecutiveErrors,
-                latestInferenceError = yolo.diagnosticDetails,
-                lastDetectionCount = yolo.detections.size,
-                nowElapsedMs = SystemClock.elapsedRealtime()
-            )
-        } else {
-            val camState = _state.value
-            val frameDiag = frameDispatcher.diagnostics.value
-            val isEnabled = when {
-                isDiagnosticSessionActive -> diagnosticObjectDetectionRequested
-                _isEnrollmentActive -> false
-                else -> currentActiveMode == VisionMode.NAVIGATE
-            }
-            val unavailableReason = when (camState) {
-                is CameraState.Error -> camState.message
-                is CameraState.PermissionRequired -> "Camera permission required"
-                is CameraState.Paused -> "Camera paused"
-                is CameraState.Idle -> "Camera stopped"
-                CameraState.Initializing -> "Camera initializing"
-                CameraState.Streaming -> null
-            }
-            PerceptionHealthInput(
-                isPipelineEnabled = isEnabled,
-                isCameraInitializing = camState is CameraState.Initializing,
-                isCameraAvailable = camState is CameraState.Streaming,
-                cameraUnavailableReason = unavailableReason,
-                detectorState = objectDetector.state.value,
-                analysisGeneration = yolo.analysisGeneration,
-                sessionActivatedElapsedMs = pipelineActivatedElapsedMs,
-                lastFrameElapsedMs = frameDiag.lastFrameElapsedMs.takeIf { it > 0L },
-                lastValidInferenceElapsedMs = yolo.lastValidInferenceElapsedMs.takeIf { it > 0L },
-                lastInferenceDurationMs = yolo.inferenceTimeMs,
-                consecutiveInferenceErrors = yolo.consecutiveErrors,
-                latestInferenceError = yolo.diagnosticDetails,
-                lastDetectionCount = yolo.detections.size,
-                nowElapsedMs = SystemClock.elapsedRealtime()
-            )
-        }
-        _perceptionHealth.value = PerceptionHealthEvaluator.evaluate(input)
+        mobilityCoordinator.refreshPerceptionHealth()
     }
 
     override fun buildDiagnosticReport(): String {
@@ -1257,11 +1431,15 @@ class CameraManager(
         val session = _activeSessionInfo.value
         val frameDiag = frameDispatcher.diagnostics.value
         val feasibility = _externalFeasibilityState.value
-        val uvc = lastDirectUvcState
-        val uvcMetrics = uvcAnalysisRunner.metrics.value
+        val uvc = directUvcBridge.uvcState.value
+        val uvcMetrics = mobilityCoordinator.uvcPipelineMetrics.value
         val yolo = yoloAnalyzer.yoloState.value
-        val health = _perceptionHealth.value
-        val isUvcActiveSource = isDirectUvcSelectedInDiagnostics || session.selectedSource == CameraSourceType.DIRECT_UVC
+        val health = perceptionHealth.value
+        val isUvcActiveSource = isDirectUvcSelectedInDiagnostics ||
+            session.selectedSource == CameraSourceType.DIRECT_UVC ||
+            (!isDiagnosticSessionActive &&
+                currentActiveMode == VisionMode.NAVIGATE &&
+                mobilityPreferences.preferredSource.value == MobilityCameraSourcePreference.USB_WEBCAM)
 
         return buildString {
             appendLine("=== VisionEye USB & Camera Feasibility Report ===")
@@ -1350,14 +1528,20 @@ class CameraManager(
                 appendLine("  droppedOrSkipped=${frameDiag.droppedOrSkippedFrameCount}")
                 appendLine("  processingMs=${frameDiag.lastProcessingDurationMs} frameAgeMs=${frameDiag.frameAgeMs?.toString() ?: "Unavailable"}")
             }
+            appendLine()
+            append(directUvcBridge.formatDiagnosticReportSection(uvcMetrics))
         }
     }
 
     fun release() {
+        isHealthTickerScheduled = false
+        mainHandler.removeCallbacks(healthTickerRunnable)
         invalidateMobilityPerception(reEnable = false, reason = "CameraManager released")
-        uvcAnalysisRunner.shutdown()
+        mobilityCoordinator.release()
         stopDiagnosticMonitoring()
-        stopCamera()
+        stopMobilityAssistance()
+        directUvcBridge.stopMonitoring()
+        managerScope.cancel()
         objectDetector.close()
         readCoordinator.release()
         currencyCoordinator.release()
@@ -1371,5 +1555,6 @@ class CameraManager(
 
     companion object {
         private const val TAG = "VisionEyeCameraManager"
+        private const val HEALTH_TICKER_INTERVAL_MS = 500L
     }
 }

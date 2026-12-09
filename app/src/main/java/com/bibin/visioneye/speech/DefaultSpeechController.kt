@@ -363,12 +363,20 @@ class DefaultSpeechController(
     }
 
     override fun stopForSource(source: SpeechSource) {
+        stopForSourceExcludingSession(source, preservedSessionId = null)
+    }
+
+    override fun stopForSourceExcludingSession(
+        source: SpeechSource,
+        preservedSessionId: String?
+    ) {
         val notifications = mutableListOf<ListenerNotification>()
         synchronized(lock) {
             val allowCancelSafety = source == SpeechSource.SOS
             cancelPendingMatchingLocked(
                 predicate = {
                     it.source == source &&
+                        (preservedSessionId == null || it.sessionId != preservedSessionId) &&
                         (allowCancelSafety || it.priority < SpeechPriority.IMMEDIATE_SAFETY)
                 },
                 notifications = notifications
@@ -376,6 +384,7 @@ class DefaultSpeechController(
             val current = activeUtterance
             if (current != null &&
                 current.entry.event.source == source &&
+                (preservedSessionId == null || current.entry.event.sessionId != preservedSessionId) &&
                 (allowCancelSafety || current.entry.event.priority < SpeechPriority.IMMEDIATE_SAFETY)
             ) {
                 cancelActiveLocked(current, notifications)

@@ -141,6 +141,13 @@ interface ObjectDetector : AutoCloseable {
     fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection>
 
     /**
+     * Resets a transient [DetectorState.InferenceError] back to [DetectorState.Ready]
+     * when the caller switches camera sources or restarts a fresh perception session,
+     * provided the underlying interpreter remains valid.
+     */
+    fun recoverFromTransientError() {}
+
+    /**
      * Releases native interpreter memory and execution delegates.
      */
     override fun close()
