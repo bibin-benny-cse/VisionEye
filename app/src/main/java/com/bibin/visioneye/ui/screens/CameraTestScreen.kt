@@ -63,7 +63,6 @@ import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
 import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
-import com.bibin.visioneye.camera.uvc.DirectUvcBridgeFactory
 import com.bibin.visioneye.camera.uvc.UvcCapabilityResolver
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
 import com.bibin.visioneye.camera.uvc.UvcResolution
@@ -90,11 +89,9 @@ fun CameraTestScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
-    val directUvcBridge = remember(context) { DirectUvcBridgeFactory.create(context) }
 
     val cameraState by cameraController.state.collectAsState()
     val frameDiagnostics by cameraController.diagnostics.collectAsState()
@@ -104,7 +101,7 @@ fun CameraTestScreen(
     val hardwareSnapshot by cameraController.cameraHardwareSnapshot.collectAsState()
     val activeSession by cameraController.activeSessionInfo.collectAsState()
     val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
-    val uvcState by directUvcBridge.uvcState.collectAsState()
+    val uvcState by cameraController.uvcState.collectAsState()
     val uvcInferenceMetrics by cameraController.uvcPipelineMetrics.collectAsState()
 
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
@@ -119,7 +116,7 @@ fun CameraTestScreen(
     }
 
     LaunchedEffect(usbDiagnostics.lastUpdatedAtMs) {
-        directUvcBridge.refreshDevices()
+        cameraController.refreshDiagnosticUvcDevices()
     }
 
     LaunchedEffect(selectedSource, uvcState) {
@@ -139,27 +136,7 @@ fun CameraTestScreen(
             enableObjectDetection
         ) {
             enableObjectDetection = false
-        }
-        val activeUvcInference = selectedSource == CameraSourceType.DIRECT_UVC &&
-            enableObjectDetection &&
-            uvcState.sessionState.isLiveVideoActive &&
-            uvcState.sessionGeneration > 0L
-        if (activeUvcInference) {
-            cameraController.attachDirectUvcSession(
-                sessionId = uvcState.sessionGeneration,
-                isStreaming = true,
-                isDetectionEnabled = true
-            )
-            directUvcBridge.setFrameConsumer { frame ->
-                cameraController.submitDirectUvcFrame(frame)
-            }
-        } else {
-            directUvcBridge.setFrameConsumer(null)
-            cameraController.attachDirectUvcSession(
-                sessionId = uvcState.sessionGeneration,
-                isStreaming = false,
-                isDetectionEnabled = false
-            )
+            cameraController.setDiagnosticObjectDetectionEnabled(false)
         }
     }
 
@@ -186,7 +163,7 @@ fun CameraTestScreen(
         hasCameraPermission = granted
         if (granted) {
             cameraController.refreshCameraDiagnostics()
-            directUvcBridge.refreshDevices()
+            cameraController.refreshDiagnosticUvcDevices()
         }
     }
 
@@ -196,17 +173,15 @@ fun CameraTestScreen(
             return
         }
         if (sourceOverride == CameraSourceType.DIRECT_UVC) {
-            // Enforce single active camera source: stop CameraX before starting Direct UVC
+            // Enforce single active camera source via centralized CameraController
             enableObjectDetection = false
             cameraController.stopDiagnosticPreview()
-            directUvcBridge.startPreview(selectedUvcResolution)
+            cameraController.startDiagnosticUvcPreview(selectedUvcResolution)
             return
         }
 
         // Stop Direct UVC before binding any CameraX source
-        directUvcBridge.setFrameConsumer(null)
-        cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
-        directUvcBridge.stopPreview()
+        cameraController.stopDiagnosticUvcPreview()
         val targetExtId = if (sourceOverride == CameraSourceType.EXTERNAL_USB) {
             selectedExternalId ?: hardwareSnapshot.externalCameraXIds.firstOrNull()
         } else {
@@ -224,29 +199,23 @@ fun CameraTestScreen(
 
     fun exitScreen() {
         enableObjectDetection = false
-        directUvcBridge.setFrameConsumer(null)
-        cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
-        directUvcBridge.stopMonitoring()
+        cameraController.setDiagnosticObjectDetectionEnabled(false)
         cameraController.stopDiagnosticMonitoring()
         onBack()
     }
 
     DisposableEffect(lifecycleOwner) {
         cameraController.startDiagnosticMonitoring()
-        directUvcBridge.startMonitoring()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
-                directUvcBridge.refreshDevices()
+                cameraController.refreshDiagnosticUvcDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            directUvcBridge.setFrameConsumer(null)
-            cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
-            directUvcBridge.stopMonitoring()
             cameraController.stopDiagnosticMonitoring()
         }
     }
@@ -277,7 +246,7 @@ fun CameraTestScreen(
                 reportCopied = false
                 hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
-                directUvcBridge.refreshDevices()
+                cameraController.refreshDiagnosticUvcDevices()
             }
         )
 
@@ -350,9 +319,9 @@ fun CameraTestScreen(
                     if (cameraState is CameraState.Streaming || cameraState is CameraState.Initializing) {
                         cameraController.stopDiagnosticPreview()
                     }
-                    directUvcBridge.refreshDevices()
+                    cameraController.refreshDiagnosticUvcDevices()
                 } else {
-                    directUvcBridge.stopPreview()
+                    cameraController.stopDiagnosticUvcPreview()
                     if (cameraState is CameraState.Streaming || cameraState is CameraState.Initializing) {
                         cameraController.stopDiagnosticPreview()
                     }
@@ -370,7 +339,7 @@ fun CameraTestScreen(
                 if (selectedSource == CameraSourceType.DIRECT_UVC &&
                     uvcState.sessionState.isConnectingOrActive
                 ) {
-                    directUvcBridge.selectResolution(newRes)
+                    cameraController.selectDiagnosticUvcResolution(newRes)
                 }
             }
         )
@@ -404,7 +373,7 @@ fun CameraTestScreen(
                     text = "Request UVC USB permission",
                     subtitle = uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "Tap when webcam is attached via OTG",
                     iconType = VisionIconType.RETRY,
-                    onClick = { directUvcBridge.requestUsbPermission() }
+                    onClick = { cameraController.requestDiagnosticUsbPermission() }
                 )
             }
 
@@ -415,7 +384,7 @@ fun CameraTestScreen(
                     text = "Retry UVC connection",
                     subtitle = "Re-check USB device, permission, and open UVC stream",
                     iconType = VisionIconType.RETRY,
-                    onClick = { directUvcBridge.retryConnection() }
+                    onClick = { cameraController.retryDiagnosticUvcConnection() }
                 )
             }
 
@@ -424,10 +393,9 @@ fun CameraTestScreen(
                 iconType = VisionIconType.BACK,
                 onClick = {
                     enableObjectDetection = false
-                    directUvcBridge.setFrameConsumer(null)
-                    cameraController.attachDirectUvcSession(0L, isStreaming = false, isDetectionEnabled = false)
+                    cameraController.setDiagnosticObjectDetectionEnabled(false)
                     cameraController.stopDiagnosticPreview()
-                    directUvcBridge.stopPreview()
+                    cameraController.stopDiagnosticUvcPreview()
                 }
             )
         }
@@ -474,6 +442,16 @@ fun CameraTestScreen(
                             maxWidth to (maxWidth / streamAspect)
                         }
 
+                        var diagnosticUvcViewRef by remember { mutableStateOf<android.view.View?>(null) }
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                diagnosticUvcViewRef?.let { view ->
+                                    cameraController.detachDirectUvcPreviewView(view)
+                                }
+                                diagnosticUvcViewRef = null
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .size(fittedW, fittedH)
@@ -481,7 +459,11 @@ fun CameraTestScreen(
                         ) {
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
-                                factory = { ctx -> directUvcBridge.createPreviewView(ctx) }
+                                factory = { ctx ->
+                                    cameraController.createDirectUvcPreviewView(ctx).also {
+                                        diagnosticUvcViewRef = it
+                                    }
+                                }
                             )
                         }
 
@@ -614,9 +596,7 @@ fun CameraTestScreen(
                     onClick = {
                         val next = !enableObjectDetection
                         enableObjectDetection = next
-                        if (selectedSource != CameraSourceType.DIRECT_UVC) {
-                            cameraController.setDiagnosticObjectDetectionEnabled(next)
-                        }
+                        cameraController.setDiagnosticObjectDetectionEnabled(next)
                     }
                 )
             }
@@ -634,7 +614,7 @@ fun CameraTestScreen(
                 },
                 message = uvcState.lastError ?: uvcState.statusMessage,
                 retryLabel = "Retry UVC connection",
-                onRetry = { directUvcBridge.retryConnection() }
+                onRetry = { cameraController.retryDiagnosticUvcConnection() }
             )
         } else if (cameraState is CameraState.Error || activeSession.isDisconnected) {
             val errMsg = (cameraState as? CameraState.Error)?.message
@@ -671,8 +651,6 @@ fun CameraTestScreen(
             onClick = {
                 val report = buildString {
                     append(cameraController.buildDiagnosticReport())
-                    appendLine()
-                    append(directUvcBridge.formatDiagnosticReportSection(uvcInferenceMetrics))
                     appendLine("  yoloEnabled=$enableObjectDetection status=${yoloState.statusMessage} detections=${yoloState.detections.size}")
                 }
                 clipboardManager.setText(AnnotatedString(report))

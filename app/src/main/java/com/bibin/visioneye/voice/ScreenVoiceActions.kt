@@ -1,6 +1,8 @@
 package com.bibin.visioneye.voice
 
+import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.camera.CameraController
+import com.bibin.visioneye.camera.source.MobilityCameraSourcePreference
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.emergency.EmergencyContact
@@ -203,14 +205,90 @@ object ScreenVoiceActions {
                         aliases = listOf("Status", "Obstacle status"),
                         description = "Report current obstacle detection status",
                         onExecute = {
+                            val health = cameraController.perceptionHealth.value
+                            val mobility = cameraController.mobilityCameraState.value
                             val yolo = cameraController.yoloState.value
-                            val count = yolo.detections.size
-                            val msg = if (count > 0) {
-                                "$count object(s) detected in forward path."
-                            } else {
-                                "Path clear. Scanning forward for obstacles."
+                            val msg = when {
+                                mobility.isPaused -> "Obstacle detection is paused."
+                                health.state == PerceptionHealthState.UNAVAILABLE ||
+                                    health.state == PerceptionHealthState.ERROR ||
+                                    health.state == PerceptionHealthState.STALE ->
+                                    "Obstacle detection unavailable. ${health.reason}"
+                                yolo.detections.isNotEmpty() ->
+                                    "${yolo.detections.size} object(s) currently detected."
+                                else -> "Obstacle detection active using ${mobility.preferredSource.displayLabel}."
                             }
                             VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_mobility_pause",
+                        screenContext = screenContext,
+                        visibleLabel = "PAUSE ASSISTANCE",
+                        canonicalCommand = "Pause assistance",
+                        aliases = listOf("Pause", "Pause detection"),
+                        description = "Pause obstacle detection and camera streaming",
+                        onExecute = {
+                            cameraController.pauseMobilityAssistance()
+                            VoiceActionResult.Success("Obstacle detection paused.")
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_mobility_resume",
+                        screenContext = screenContext,
+                        visibleLabel = "RESUME ASSISTANCE",
+                        canonicalCommand = "Resume assistance",
+                        aliases = listOf("Resume", "Resume detection"),
+                        description = "Resume obstacle detection",
+                        onExecute = {
+                            cameraController.resumeMobilityAssistance()
+                            VoiceActionResult.Success("Resuming obstacle detection.")
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_mobility_phone",
+                        screenContext = screenContext,
+                        visibleLabel = "USE PHONE CAMERA",
+                        canonicalCommand = "Use phone camera",
+                        aliases = listOf("Phone camera", "Switch to phone camera"),
+                        description = "Switch obstacle detection to built-in phone camera",
+                        onExecute = {
+                            cameraController.selectMobilityCameraSource(MobilityCameraSourcePreference.PHONE_CAMERA)
+                            VoiceActionResult.Success("Switched to phone camera.")
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_mobility_usb",
+                        screenContext = screenContext,
+                        visibleLabel = "USE USB WEBCAM",
+                        canonicalCommand = "Use USB webcam",
+                        aliases = listOf("USB webcam", "Switch to USB webcam"),
+                        description = "Switch obstacle detection to external USB webcam",
+                        onExecute = {
+                            cameraController.selectMobilityCameraSource(MobilityCameraSourcePreference.USB_WEBCAM)
+                            VoiceActionResult.Success("Switched to USB webcam.")
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_mobility_retry",
+                        screenContext = screenContext,
+                        visibleLabel = "RETRY USB WEBCAM",
+                        canonicalCommand = "Retry USB webcam",
+                        aliases = listOf("Retry camera", "Reconnect webcam"),
+                        description = "Retry external USB webcam connection",
+                        onExecute = {
+                            cameraController.retryMobilityCamera()
+                            VoiceActionResult.Success("Retrying camera connection.")
                         }
                     )
                 )

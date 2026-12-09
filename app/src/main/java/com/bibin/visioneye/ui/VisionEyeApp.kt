@@ -51,7 +51,7 @@ fun VisionEyeApp(
     fun navigateHome() {
         cameraController.stopPersonEnrollment()
         cameraController.stopDiagnosticPreview()
-        cameraController.stopCamera()
+        cameraController.stopMobilityAssistance()
         navigationController.deactivate()
         emergencyController.deactivate()
         isEnrollingPerson = false
