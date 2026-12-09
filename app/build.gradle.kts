@@ -24,6 +24,10 @@ android {
             optimization {
                 enable = false
             }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
     compileOptions {
@@ -82,10 +86,12 @@ dependencies {
     // Google ML Kit Face Detection (On-device face & head-pose detection for PEOPLE mode)
     implementation(libs.mlkit.face.detection)
 
+    // Direct UVC acquisition for external USB webcams (arm64-v8a / armeabi-v7a / x86 / x86_64, 16KB aligned)
+    implementation(libs.android.usb.camera)
+    implementation(libs.android.usb.uvc)
+
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
-    debugImplementation(libs.android.usb.camera)
-    debugImplementation(libs.android.usb.uvc)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

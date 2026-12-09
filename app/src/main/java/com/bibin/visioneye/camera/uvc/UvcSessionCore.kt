@@ -233,6 +233,7 @@ object UvcSessionPolicy {
     fun applyDeviceRefresh(
         current: UvcDiagnosticState,
         detectedDevice: UvcUsbDeviceIdentity?,
+        availableDevices: List<UvcUsbDeviceIdentity> = listOfNotNull(detectedDevice),
         hasUsbPermission: Boolean,
         hasCameraPermission: Boolean
     ): UvcDiagnosticState {
@@ -252,6 +253,7 @@ object UvcSessionPolicy {
             }
             return clearedCapabilities.copy(
                 activeDevice = null,
+                availableDevices = availableDevices,
                 hasUsbPermission = false,
                 negotiatedResolution = null,
                 negotiatedTransportFormat = "Not negotiated",
@@ -279,6 +281,7 @@ object UvcSessionPolicy {
         ) {
             return current.copy(
                 activeDevice = detectedDevice,
+                availableDevices = availableDevices,
                 hasUsbPermission = hasUsbPermission,
                 supportedResolutions = baseSupported,
                 capabilitiesDiscoveredForHardwareKey = baseCapKey,
@@ -310,6 +313,7 @@ object UvcSessionPolicy {
         return current.copy(
             sessionState = nextSession,
             activeDevice = detectedDevice,
+            availableDevices = availableDevices,
             hasUsbPermission = hasUsbPermission,
             requestedResolution = baseRequested,
             negotiatedResolution = if (nextSession.isLiveVideoActive) current.negotiatedResolution else null,

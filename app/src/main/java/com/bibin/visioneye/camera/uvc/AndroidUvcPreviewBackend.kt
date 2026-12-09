@@ -37,9 +37,9 @@ fun createPlatformDirectUvcBridge(context: Context): DirectUvcBridge {
 }
 
 /**
- * Debug-only UVC feasibility backend built on com.github.ernestp.AndroidUSBCamera:libausbc:3.6.0.
+ * Production Direct UVC acquisition backend built on com.github.ernestp.AndroidUSBCamera:libausbc:3.6.0.
  *
- * Isolates UVC acquisition, keeps phone/CameraX pipelines untouched, disables microphone capture
+ * Isolates UVC acquisition, keeps phone/CameraX pipelines separate, disables microphone capture
  * ([CameraRequest.AudioSource.NONE]), prefers 640x480 MJPEG initially, discovers device-supported
  * resolutions dynamically, validates raw decoded frames, and guards every callback with per-session
  * generation tracking plus monotonic first-frame and stall watchdogs.
@@ -549,12 +549,14 @@ private class AndroidUvcPreviewBackend(
     }
 
     override fun createPreviewView(context: Context): View {
+        previewTextureView?.surfaceTextureListener = null
         val view = AspectRatioTextureView(context).apply {
             alpha = if (_uvcState.value.sessionState.isLiveVideoActive) 1f else 0f
         }
         view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 runSerializedOnMain {
+                    if (previewTextureView !== view) return@runSerializedOnMain
                     isSurfaceReady = true
                     if (wantPreview && activeCamera?.isCameraOpened() != true && !isOpeningSession) {
                         val selected = findSelectedUvcDevice()
@@ -570,15 +572,19 @@ private class AndroidUvcPreviewBackend(
             }
 
             override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                activeCamera?.setRenderSize(width, height)
+                if (previewTextureView === view) {
+                    activeCamera?.setRenderSize(width, height)
+                }
             }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                 runSerializedOnMain {
-                    isSurfaceReady = false
-                    isOpeningSession = false
-                    if (activeCamera != null) {
-                        closeActiveCameraInternal()
+                    if (previewTextureView === view) {
+                        isSurfaceReady = false
+                        isOpeningSession = false
+                        if (activeCamera != null) {
+                            closeActiveCameraInternal()
+                        }
                     }
                 }
                 return true
@@ -589,6 +595,19 @@ private class AndroidUvcPreviewBackend(
         previewTextureView = view
         isSurfaceReady = view.isAvailable
         return view
+    }
+
+    override fun detachPreviewView(view: View) {
+        runSerializedOnMain {
+            if (previewTextureView === view) {
+                view.surfaceTextureListener = null
+                previewTextureView = null
+                isSurfaceReady = false
+                if (activeCamera != null) {
+                    closeActiveCameraInternal()
+                }
+            }
+        }
     }
 
     override fun startMonitoring() {
@@ -657,6 +676,52 @@ private class AndroidUvcPreviewBackend(
     override fun refreshDevices() {
         runSerializedOnMain {
             refreshDevicesInternal()
+        }
+    }
+
+    override fun selectUvcDevice(deviceName: String) {
+        runSerializedOnMain {
+            val allPairs = scanUvcDevicesFromUsbManager()
+            val match = allPairs.firstOrNull { it.second.deviceName == deviceName }
+            if (match == null) {
+                refreshDevicesInternal()
+                return@runSerializedOnMain
+            }
+            val (device, identity) = match
+            if (activeDeviceIdentity?.sameDeviceNodeAs(identity) == true) {
+                return@runSerializedOnMain
+            }
+            val wasWantPreview = wantPreview || _uvcState.value.sessionState.isConnectingOrActive
+            stopWatchdog()
+            wantPreview = false
+            isOpeningSession = false
+            closeActiveCameraInternal()
+            clearCtrlBlockOnly()
+            resetFrameCounters()
+            setPreviewSurfaceVisible(false)
+            activeDevice = device
+            activeDeviceIdentity = identity
+            val hasPerm = safeHasUsbPermission(device)
+            _uvcState.update { current ->
+                UvcSessionPolicy.applyDeviceRefresh(
+                    current = current.copy(sessionState = UvcSessionState.IDLE),
+                    detectedDevice = identity,
+                    availableDevices = allPairs.map { it.second },
+                    hasUsbPermission = hasPerm,
+                    hasCameraPermission = hasCameraPermission()
+                )
+            }
+            if (wasWantPreview) {
+                startPreviewInternal(pendingResolution)
+            }
+        }
+    }
+
+    override fun setRequestedResolution(resolution: UvcResolution) {
+        if (resolution.width <= 0 || resolution.height <= 0) return
+        runSerializedOnMain {
+            pendingResolution = resolution
+            _uvcState.update { it.copy(requestedResolution = resolution) }
         }
     }
 
@@ -751,7 +816,9 @@ private class AndroidUvcPreviewBackend(
             closeActiveCameraInternal()
             resetFrameCounters()
             setPreviewSurfaceVisible(false)
-            val selected = findSelectedUvcDevice()
+            val allPairs = scanUvcDevicesFromUsbManager()
+            val available = allPairs.map { it.second }
+            val selected = selectFromPairs(allPairs)
             val hasPerm = selected?.first?.let { safeHasUsbPermission(it) } ?: false
             _uvcState.update { current ->
                 UvcSessionPolicy.applyDeviceRefresh(
@@ -764,6 +831,7 @@ private class AndroidUvcPreviewBackend(
                         lastError = null
                     ),
                     detectedDevice = selected?.second,
+                    availableDevices = available,
                     hasUsbPermission = hasPerm,
                     hasCameraPermission = hasCameraPermission()
                 ).let { updated ->
@@ -1005,7 +1073,9 @@ private class AndroidUvcPreviewBackend(
     }
 
     private fun refreshDevicesInternal() {
-        val selected = findSelectedUvcDevice()
+        val allPairs = scanUvcDevicesFromUsbManager()
+        val available = allPairs.map { it.second }
+        val selected = selectFromPairs(allPairs)
         if (selected == null) {
             if (activeDevice != null || wantPreview || _uvcState.value.sessionState.isConnectingOrActive) {
                 handleTrackedDeviceDetached(activeDeviceIdentity?.displayName ?: "unknown")
@@ -1018,6 +1088,7 @@ private class AndroidUvcPreviewBackend(
                 UvcSessionPolicy.applyDeviceRefresh(
                     current = current,
                     detectedDevice = null,
+                    availableDevices = available,
                     hasUsbPermission = false,
                     hasCameraPermission = hasCameraPermission()
                 )
@@ -1040,6 +1111,7 @@ private class AndroidUvcPreviewBackend(
             UvcSessionPolicy.applyDeviceRefresh(
                 current = current,
                 detectedDevice = identity,
+                availableDevices = available,
                 hasUsbPermission = hasPerm,
                 hasCameraPermission = hasCameraPermission()
             )
@@ -1047,6 +1119,7 @@ private class AndroidUvcPreviewBackend(
     }
 
     private fun handleTrackedDeviceDetached(label: String) {
+        val remaining = scanUvcDevicesFromUsbManager().map { it.second }
         stopWatchdog()
         wantPreview = false
         isOpeningSession = false
@@ -1060,6 +1133,7 @@ private class AndroidUvcPreviewBackend(
             current.copy(
                 sessionState = UvcSessionState.DISCONNECTED,
                 activeDevice = null,
+                availableDevices = remaining,
                 hasUsbPermission = false,
                 negotiatedResolution = null,
                 negotiatedTransportFormat = "Not negotiated",
@@ -1142,7 +1216,12 @@ private class AndroidUvcPreviewBackend(
     }
 
     private fun findSelectedUvcDevice(): Pair<UsbDevice, UvcUsbDeviceIdentity>? {
-        val pairs = scanUvcDevicesFromUsbManager()
+        return selectFromPairs(scanUvcDevicesFromUsbManager())
+    }
+
+    private fun selectFromPairs(
+        pairs: List<Pair<UsbDevice, UvcUsbDeviceIdentity>>
+    ): Pair<UsbDevice, UvcUsbDeviceIdentity>? {
         if (pairs.isEmpty()) return null
         val preferred = UvcDeviceSelectionPolicy.selectPreferredUvcDevice(
             candidates = pairs.map { it.second },

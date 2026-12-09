@@ -17,7 +17,8 @@
         android:required="false" />
     <uses-feature
         android:name="android.hardware.usb.host"
-        android:required="false" />
+        android:required="false"
+        tools:replace="android:required" />
 
     <queries>
         <intent>

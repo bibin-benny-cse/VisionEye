@@ -125,6 +125,7 @@ data class UvcDiagnosticState(
     val sessionState: UvcSessionState = UvcSessionState.IDLE,
     val sessionGeneration: Long = 0L,
     val activeDevice: UvcUsbDeviceIdentity? = null,
+    val availableDevices: List<UvcUsbDeviceIdentity> = emptyList(),
     val hasUsbPermission: Boolean = false,
     val requestedResolution: UvcResolution = UvcResolution.DEFAULT_CONSERVATIVE,
     val negotiatedResolution: UvcResolution? = null,
@@ -166,12 +167,15 @@ interface DirectUvcBridge {
     val uvcState: StateFlow<UvcDiagnosticState>
 
     fun createPreviewView(context: Context): View
+    fun detachPreviewView(view: View) {}
     fun startMonitoring()
     fun stopMonitoring()
     fun refreshDevices()
+    fun selectUvcDevice(deviceName: String) {}
     fun requestUsbPermission(): Boolean
     fun startPreview(requestedResolution: UvcResolution = UvcResolution.DEFAULT_CONSERVATIVE)
     fun selectResolution(resolution: UvcResolution)
+    fun setRequestedResolution(resolution: UvcResolution) {}
     fun retryConnection()
     fun stopPreview()
     fun setFrameConsumer(consumer: ((CameraFrame) -> Unit)?)
