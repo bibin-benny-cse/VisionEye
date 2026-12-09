@@ -27,6 +27,7 @@ class UvcCameraFrame(
 
     private var frameData: ByteArray? = data
     private val released = AtomicBoolean(false)
+    private var borrowedReusableBuffers = false
 
     override val metadata: CameraFrameMetadata = CameraFrameMetadata(
         source = CameraFrameSource.DIRECT_UVC,
@@ -51,18 +52,30 @@ class UvcCameraFrame(
     override fun toBitmap(): Bitmap {
         check(!released.get()) { "Cannot convert UvcCameraFrame after release()." }
         val bytes = frameData ?: error("UVC frame buffer already released.")
+        val poolToUse = if (!borrowedReusableBuffers && reusableBuffers?.beginBorrow() == true) {
+            borrowedReusableBuffers = true
+            reusableBuffers
+        } else if (borrowedReusableBuffers) {
+            reusableBuffers
+        } else {
+            null
+        }
         return UvcPixelConverter.toBitmap(
             data = bytes,
             width = metadata.width,
             height = metadata.height,
             format = decodedFormat,
-            buffers = reusableBuffers
+            buffers = poolToUse
         )
     }
 
     override fun release() {
         if (released.compareAndSet(false, true)) {
             frameData = null
+            if (borrowedReusableBuffers) {
+                borrowedReusableBuffers = false
+                reusableBuffers?.endBorrow()
+            }
         }
     }
 }

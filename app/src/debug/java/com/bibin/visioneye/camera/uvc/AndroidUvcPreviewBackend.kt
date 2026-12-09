@@ -598,6 +598,7 @@ private class AndroidUvcPreviewBackend(
                 return@runSerializedOnMain
             }
             try {
+                uvcConversionBuffers.resetForNewSession()
                 val client = MultiCameraClient(appContext, deviceConnectCallback)
                 client.openDebug(false)
                 client.register()
@@ -789,6 +790,7 @@ private class AndroidUvcPreviewBackend(
         }
         if (!isMonitoring) {
             try {
+                uvcConversionBuffers.resetForNewSession()
                 val client = MultiCameraClient(appContext, deviceConnectCallback)
                 client.openDebug(false)
                 client.register()

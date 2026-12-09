@@ -4,14 +4,40 @@ import android.graphics.Bitmap
 import com.bibin.visioneye.camera.uvc.UvcDecodedPixelFormat
 
 /**
- * Reusable pixel/bitmap scratchpad owned strictly by a single background inference worker
- * to eliminate per-frame heap thrashing during UVC -> Bitmap conversion.
+ * Reusable pixel/bitmap scratchpad owned by the background conversion/inference path.
+ *
+ * Uses synchronized borrow/retire tracking so [requestRelease] never recycles a [Bitmap]
+ * while a background worker still holds a frame created from this pool.
  */
 class UvcReusableConversionBuffers {
+    private val bufferLock = Any()
     private var argbPixels: IntArray? = null
     private var reusableBitmap: Bitmap? = null
+    private var activeBorrowCount: Int = 0
+    private var retireRequested: Boolean = false
 
-    fun acquireArgbBuffer(pixelCount: Int): IntArray {
+    fun beginBorrow(): Boolean = synchronized(bufferLock) {
+        if (retireRequested) return false
+        activeBorrowCount += 1
+        return true
+    }
+
+    fun endBorrow() {
+        val bitmapToRecycle: Bitmap?
+        synchronized(bufferLock) {
+            if (activeBorrowCount > 0) {
+                activeBorrowCount -= 1
+            }
+            bitmapToRecycle = if (retireRequested && activeBorrowCount == 0) {
+                releaseStorageLocked()
+            } else {
+                null
+            }
+        }
+        recycleBitmapSafely(bitmapToRecycle)
+    }
+
+    fun acquireArgbBuffer(pixelCount: Int): IntArray = synchronized(bufferLock) {
         val current = argbPixels
         if (current != null && current.size >= pixelCount) {
             return current
@@ -20,22 +46,54 @@ class UvcReusableConversionBuffers {
     }
 
     fun acquireBitmap(width: Int, height: Int): Bitmap {
-        val current = reusableBitmap
-        if (current != null && !current.isRecycled && current.width == width && current.height == height) {
-            return current
+        val oldBitmapToRecycle: Bitmap?
+        val result: Bitmap
+        synchronized(bufferLock) {
+            val current = reusableBitmap
+            if (current != null && !current.isRecycled && current.width == width && current.height == height) {
+                return current
+            }
+            oldBitmapToRecycle = current
+            result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            reusableBitmap = result
         }
-        current?.recycle()
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-            reusableBitmap = it
+        recycleBitmapSafely(oldBitmapToRecycle)
+        return result
+    }
+
+    /**
+     * Marks pooled buffers for release. If a worker currently borrows the bitmap, actual
+     * recycling is deferred until [endBorrow] brings the borrow count to zero.
+     */
+    fun release() {
+        val bitmapToRecycle: Bitmap?
+        synchronized(bufferLock) {
+            retireRequested = true
+            bitmapToRecycle = if (activeBorrowCount == 0) {
+                releaseStorageLocked()
+            } else {
+                null
+            }
+        }
+        recycleBitmapSafely(bitmapToRecycle)
+    }
+
+    fun resetForNewSession() {
+        synchronized(bufferLock) {
+            retireRequested = false
         }
     }
 
-    fun release() {
+    private fun releaseStorageLocked(): Bitmap? {
         argbPixels = null
         val bmp = reusableBitmap
         reusableBitmap = null
-        if (bmp != null && !bmp.isRecycled) {
-            bmp.recycle()
+        return bmp
+    }
+
+    private fun recycleBitmapSafely(bitmap: Bitmap?) {
+        if (bitmap != null && !bitmap.isRecycled) {
+            bitmap.recycle()
         }
     }
 }
@@ -45,13 +103,18 @@ class UvcReusableConversionBuffers {
  */
 data class UvcPixelValidation(
     val isValid: Boolean,
-    val expectedMinByteCount: Long,
+    val expectedExactByteCount: Long,
     val failureReason: String? = null
-)
+) {
+    val expectedMinByteCount: Long
+        get() = expectedExactByteCount
+}
 
 /**
  * Pure pixel-format validator and BT.601 NV21 / RGBA to ARGB_8888 converter without intermediate
  * JPEG compression/decompression.
+ *
+ * Enforces exact tightly packed buffer lengths (no unmodeled row-stride padding guessing).
  */
 object UvcPixelConverter {
 
@@ -74,7 +137,7 @@ object UvcPixelConverter {
         if (format == UvcDecodedPixelFormat.NV21 && (width % 2 != 0 || height % 2 != 0)) {
             return UvcPixelValidation(
                 isValid = false,
-                expectedMinByteCount = 0L,
+                expectedExactByteCount = 0L,
                 failureReason = "NV21 requires even width/height (got ${width}x${height})"
             )
         }
@@ -84,14 +147,15 @@ object UvcPixelConverter {
             UvcDecodedPixelFormat.RGBA -> pixelCount * 4L
             UvcDecodedPixelFormat.UNKNOWN -> 0L
         }
-        if (byteCount <= 0 || byteCount.toLong() < expected) {
+        if (byteCount <= 0 || byteCount.toLong() != expected) {
+            val relation = if (byteCount.toLong() < expected) "Truncated" else "Oversized/ambiguous"
             return UvcPixelValidation(
                 isValid = false,
-                expectedMinByteCount = expected,
-                failureReason = "Truncated ${format.label} buffer (${byteCount}B < expected ${expected}B)"
+                expectedExactByteCount = expected,
+                failureReason = "$relation ${format.label} buffer (${byteCount}B != expected ${expected}B)"
             )
         }
-        return UvcPixelValidation(isValid = true, expectedMinByteCount = expected)
+        return UvcPixelValidation(isValid = true, expectedExactByteCount = expected)
     }
 
     /**

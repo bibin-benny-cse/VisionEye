@@ -23,6 +23,7 @@ data class FrameProcessingTimings(
  */
 data class BoundedPipelineMetrics(
     val activeSessionId: Long = 0L,
+    val analysisGeneration: Long = 0L,
     val isEnabled: Boolean = false,
     val admittedAnalysisCount: Long = 0L,
     val completedInferenceCount: Long = 0L,
@@ -40,27 +41,38 @@ data class BoundedPipelineMetrics(
  * Bounded latest-frame inference coordinator for push-based camera streams (such as Direct UVC).
  *
  * Guarantees:
+ * - Separate monotonically increasing [analysisGeneration] invalidates in-flight results even on
+ *   rapid disable -> re-enable toggles inside the same camera [sessionId].
  * - At most one frame executing on [executor] at any time.
  * - At most one pending latest frame waiting when [executor] is busy.
  * - Outdated pending frames are replaced and immediately released (`frame.release()`).
- * - Preserves ~5 FPS target via [FrameScheduler] without assuming the device can always sustain it.
- * - Rejects stale frames and suppresses stale results across session ID changes or disablement.
+ * - Executor rejection cleans up both the rejected frame and any orphaned pending frame.
+ * - `LatestFrameAnalysisRunner.lock` is NEVER held while running conversion, TFLite inference, or
+ *   external callbacks.
  */
 class LatestFrameAnalysisRunner(
     private val executor: Executor,
     private val scheduler: FrameScheduler = FrameScheduler(targetFps = 5.0),
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
-    private val onSessionReset: () -> Unit = {},
-    private val onAnalyzeFrame: (frame: CameraFrame, shouldPublishResult: () -> Boolean) -> FrameProcessingTimings
+    private val onSessionReset: (newAnalysisGeneration: Long) -> Unit = {},
+    private val onAnalyzeFrame: (
+        frame: CameraFrame,
+        analysisGeneration: Long,
+        isGenerationCurrent: () -> Boolean
+    ) -> FrameProcessingTimings
 ) {
     private val lock = Any()
     private val _metrics = MutableStateFlow(BoundedPipelineMetrics())
     val metrics: StateFlow<BoundedPipelineMetrics> = _metrics.asStateFlow()
 
     private var currentSessionId: Long = 0L
+    private var currentAnalysisGeneration: Long = 1L
     private var enabled: Boolean = false
+    private var isShutdown: Boolean = false
     private var isWorkerRunning: Boolean = false
     private var pendingFrame: CameraFrame? = null
+    private var pendingFrameGeneration: Long = 0L
+    private var activeWorkerGeneration: Long = 0L
 
     private var admittedCount: Long = 0L
     private var completedCount: Long = 0L
@@ -75,57 +87,106 @@ class LatestFrameAnalysisRunner(
     private var lastFrameAgeMs: Long? = null
     private var lastErrorMsg: String? = null
 
+    fun currentAnalysisGeneration(): Long = synchronized(lock) {
+        currentAnalysisGeneration
+    }
+
     /**
-     * Activates or stops inference admission for [sessionId]. Changing session or disabling
-     * immediately releases any queued frame and resets scheduler/metric state.
+     * Activates, re-arms, or stops inference admission for [sessionId].
+     *
+     * Every change in activation state or camera session increments [currentAnalysisGeneration]
+     * so stale queued frames, in-flight detections, errors, and old metrics are strictly rejected.
+     * Passing explicit [explicitAnalysisGeneration] lets a parent coordinator share one unified
+     * generation counter across CameraX and Direct UVC.
      */
-    fun configure(sessionId: Long, isEnabled: Boolean, resetDetectionsOnStop: Boolean = true) {
+    fun configure(
+        sessionId: Long,
+        isEnabled: Boolean,
+        resetDetectionsOnStop: Boolean = true,
+        explicitAnalysisGeneration: Long? = null
+    ): Long {
         val frameToRelease: CameraFrame?
+        val newGeneration: Long
         val shouldCallReset: Boolean
         synchronized(lock) {
+            val effectiveEnabled = isEnabled && !isShutdown
             val sessionChanged = sessionId != currentSessionId
-            val stateChanged = isEnabled != enabled
-            if (!sessionChanged && !stateChanged) return
+            val stateChanged = effectiveEnabled != enabled
+            val explicitGenChanged = explicitAnalysisGeneration != null &&
+                explicitAnalysisGeneration != currentAnalysisGeneration
+            if (!sessionChanged && !stateChanged && !explicitGenChanged) {
+                return currentAnalysisGeneration
+            }
 
+            newGeneration = explicitAnalysisGeneration ?: (currentAnalysisGeneration + 1L)
+            currentAnalysisGeneration = newGeneration
             currentSessionId = sessionId
-            enabled = isEnabled
+            enabled = effectiveEnabled
+
             frameToRelease = pendingFrame
             pendingFrame = null
-            if (sessionChanged || !isEnabled) {
-                scheduler.reset()
-                admittedCount = 0L
-                completedCount = 0L
-                droppedCount = 0L
-                lastAdmittedAtMs = 0L
-                lastCompletedAtMs = 0L
-                admittedFps = 0.0
-                completedFps = 0.0
-                lastConversionMs = 0L
-                lastInferenceMs = 0L
-                lastTotalMs = 0L
-                lastFrameAgeMs = null
-                lastErrorMsg = null
+            pendingFrameGeneration = 0L
+
+            scheduler.reset()
+            admittedCount = 0L
+            completedCount = 0L
+            droppedCount = 0L
+            lastAdmittedAtMs = 0L
+            lastCompletedAtMs = 0L
+            admittedFps = 0.0
+            completedFps = 0.0
+            lastConversionMs = 0L
+            lastInferenceMs = 0L
+            lastTotalMs = 0L
+            lastFrameAgeMs = null
+            lastErrorMsg = null
+            if (!isWorkerRunning) {
+                scheduler.onAnalysisComplete()
             }
-            shouldCallReset = resetDetectionsOnStop && (!isEnabled || sessionChanged)
+
+            shouldCallReset = resetDetectionsOnStop && (!effectiveEnabled || sessionChanged || stateChanged)
             emitMetricsLocked()
         }
         frameToRelease?.release()
         if (shouldCallReset) {
-            onSessionReset()
+            onSessionReset(newGeneration)
         }
+        return newGeneration
+    }
+
+    /**
+     * Shuts down frame admission permanently, releasing any pending frame.
+     */
+    fun shutdown() {
+        val frameToRelease: CameraFrame?
+        val gen: Long
+        synchronized(lock) {
+            isShutdown = true
+            enabled = false
+            currentAnalysisGeneration += 1L
+            gen = currentAnalysisGeneration
+            frameToRelease = pendingFrame
+            pendingFrame = null
+            pendingFrameGeneration = 0L
+            scheduler.reset()
+            emitMetricsLocked()
+        }
+        frameToRelease?.release()
+        onSessionReset(gen)
     }
 
     /**
      * Non-blocking O(1) submission from the camera callback thread.
-     * Ownership of [frame] transfers cleanly to this runner, which guarantees [CameraFrame.release].
+     * Transfers sole ownership of [frame] to this runner, guaranteeing [CameraFrame.release].
      */
     fun submit(frame: CameraFrame) {
         var frameToReleaseNow: CameraFrame? = null
         var frameToDispatch: CameraFrame? = null
         var dispatchSessionId = 0L
+        var dispatchAnalysisGen = 0L
 
         synchronized(lock) {
-            if (!enabled || frame.metadata.sessionId != currentSessionId) {
+            if (isShutdown || !enabled || frame.metadata.sessionId != currentSessionId) {
                 frameToReleaseNow = frame
             } else if (isWorkerRunning) {
                 frameToReleaseNow = pendingFrame
@@ -133,6 +194,7 @@ class LatestFrameAnalysisRunner(
                     droppedCount += 1L
                 }
                 pendingFrame = frame
+                pendingFrameGeneration = currentAnalysisGeneration
                 emitMetricsLocked()
             } else {
                 val now = clockMs()
@@ -141,6 +203,8 @@ class LatestFrameAnalysisRunner(
                     isWorkerRunning = true
                     frameToDispatch = frame
                     dispatchSessionId = currentSessionId
+                    dispatchAnalysisGen = currentAnalysisGeneration
+                    activeWorkerGeneration = dispatchAnalysisGen
                     emitMetricsLocked()
                 } else {
                     droppedCount += 1L
@@ -152,45 +216,78 @@ class LatestFrameAnalysisRunner(
 
         frameToReleaseNow?.release()
         val dispatch = frameToDispatch ?: return
-        dispatchOnExecutor(dispatch, dispatchSessionId)
+        dispatchOnExecutor(dispatch, dispatchSessionId, dispatchAnalysisGen)
     }
 
-    private fun dispatchOnExecutor(frame: CameraFrame, expectedSessionId: Long) {
+    private fun dispatchOnExecutor(
+        frame: CameraFrame,
+        expectedSessionId: Long,
+        expectedAnalysisGen: Long
+    ) {
         try {
             executor.execute {
-                executeWorker(frame, expectedSessionId)
+                executeWorker(frame, expectedSessionId, expectedAnalysisGen)
             }
         } catch (t: Throwable) {
             frame.release()
+            val orphanedPending: CameraFrame?
             synchronized(lock) {
-                scheduler.onAnalysisComplete()
+                orphanedPending = pendingFrame
+                pendingFrame = null
+                pendingFrameGeneration = 0L
+                if (orphanedPending != null) {
+                    droppedCount += 1L
+                }
+                if (expectedAnalysisGen == currentAnalysisGeneration) {
+                    scheduler.onAnalysisComplete()
+                    lastErrorMsg = t.localizedMessage ?: t.javaClass.simpleName
+                }
                 isWorkerRunning = false
-                lastErrorMsg = t.localizedMessage ?: t.javaClass.simpleName
+                activeWorkerGeneration = 0L
                 emitMetricsLocked()
             }
+            orphanedPending?.release()
         }
     }
 
-    private fun executeWorker(initialFrame: CameraFrame, initialSessionId: Long) {
+    private fun executeWorker(
+        initialFrame: CameraFrame,
+        initialSessionId: Long,
+        initialAnalysisGen: Long
+    ) {
         var currentFrame: CameraFrame? = initialFrame
         var expectedSessionId = initialSessionId
+        var expectedAnalysisGen = initialAnalysisGen
 
         while (currentFrame != null) {
             val frame = currentFrame
             try {
                 val stillValid = synchronized(lock) {
-                    enabled && frame.metadata.sessionId == currentSessionId && expectedSessionId == currentSessionId
+                    !isShutdown &&
+                        enabled &&
+                        frame.metadata.sessionId == currentSessionId &&
+                        expectedSessionId == currentSessionId &&
+                        expectedAnalysisGen == currentAnalysisGeneration
                 }
                 if (stillValid) {
-                    val timings = onAnalyzeFrame(frame) {
+                    val timings = onAnalyzeFrame(frame, expectedAnalysisGen) {
                         synchronized(lock) {
-                            enabled && frame.metadata.sessionId == currentSessionId && expectedSessionId == currentSessionId
+                            !isShutdown &&
+                                enabled &&
+                                frame.metadata.sessionId == currentSessionId &&
+                                expectedSessionId == currentSessionId &&
+                                expectedAnalysisGen == currentAnalysisGeneration
                         }
                     }
                     val completionMs = clockMs()
                     val frameAge = (completionMs - frame.metadata.arrivalElapsedMs).coerceAtLeast(0L)
                     synchronized(lock) {
-                        if (enabled && frame.metadata.sessionId == currentSessionId) {
+                        // Reject stale completion metrics and errors if generation changed mid-flight
+                        if (!isShutdown &&
+                            enabled &&
+                            frame.metadata.sessionId == currentSessionId &&
+                            expectedAnalysisGen == currentAnalysisGeneration
+                        ) {
                             if (timings.published) {
                                 recordCompletedLocked(completionMs)
                                 lastConversionMs = timings.conversionDurationMs
@@ -206,7 +303,12 @@ class LatestFrameAnalysisRunner(
                 }
             } catch (t: Throwable) {
                 synchronized(lock) {
-                    lastErrorMsg = t.localizedMessage ?: t.javaClass.simpleName
+                    if (!isShutdown &&
+                        enabled &&
+                        expectedAnalysisGen == currentAnalysisGeneration
+                    ) {
+                        lastErrorMsg = t.localizedMessage ?: t.javaClass.simpleName
+                    }
                 }
             } finally {
                 frame.release()
@@ -217,20 +319,31 @@ class LatestFrameAnalysisRunner(
             synchronized(lock) {
                 scheduler.onAnalysisComplete()
                 val queued = pendingFrame
+                val queuedGen = pendingFrameGeneration
                 pendingFrame = null
+                pendingFrameGeneration = 0L
                 if (queued != null) {
                     val now = clockMs()
-                    if (enabled && queued.metadata.sessionId == currentSessionId && scheduler.shouldProcess(now)) {
+                    if (!isShutdown &&
+                        enabled &&
+                        queued.metadata.sessionId == currentSessionId &&
+                        queuedGen == currentAnalysisGeneration &&
+                        scheduler.shouldProcess(now)
+                    ) {
                         recordAdmittedLocked(now)
                         nextFrameToRun = queued
                         expectedSessionId = currentSessionId
+                        expectedAnalysisGen = queuedGen
+                        activeWorkerGeneration = queuedGen
                     } else {
                         droppedCount += 1L
                         nextFrameToRelease = queued
                         isWorkerRunning = false
+                        activeWorkerGeneration = 0L
                     }
                 } else {
                     isWorkerRunning = false
+                    activeWorkerGeneration = 0L
                 }
                 emitMetricsLocked()
             }
@@ -266,6 +379,7 @@ class LatestFrameAnalysisRunner(
     private fun emitMetricsLocked() {
         _metrics.value = BoundedPipelineMetrics(
             activeSessionId = currentSessionId,
+            analysisGeneration = currentAnalysisGeneration,
             isEnabled = enabled,
             admittedAnalysisCount = admittedCount,
             completedInferenceCount = completedCount,

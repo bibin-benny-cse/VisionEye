@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 data class FrameAnalysisDiagnostics(
     val timestampMs: Long = 0L,
+    val lastFrameElapsedMs: Long = 0L,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val analyzedFrameCount: Long = 0L,
@@ -56,12 +57,25 @@ fun interface CommonFrameAnalyzer {
 }
 
 /**
+ * Generation-aware [CommonFrameAnalyzer] used by [FrameAnalysisDispatcher] so CameraX frames
+ * capture the active analysis generation at admission time and pass it through the same
+ * atomic commit boundary as Direct UVC frames.
+ */
+interface GenerationAwareFrameAnalyzer : CommonFrameAnalyzer {
+    fun analyzeFrameWithGeneration(
+        frame: CameraFrame,
+        capturedGeneration: Long
+    ): com.bibin.visioneye.camera.frame.FrameProcessingTimings
+}
+
+/**
  * Central CameraX [ImageAnalysis.Analyzer] that measures incoming camera frame delivery,
  * throttles downstream work via [FrameScheduler], delegates admitted frames to registered
  * [FrameAnalyzer]s, and safely closes every [ImageProxy] in a finally block.
  */
 class FrameAnalysisDispatcher(
-    val scheduler: FrameScheduler = FrameScheduler(targetFps = 5.0)
+    val scheduler: FrameScheduler = FrameScheduler(targetFps = 5.0),
+    var activeGenerationProvider: (() -> Long)? = null
 ) : ImageAnalysis.Analyzer {
 
     private val analyzers = CopyOnWriteArrayList<FrameAnalyzer>()
@@ -109,6 +123,7 @@ class FrameAnalysisDispatcher(
     }
 
     override fun analyze(imageProxy: ImageProxy) {
+        val arrivalElapsedMs = SystemClock.elapsedRealtime()
         try {
             val now = SystemClock.uptimeMillis()
             val width = imageProxy.width
@@ -127,23 +142,38 @@ class FrameAnalysisDispatcher(
 
             if (scheduler.shouldProcess(now)) {
                 val processingStart = SystemClock.uptimeMillis()
+                val admittedGeneration = activeGenerationProvider?.invoke() ?: 0L
                 try {
                     if (analyzers.isNotEmpty()) {
                         for (analyzer in analyzers) {
                             try {
-                                analyzer.analyze(imageProxy)
+                                if (analyzer is GenerationAwareFrameAnalyzer) {
+                                    val frame = com.bibin.visioneye.camera.frame.CameraXFrameAdapter(
+                                        imageProxy = imageProxy,
+                                        sessionId = admittedGeneration,
+                                        arrivalElapsedMs = arrivalElapsedMs,
+                                        closeProxyOnRelease = false
+                                    )
+                                    try {
+                                        analyzer.analyzeFrameWithGeneration(frame, admittedGeneration)
+                                    } finally {
+                                        frame.release()
+                                    }
+                                } else {
+                                    analyzer.analyze(imageProxy)
+                                }
                             } catch (t: Throwable) {
                                 Log.e(TAG, "Frame analyzer threw an exception during processing", t)
                             }
                         }
                     }
                     lastDurationMs = (SystemClock.uptimeMillis() - processingStart).coerceAtLeast(0L)
-                    recordProcessedDiagnostics(width, height, now, totalReceived, frameAge)
+                    recordProcessedDiagnostics(width, height, now, arrivalElapsedMs, totalReceived, frameAge)
                 } finally {
                     scheduler.onAnalysisComplete()
                 }
             } else {
-                publishSkippedDiagnostics(width, height, now, totalReceived, frameAge)
+                publishSkippedDiagnostics(width, height, now, arrivalElapsedMs, totalReceived, frameAge)
             }
         } finally {
             // CRITICAL: Guaranteed closure on ALL execution paths (scheduled, skipped, or failed)
@@ -177,6 +207,7 @@ class FrameAnalysisDispatcher(
         width: Int,
         height: Int,
         currentTimeMs: Long,
+        arrivalElapsedMs: Long,
         totalReceived: Long,
         frameAgeMs: Long?
     ) {
@@ -198,6 +229,7 @@ class FrameAnalysisDispatcher(
         val dropped = (totalReceived - totalAnalyzed).coerceAtLeast(0L)
         _diagnostics.value = FrameAnalysisDiagnostics(
             timestampMs = currentTimeMs,
+            lastFrameElapsedMs = arrivalElapsedMs,
             imageWidth = width,
             imageHeight = height,
             analyzedFrameCount = totalAnalyzed,
@@ -215,6 +247,7 @@ class FrameAnalysisDispatcher(
         width: Int,
         height: Int,
         currentTimeMs: Long,
+        arrivalElapsedMs: Long,
         totalReceived: Long,
         frameAgeMs: Long?
     ) {
@@ -222,6 +255,7 @@ class FrameAnalysisDispatcher(
         val dropped = (totalReceived - totalAnalyzed).coerceAtLeast(0L)
         _diagnostics.value = _diagnostics.value.copy(
             timestampMs = currentTimeMs,
+            lastFrameElapsedMs = arrivalElapsedMs,
             imageWidth = width,
             imageHeight = height,
             receivedFrameCount = totalReceived,
