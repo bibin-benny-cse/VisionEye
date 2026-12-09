@@ -99,8 +99,9 @@ To guarantee bounded `<1 ms` lifecycle invalidation on mode switches, toggles, p
 
 ## 6. Mode 1 Engineering Roadmap (`M1.1` – `M1.9`)
 
-1. **M1.1 (Current)**: Mobility Perception Foundation & Inference Lifecycle Hardening (`analysisGeneration`, `commitLock`, bounded executor/buffer safety, monotonic cooldowns, `PerceptionHealth`, unified diagnostics).
-2. **M1.2**: On-Device Benchmarking & Thermal/Sustained Performance Profiling (latency histograms across 640x480 vs 720p, CPU/NNAPI/XNNPACK delegate evaluation).
+1. **M1.1 (Completed — unverified on device)**: Mobility Perception Foundation & Inference Lifecycle Hardening (`analysisGeneration`, `commitLock`, bounded executor/buffer safety, monotonic cooldowns, `PerceptionHealth`, unified diagnostics).
+2. **M1.2 (Current)**: Production External Webcam Integration (centralized `MobilitySessionCoordinator`, persisted preference store, Direct UVC in normal `NAVIGATE` mode, pause/resume, disconnect/reconnect recovery, main build promotion).
+3. **M1.3 (Next)**: On-Device Benchmarking & Thermal/Sustained Performance Profiling (latency histograms across 640x480 vs 720p, CPU/NNAPI/XNNPACK delegate evaluation).
 3. **M1.3**: Calibrated Spatial Zones, Bounding-Box Grounding & Proximity Estimation (monocular ground-plane heuristics + threshold tuning with real indoor/outdoor datasets).
 4. **M1.4**: Walkable-Path & Curb/Drop-Off Hazard Analysis (lightweight segmentation/free-space feasibility on device budget).
 5. **M1.5**: Depth Sensor / Monocular Relative Depth Fusion (`SensorFusionCoordinator` integration without inflating frame latency).
