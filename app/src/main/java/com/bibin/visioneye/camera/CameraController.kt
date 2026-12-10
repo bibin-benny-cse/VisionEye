@@ -11,7 +11,8 @@ import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
 import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.frame.CameraFrame
-import com.bibin.visioneye.camera.source.MobilityCameraSourcePreference
+import com.bibin.visioneye.camera.source.ActiveCameraConsumer
+import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
 import com.bibin.visioneye.camera.uvc.UvcResolution
@@ -50,41 +51,43 @@ data class ActiveCameraSessionInfo(
 )
 
 /**
- * High-level user-facing state for Obstacle Detection ([VisionMode.NAVIGATE]) acquisition
- * across Phone Camera (CameraX) and USB Webcam (Direct UVC).
+ * User-facing lifecycle states shared across all global camera consumers.
  */
-enum class MobilityCameraStatus(val label: String) {
-    IDLE("Ready"),
+enum class CameraSessionLifecycleState(val userStatusMessage: String) {
+    IDLE("Camera off"),
     INITIALIZING("Starting camera"),
-    WAITING_USB_PERMISSION("Waiting for USB permission"),
-    PERMISSION_REQUIRED("Permission needed"),
-    WAITING_FOR_FRAMES("Waiting for frames"),
-    STREAMING("Camera streaming"),
-    PAUSED("Paused"),
+    WAITING_FOR_PERMISSION("Waiting for permission"),
+    WAITING_FOR_FRAMES("Waiting for camera"),
+    ACTIVE("Assistance active"),
+    PAUSED("Assistance paused"),
+    UNSUPPORTED_SOURCE("This mode does not support the selected camera yet. Return Home to use the phone camera."),
     UNAVAILABLE("Camera unavailable"),
-    ERROR("Camera error")
+    ERROR("Camera unavailable")
 }
 
 /**
- * Snapshot of the user's persisted mobility camera preference alongside the live acquisition state.
+ * Authoritative snapshot of the global camera preference, active consumer, and acquisition state.
  */
-data class MobilityCameraUiState(
-    val preferredSource: MobilityCameraSourcePreference = MobilityCameraSourcePreference.PHONE_CAMERA,
-    val activeSource: MobilityCameraSourcePreference? = null,
-    val status: MobilityCameraStatus = MobilityCameraStatus.IDLE,
-    val statusMessage: String = "Ready",
-    val isPaused: Boolean = false,
+data class GlobalCameraState(
+    val selectedSource: GlobalCameraSource = GlobalCameraSource.PHONE_CAMERA,
+    val activeSource: GlobalCameraSource? = null,
+    val activeConsumer: ActiveCameraConsumer = ActiveCameraConsumer.NONE,
+    val lifecycleState: CameraSessionLifecycleState = CameraSessionLifecycleState.IDLE,
+    val userStatusMessage: String = CameraSessionLifecycleState.IDLE.userStatusMessage,
+    val isPausedByUser: Boolean = false,
     val isUsbWebcamAttached: Boolean = false,
     val attachedWebcamName: String? = null,
     val availableWebcams: List<UvcUsbDeviceIdentity> = emptyList(),
     val hasCameraPermission: Boolean = true,
     val hasUsbPermission: Boolean = false,
-    val requestedResolution: UvcResolution = UvcResolution.DEFAULT_CONSERVATIVE,
-    val negotiatedResolution: UvcResolution? = null,
-    val supportedResolutions: List<UvcResolution> = emptyList(),
-    val isStreamStalled: Boolean = false,
+    val diagnosticOverrideSource: CameraSourceType? = null,
     val lastError: String? = null
-)
+) {
+    val isSelectedSourceSupportedByActiveConsumer: Boolean
+        get() = selectedSource == GlobalCameraSource.PHONE_CAMERA ||
+            activeConsumer == ActiveCameraConsumer.NONE ||
+            activeConsumer.supportsDirectUvc
+}
 
 /**
  * Architectural interface for the VisionEye camera pipeline.
@@ -133,8 +136,8 @@ interface CameraController : ModeAwareComponent {
     val uvcState: StateFlow<UvcDiagnosticState>
         get() = MutableStateFlow(UvcDiagnosticState())
 
-    val mobilityCameraState: StateFlow<MobilityCameraUiState>
-        get() = MutableStateFlow(MobilityCameraUiState())
+    val globalCameraState: StateFlow<GlobalCameraState>
+        get() = MutableStateFlow(GlobalCameraState())
 
     val isEnrollmentActive: Boolean
         get() = false
@@ -172,27 +175,31 @@ interface CameraController : ModeAwareComponent {
     fun scanAgain() {}
     fun capturePageNow() {}
 
-    // Centralized Direct UVC preview & Mobility source lifecycle operations
+    // Global camera source preference and shared session lifecycle operations
     fun createDirectUvcPreviewView(context: Context): View = View(context)
     fun detachDirectUvcPreviewView(view: View) {}
-    fun startMobilityAssistance(
+    fun toggleGlobalCameraSource(): GlobalCameraSource = globalCameraState.value.selectedSource
+    fun startHomeUsbMonitoring() {}
+    fun stopHomeUsbMonitoring() {}
+    fun startCameraSession(
+        consumer: ActiveCameraConsumer,
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider? = null
     ) {}
-    fun stopMobilityAssistance() {}
-    fun pauseMobilityAssistance() {}
-    fun resumeMobilityAssistance() {}
-    fun selectMobilityCameraSource(source: MobilityCameraSourcePreference) {}
-    fun selectMobilityUvcDevice(deviceName: String) {}
-    fun selectMobilityUvcResolution(resolution: UvcResolution) {}
-    fun retryMobilityCamera() {}
-    fun requestMobilityUsbPermission(): Boolean = false
+    fun stopCameraSession() {}
+    fun pauseAssistance() {}
+    fun resumeAssistance() {}
+    fun retryCamera() {}
+    fun requestUsbPermission(): Boolean = false
+    fun handleAppBackgroundStop() {}
+    fun handleAppForegroundStart() {}
 
     // Debug-only external camera diagnostic operations
     fun startDiagnosticMonitoring() {}
     fun stopDiagnosticMonitoring() {}
     fun refreshCameraDiagnostics() {}
     fun requestUsbDevicePermission(deviceName: String): Boolean = false
+    fun selectDiagnosticUvcDevice(deviceName: String) {}
     fun refreshDiagnosticUvcDevices() {}
     fun requestDiagnosticUsbPermission(): Boolean = false
     fun startDiagnosticUvcPreview(requestedResolution: UvcResolution) {}
