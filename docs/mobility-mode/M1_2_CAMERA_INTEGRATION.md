@@ -3,6 +3,9 @@
 > [!IMPORTANT]
 > **Safety Boundary**: VisionEye is a **secondary assistive prototype** intended to complement a white cane or guide dog. It never claims a path or road is clear or obstacle-free, does not provide calibrated metric distance estimates, and never suppresses `SOS` emergency alerts.
 
+> [!WARNING]
+> **Superseded Controls (M1.1R-A)**: The Obstacle-mode camera selectors, per-mode source preferences (`MobilityCameraPreferences`), UI resolution presets, `"Use phone camera"` fallback button, and `MobilitySessionCoordinator` documented below were **superseded in M1.1R-A** by the global Home camera switch, `GlobalCameraPreferences`, and [CameraSessionCoordinator](file:///c:/Users/benny/College/VisionEye/app/src/main/java/com/bibin/visioneye/camera/source/CameraSessionCoordinator.kt). See [M1_1_REDESIGN.md](file:///c:/Users/benny/College/VisionEye/docs/mobility-mode/M1_1_REDESIGN.md). Core Direct UVC integration, lock ordering, speech safety, and release build packaging remain active.
+
 ---
 
 ## 1. Centralized Camera Ownership Architecture

@@ -2,6 +2,7 @@ package com.bibin.visioneye.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -13,11 +14,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.bibin.visioneye.camera.GlobalCameraState
+import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.ui.screens.MainScreen
 import com.bibin.visioneye.ui.theme.VisionEyeTheme
@@ -46,7 +50,7 @@ class MainScreenAccessibilityTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun allSixFeatureEntriesSavedPeopleHelpAndVoiceControlArePresent() {
+    fun allFiveModesSavedPeopleCameraSwitchAndVoiceControlArePresent() {
         val fakeVoice = FakeVoiceController()
         composeRule.setContent {
             VisionEyeTheme {
@@ -66,7 +70,7 @@ class MainScreenAccessibilityTest {
             "Recognize People",
             "GPS Navigation",
             "Saved People",
-            "Help and instructions"
+            "Phone camera selected. Switch to USB webcam."
         )
 
         scrollableLabels.forEach { label ->
@@ -209,6 +213,44 @@ class MainScreenAccessibilityTest {
     }
 
     @Test
+    fun homeCameraSwitchButton_togglesBetweenPhoneAndUsbWithDynamicSemantics() {
+        val cameraStateFlow = MutableStateFlow(
+            GlobalCameraState(
+                selectedSource = GlobalCameraSource.PHONE_CAMERA,
+                isUsbWebcamAttached = true
+            )
+        )
+        var toggleCount = 0
+        composeRule.setContent {
+            VisionEyeTheme {
+                val camState = cameraStateFlow.collectAsState().value
+                MainScreen(
+                    currentMode = VisionMode.NAVIGATE,
+                    onModeSelected = {},
+                    globalCameraState = camState,
+                    onToggleGlobalCamera = {
+                        toggleCount++
+                        cameraStateFlow.value = camState.copy(
+                            selectedSource = camState.selectedSource.toggled()
+                        )
+                    }
+                )
+            }
+        }
+
+        val phoneNode = composeRule.onNodeWithContentDescription(
+            "Phone camera selected. Switch to USB webcam."
+        )
+        phoneNode.assertIsDisplayed()
+        phoneNode.performClick()
+        assertEquals(1, toggleCount)
+
+        composeRule.onNodeWithContentDescription(
+            "USB webcam selected, camera connected. Switch to phone camera."
+        ).assertIsDisplayed()
+    }
+
+    @Test
     fun enlargedFontScaleKeepsPersistentSosAndScrollableControlsUnclipped() {
         val fakeVoice = FakeVoiceController()
         composeRule.setContent {
@@ -236,10 +278,10 @@ class MainScreenAccessibilityTest {
             .performScrollTo()
             .assertIsDisplayed()
 
-        // Verify Help dialog opens and closes cleanly at 2.0x font scale
-        composeRule.onNodeWithContentDescription("Help and instructions")
-            .performScrollTo()
-            .performClick()
+        // Verify debug-only 5-tap header title trigger opens Help dialog cleanly at 2.0x font scale
+        repeat(5) {
+            composeRule.onNodeWithTag("home_header_title").performClick()
+        }
         composeRule.onNodeWithText("VisionEye Help").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Close Help", substring = true)
             .performScrollTo()

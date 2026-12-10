@@ -3,6 +3,9 @@
 > [!IMPORTANT]
 > **Safety Boundary**: VisionEye is an **assistive prototype** designed to complement traditional primary mobility aids such as a white cane or guide dog. It is **not** a certified collision-avoidance or primary safety system and must **never** be relied upon as a replacement for a cane or guide dog, nor claim guaranteed safe passage or calibrated metric distance measurements.
 
+> [!NOTE]
+> **Architecture Update (M1.1R-A)**: Mode-specific camera selection and `MobilitySessionCoordinator` introduced in M1.2 have been superseded by global camera selection and [CameraSessionCoordinator](file:///c:/Users/benny/College/VisionEye/app/src/main/java/com/bibin/visioneye/camera/source/CameraSessionCoordinator.kt). See [M1_1_REDESIGN.md](file:///c:/Users/benny/College/VisionEye/docs/mobility-mode/M1_1_REDESIGN.md).
+
 ---
 
 ## 1. End-to-End Mobility Perception Pipeline (M1.1)
