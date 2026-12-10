@@ -37,7 +37,9 @@ enum class VisionIconType {
     RETRY,
     SAFETY,
     HOME,
-    MANAGE_PEOPLE
+    MANAGE_PEOPLE,
+    PHONE_CAMERA,
+    USB_WEBCAM
 }
 
 /**
@@ -283,6 +285,58 @@ fun VisionVectorIcon(
                     lineTo(w * 0.76f, h * 0.44f)
                 }
                 drawPath(body, color = tint, style = stroke)
+            }
+
+            VisionIconType.PHONE_CAMERA -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.27f, h * 0.14f),
+                    size = Size(w * 0.46f, h * 0.72f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.08f,
+                    center = Offset(w * 0.50f, h * 0.34f),
+                    style = stroke
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.42f, h * 0.74f),
+                    end = Offset(w * 0.58f, h * 0.74f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            VisionIconType.USB_WEBCAM -> {
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.28f,
+                    center = Offset(w * 0.50f, h * 0.42f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.10f,
+                    center = Offset(w * 0.50f, h * 0.42f),
+                    style = stroke
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.50f, h * 0.70f),
+                    end = Offset(w * 0.50f, h * 0.84f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.26f, h * 0.84f),
+                    end = Offset(w * 0.74f, h * 0.84f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round
+                )
             }
         }
     }

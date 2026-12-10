@@ -1,6 +1,7 @@
 package com.bibin.visioneye.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +30,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -37,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.bibin.visioneye.BuildConfig
+import com.bibin.visioneye.camera.GlobalCameraState
+import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.ui.components.VisionIconType
 import com.bibin.visioneye.ui.components.VisionModeCard
@@ -116,7 +122,8 @@ object HomeFeatureCatalog {
  * Minimal, nonvisual-first VisionEye Home Screen.
  *
  * Structure:
- * 1. VisionEye header with accessible Help action
+ * 1. VisionEye header with global camera-switch button
+ *    (and debug-only multi-tap on the title for Help & Camera Test)
  * 2. Prominent Speak a command button
  * 3. Scrollable assistance actions:
  *    - Obstacle Detection
@@ -137,6 +144,8 @@ fun MainScreen(
     onStartPeopleMode: () -> Unit = {},
     onSavePerson: () -> Unit = {},
     onManagePeople: () -> Unit = {},
+    globalCameraState: GlobalCameraState = GlobalCameraState(),
+    onToggleGlobalCamera: () -> Unit = {},
     onOpenCameraTest: (() -> Unit)? = null,
     voiceController: VoiceController? = null,
     modifier: Modifier = Modifier
@@ -144,6 +153,8 @@ fun MainScreen(
     val colors = VisionEyeTheme.colors
     val scrollState = rememberScrollState()
     var showHelpDialog by rememberSaveable { mutableStateOf(false) }
+    var debugTitleTapCount by remember { mutableIntStateOf(0) }
+    var lastDebugTitleTapMs by remember { mutableLongStateOf(0L) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var lastTappedKey by remember { mutableStateOf<String?>(null) }
 
@@ -196,25 +207,61 @@ fun MainScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(VisionEyeTokens.ItemSpacing)
             ) {
-                // 1. Header + Accessible Help Action
+                // 1. Header + Global Camera Switch (replaces Help button; debug 5-tap title opens Help + Camera Test)
+                val isUsbSelected = globalCameraState.selectedSource == GlobalCameraSource.USB_WEBCAM
+                val isWebcamAttached = globalCameraState.isUsbWebcamAttached
+                val switchContentDescription = when {
+                    !isUsbSelected -> "Phone camera selected. Switch to USB webcam."
+                    isWebcamAttached -> "USB webcam selected, camera connected. Switch to phone camera."
+                    else -> "USB webcam selected, camera not connected. Switch to phone camera."
+                }
+                val titleDebugModifier = if (BuildConfig.DEBUG) {
+                    Modifier
+                        .testTag("home_header_title")
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastDebugTitleTapMs > 1800L) {
+                                        debugTitleTapCount = 1
+                                    } else {
+                                        debugTitleTapCount += 1
+                                    }
+                                    lastDebugTitleTapMs = now
+                                    if (debugTitleTapCount >= 5) {
+                                        debugTitleTapCount = 0
+                                        showHelpDialog = true
+                                    }
+                                }
+                            )
+                        }
+                } else {
+                    Modifier.testTag("home_header_title")
+                }
+
                 VisionScreenHeader(
                     title = "VisionEye",
                     subtitle = "Your personal vision assistant",
+                    titleModifier = titleDebugModifier,
                     trailingAction = {
                         Surface(
-                            onClick = { showHelpDialog = true },
+                            onClick = onToggleGlobalCamera,
                             modifier = Modifier
+                                .testTag("home_camera_switch_button")
                                 .defaultMinSize(
                                     minWidth = VisionEyeTokens.MinTouchTarget,
                                     minHeight = VisionEyeTokens.MinTouchTarget
                                 )
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Button
-                                    contentDescription = "Help and instructions"
+                                    contentDescription = switchContentDescription
                                 },
                             shape = RoundedCornerShape(10.dp),
-                            color = colors.surface,
-                            border = BorderStroke(VisionEyeTokens.BorderWidthStandard, colors.border)
+                            color = if (isUsbSelected) colors.surfaceElevated else colors.surface,
+                            border = BorderStroke(
+                                if (isUsbSelected) VisionEyeTokens.BorderWidthEmphasis else VisionEyeTokens.BorderWidthStandard,
+                                if (isUsbSelected) colors.primaryAction else colors.border
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -222,12 +269,12 @@ fun MainScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 VisionVectorIcon(
-                                    type = VisionIconType.HELP,
+                                    type = if (isUsbSelected) VisionIconType.USB_WEBCAM else VisionIconType.PHONE_CAMERA,
                                     tint = colors.primaryAction,
                                     size = 20.dp
                                 )
                                 Text(
-                                    text = "Help",
+                                    text = if (isUsbSelected) "USB" else "Phone",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.primaryText
                                 )

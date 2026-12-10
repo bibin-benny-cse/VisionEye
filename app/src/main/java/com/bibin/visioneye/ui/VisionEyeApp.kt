@@ -3,6 +3,7 @@ package com.bibin.visioneye.ui
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ fun VisionEyeApp(
     voiceController: VoiceController? = null
 ) {
     val currentMode by modeManager.currentMode.collectAsState()
+    val globalCameraState by cameraController.globalCameraState.collectAsState()
     var isCameraActive by rememberSaveable { mutableStateOf(false) }
     var isEnrollingPerson by rememberSaveable { mutableStateOf(false) }
     var isManagingPeople by rememberSaveable { mutableStateOf(false) }
@@ -48,10 +50,28 @@ fun VisionEyeApp(
     var returnToSavedPeopleAfterEnroll by rememberSaveable { mutableStateOf(false) }
     var returnToPeopleCameraAfterManage by rememberSaveable { mutableStateOf(false) }
 
+    val isHomeVisible = !isCameraTestOpen &&
+        !isEnrollingPerson &&
+        !isManagingPeople &&
+        !(isCameraActive && currentMode.requiresCamera) &&
+        currentMode != VisionMode.NAVIGATION &&
+        currentMode != VisionMode.SOS
+
+    DisposableEffect(isHomeVisible, cameraController) {
+        if (isHomeVisible) {
+            cameraController.startHomeUsbMonitoring()
+        }
+        onDispose {
+            if (isHomeVisible) {
+                cameraController.stopHomeUsbMonitoring()
+            }
+        }
+    }
+
     fun navigateHome() {
         cameraController.stopPersonEnrollment()
         cameraController.stopDiagnosticPreview()
-        cameraController.stopMobilityAssistance()
+        cameraController.stopCameraSession()
         navigationController.deactivate()
         emergencyController.deactivate()
         isEnrollingPerson = false
@@ -128,6 +148,7 @@ fun VisionEyeApp(
                         currentMode = currentMode,
                         cameraController = cameraController,
                         onStopCamera = {
+                            cameraController.stopCameraSession()
                             isCameraActive = false
                         },
                         onOpenSavedPeople = {
@@ -198,6 +219,10 @@ fun VisionEyeApp(
                                 returnToPeopleCameraAfterManage = false
                                 isManagingPeople = true
                             }
+                        },
+                        globalCameraState = globalCameraState,
+                        onToggleGlobalCamera = {
+                            cameraController.toggleGlobalCameraSource()
                         },
                         onOpenCameraTest = if (BuildConfig.DEBUG) {
                             {

@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.camera.CameraController
+import com.bibin.visioneye.camera.source.ActiveCameraConsumer
+import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
 import com.bibin.visioneye.ui.components.VisionHomeAndVoiceBar
 import com.bibin.visioneye.ui.components.VisionIconType
@@ -91,6 +93,7 @@ fun EnrollPersonScreen(
     val colors = VisionEyeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
     val enrollmentState by cameraController.enrollmentState.collectAsState()
+    val globalCameraState by cameraController.globalCameraState.collectAsState()
 
     var personNameInput by remember { mutableStateOf("") }
     var hasConsent by remember { mutableStateOf(false) }
@@ -119,6 +122,7 @@ fun EnrollPersonScreen(
 
     fun cancelEnrollmentFlow() {
         cameraController.stopPersonEnrollment()
+        cameraController.stopCameraSession()
         cameraController.unbindCamera()
         hasStartedCapture = false
         onCancel()
@@ -128,14 +132,32 @@ fun EnrollPersonScreen(
         if (hasCompletedNavigation) return
         hasCompletedNavigation = true
         cameraController.stopPersonEnrollment()
+        cameraController.stopCameraSession()
         cameraController.unbindCamera()
         onEnrollmentComplete()
+    }
+
+    if (globalCameraState.selectedSource != GlobalCameraSource.PHONE_CAMERA &&
+        !ActiveCameraConsumer.FACE_ENROLLMENT.supportsDirectUvc
+    ) {
+        UnsupportedCameraSourceScreen(
+            title = "Add a person",
+            onReturnHome = {
+                cameraController.stopPersonEnrollment()
+                cameraController.stopCameraSession()
+                onHome()
+            },
+            voiceController = voiceController,
+            modifier = modifier
+        )
+        return
     }
 
     // Stop camera capture as soon as repository save succeeds and Step 3 renders
     LaunchedEffect(enrollmentState.isComplete) {
         if (hasStartedCapture && enrollmentState.isComplete) {
             cameraController.stopPersonEnrollment()
+            cameraController.stopCameraSession()
             cameraController.unbindCamera()
         }
     }
@@ -357,7 +379,11 @@ fun EnrollPersonScreen(
                         factory = { ctx ->
                             PreviewView(ctx).apply {
                                 scaleType = PreviewView.ScaleType.FILL_CENTER
-                                cameraController.bindCamera(lifecycleOwner, this.surfaceProvider)
+                                cameraController.startCameraSession(
+                                    consumer = ActiveCameraConsumer.FACE_ENROLLMENT,
+                                    lifecycleOwner = lifecycleOwner,
+                                    surfaceProvider = this.surfaceProvider
+                                )
                             }
                         }
                     )

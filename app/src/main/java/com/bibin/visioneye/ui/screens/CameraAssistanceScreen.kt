@@ -39,13 +39,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -58,19 +55,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.Detection
-import com.bibin.visioneye.ai.PerceptionHealthSnapshot
-import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
 import com.bibin.visioneye.ai.PreviewScaleMode
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.camera.CameraController
+import com.bibin.visioneye.camera.CameraSessionLifecycleState
 import com.bibin.visioneye.camera.CameraState
-import com.bibin.visioneye.camera.MobilityCameraStatus
-import com.bibin.visioneye.camera.MobilityCameraUiState
-import com.bibin.visioneye.camera.source.MobilityCameraSourcePreference
-import com.bibin.visioneye.camera.uvc.UvcCapabilityResolver
+import com.bibin.visioneye.camera.GlobalCameraState
+import com.bibin.visioneye.camera.source.ActiveCameraConsumer
+import com.bibin.visioneye.camera.source.CameraSessionCoordinator
+import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
-import com.bibin.visioneye.camera.uvc.UvcResolution
 import com.bibin.visioneye.camera.uvc.UvcSessionState
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
@@ -118,12 +113,15 @@ fun CameraAssistanceScreen(
     val cameraState by cameraController.state.collectAsState()
     val diagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
-    val perceptionHealth by cameraController.perceptionHealth.collectAsState()
-    val mobilityState by cameraController.mobilityCameraState.collectAsState()
+    val globalCameraState by cameraController.globalCameraState.collectAsState()
     val uvcState by cameraController.uvcState.collectAsState()
     val readState by cameraController.readState.collectAsState()
     val peopleState by cameraController.peopleState.collectAsState()
     val currencyState by cameraController.currencyState.collectAsState()
+
+    val activeConsumer = remember(currentMode) {
+        CameraSessionCoordinator.consumerForMode(currentMode)
+    }
 
     var showDebugOverlay by remember { mutableStateOf(true) }
     var phonePreviewSurfaceProvider by remember {
@@ -139,11 +137,7 @@ fun CameraAssistanceScreen(
     }
 
     fun exitToHome() {
-        if (currentMode == VisionMode.NAVIGATE) {
-            cameraController.stopMobilityAssistance()
-        } else {
-            cameraController.stopCamera()
-        }
+        cameraController.stopCameraSession()
         onStopCamera()
     }
 
@@ -180,11 +174,7 @@ fun CameraAssistanceScreen(
     ) { granted ->
         hasCameraPermission = granted
         if (granted) {
-            if (currentMode == VisionMode.NAVIGATE) {
-                cameraController.startMobilityAssistance(lifecycleOwner, phonePreviewSurfaceProvider)
-            } else {
-                cameraController.startCamera()
-            }
+            cameraController.startCameraSession(activeConsumer, lifecycleOwner, phonePreviewSurfaceProvider)
         }
     }
 
@@ -192,26 +182,12 @@ fun CameraAssistanceScreen(
         exitToHome()
     }
 
-    DisposableEffect(lifecycleOwner, currentMode, hasCameraPermission) {
-        var pausedOnBackgroundStop = false
+    DisposableEffect(lifecycleOwner, activeConsumer, hasCameraPermission) {
         val observer = LifecycleEventObserver { _, event ->
-            if (currentMode == VisionMode.NAVIGATE && hasCameraPermission) {
+            if (hasCameraPermission) {
                 when (event) {
-                    Lifecycle.Event.ON_STOP -> {
-                        // Release acquisition on real backgrounding, while keeping WAITING_USB_PERMISSION intact on transient OS permission dialogs
-                        if (!mobilityState.isPaused &&
-                            uvcState.sessionState != UvcSessionState.WAITING_USB_PERMISSION
-                        ) {
-                            pausedOnBackgroundStop = true
-                            cameraController.pauseMobilityAssistance()
-                        }
-                    }
-                    Lifecycle.Event.ON_START -> {
-                        if (pausedOnBackgroundStop) {
-                            pausedOnBackgroundStop = false
-                            cameraController.resumeMobilityAssistance()
-                        }
-                    }
+                    Lifecycle.Event.ON_STOP -> cameraController.handleAppBackgroundStop()
+                    Lifecycle.Event.ON_START -> cameraController.handleAppForegroundStart()
                     Lifecycle.Event.ON_RESUME -> {
                         hasCameraPermission = cameraController.checkCameraPermission()
                     }
@@ -220,16 +196,12 @@ fun CameraAssistanceScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (currentMode == VisionMode.NAVIGATE && hasCameraPermission) {
-            cameraController.startMobilityAssistance(lifecycleOwner, phonePreviewSurfaceProvider)
+        if (hasCameraPermission) {
+            cameraController.startCameraSession(activeConsumer, lifecycleOwner, phonePreviewSurfaceProvider)
         }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (currentMode == VisionMode.NAVIGATE) {
-                cameraController.stopMobilityAssistance()
-            } else {
-                cameraController.unbindCamera()
-            }
+            cameraController.stopCameraSession()
         }
     }
 
@@ -244,18 +216,29 @@ fun CameraAssistanceScreen(
         return
     }
 
-    val useDirectUvcInNavigate = currentMode == VisionMode.NAVIGATE &&
-        mobilityState.preferredSource == MobilityCameraSourcePreference.USB_WEBCAM
-    val navOverlayHealthy = perceptionHealth.state == PerceptionHealthState.OPERATIONAL ||
-        perceptionHealth.state == PerceptionHealthState.DEGRADED
+    val isSelectedSourceSupported = globalCameraState.selectedSource == GlobalCameraSource.PHONE_CAMERA ||
+        activeConsumer.supportsDirectUvc
+    if (!isSelectedSourceSupported) {
+        UnsupportedCameraSourceScreen(
+            title = screenTitle,
+            onReturnHome = ::exitToHome,
+            voiceController = voiceController,
+            modifier = modifier
+        )
+        return
+    }
+
+    val useDirectUvc = activeConsumer.supportsDirectUvc &&
+        globalCameraState.selectedSource == GlobalCameraSource.USB_WEBCAM
+    val isLiveSessionActive = globalCameraState.lifecycleState == CameraSessionLifecycleState.ACTIVE
 
     Surface(
         modifier = modifier.fillMaxSize(),
         color = colors.background
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 1. Source-appropriate Live Camera Preview + Detection Overlay
-            if (useDirectUvcInNavigate) {
+            // 1. Live Camera Preview + Preserved Detection Overlay (routed strictly via GlobalCameraSource)
+            if (useDirectUvc) {
                 val uvcStreamW = uvcState.frameMetadata.width.takeIf { it > 0 }
                     ?: uvcState.negotiatedResolution?.width?.takeIf { it > 0 }
                     ?: uvcState.requestedResolution.width
@@ -302,8 +285,8 @@ fun CameraAssistanceScreen(
                     }
 
                     val showUvcOverlay = showDebugOverlay &&
-                        navOverlayHealthy &&
-                        !mobilityState.isPaused &&
+                        isLiveSessionActive &&
+                        !globalCameraState.isPausedByUser &&
                         uvcState.sessionState.isLiveVideoActive &&
                         !uvcState.isStreamStalled &&
                         yoloState.isReady &&
@@ -320,7 +303,7 @@ fun CameraAssistanceScreen(
                         )
                     }
 
-                    if (mobilityState.isPaused || !uvcState.sessionState.isLiveVideoActive || uvcState.isStreamStalled) {
+                    if (globalCameraState.isPausedByUser || !uvcState.sessionState.isLiveVideoActive || uvcState.isStreamStalled) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -329,16 +312,15 @@ fun CameraAssistanceScreen(
                         ) {
                             Text(
                                 text = when {
-                                    mobilityState.isPaused -> "Obstacle detection paused"
+                                    globalCameraState.isPausedByUser -> "Assistance paused"
                                     uvcState.sessionState == UvcSessionState.DISCONNECTED ->
-                                        "USB webcam disconnected"
-                                    uvcState.sessionState == UvcSessionState.PERMISSION_REQUIRED ->
-                                        "USB permission needed"
-                                    uvcState.sessionState == UvcSessionState.WAITING_USB_PERMISSION ->
-                                        "Allow USB webcam permission dialog"
+                                        "Camera unavailable"
+                                    uvcState.sessionState == UvcSessionState.PERMISSION_REQUIRED ||
+                                        uvcState.sessionState == UvcSessionState.WAITING_USB_PERMISSION ->
+                                        "Waiting for permission"
                                     uvcState.sessionState == UvcSessionState.WAITING_FOR_FIRST_FRAME ->
-                                        "Waiting for live USB video..."
-                                    else -> mobilityState.statusMessage
+                                        "Waiting for camera"
+                                    else -> globalCameraState.userStatusMessage
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.supportingText,
@@ -356,26 +338,26 @@ fun CameraAssistanceScreen(
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                             implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                             phonePreviewSurfaceProvider = this.surfaceProvider
-                            if (currentMode == VisionMode.NAVIGATE) {
-                                cameraController.startMobilityAssistance(lifecycleOwner, this.surfaceProvider)
-                            } else {
-                                cameraController.bindCamera(lifecycleOwner, this.surfaceProvider)
-                            }
+                            cameraController.startCameraSession(
+                                consumer = activeConsumer,
+                                lifecycleOwner = lifecycleOwner,
+                                surfaceProvider = this.surfaceProvider
+                            )
                         }
                     },
                     update = { previewView ->
                         phonePreviewSurfaceProvider = previewView.surfaceProvider
-                        if (currentMode == VisionMode.NAVIGATE) {
-                            if (!mobilityState.isPaused && cameraState is CameraState.Idle) {
-                                cameraController.startMobilityAssistance(lifecycleOwner, previewView.surfaceProvider)
-                            }
-                        } else if (cameraState is CameraState.Idle) {
-                            cameraController.bindCamera(lifecycleOwner, previewView.surfaceProvider)
+                        if (!globalCameraState.isPausedByUser && cameraState is CameraState.Idle) {
+                            cameraController.startCameraSession(
+                                consumer = activeConsumer,
+                                lifecycleOwner = lifecycleOwner,
+                                surfaceProvider = previewView.surfaceProvider
+                            )
                         }
                     }
                 )
 
-                if (currentMode == VisionMode.NAVIGATE && mobilityState.isPaused) {
+                if (currentMode == VisionMode.NAVIGATE && globalCameraState.isPausedByUser) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -386,8 +368,8 @@ fun CameraAssistanceScreen(
                 // 2. Preserved CameraX detection overlays for low-vision & visual debugging
                 if (showDebugOverlay) {
                     if (currentMode == VisionMode.NAVIGATE &&
-                        !mobilityState.isPaused &&
-                        navOverlayHealthy &&
+                        !globalCameraState.isPausedByUser &&
+                        isLiveSessionActive &&
                         yoloState.isReady &&
                         yoloState.detections.isNotEmpty()
                     ) {
@@ -441,16 +423,16 @@ fun CameraAssistanceScreen(
                             backLabel = "Back to Home",
                             trailingAction = {
                                 val (statusText, severity) = if (currentMode == VisionMode.NAVIGATE) {
-                                    when {
-                                        mobilityState.isPaused -> "Paused" to VisionStatusSeverity.NEUTRAL
-                                        perceptionHealth.state == PerceptionHealthState.OPERATIONAL ->
-                                            "Active" to VisionStatusSeverity.SUCCESS
-                                        perceptionHealth.state == PerceptionHealthState.DEGRADED ->
-                                            "Slowed" to VisionStatusSeverity.WARNING
-                                        perceptionHealth.state == PerceptionHealthState.UNAVAILABLE ||
-                                            perceptionHealth.state == PerceptionHealthState.ERROR ->
-                                            "Unavailable" to VisionStatusSeverity.ERROR
-                                        else -> "Starting" to VisionStatusSeverity.WARNING
+                                    when (globalCameraState.lifecycleState) {
+                                        CameraSessionLifecycleState.PAUSED -> "Paused" to VisionStatusSeverity.NEUTRAL
+                                        CameraSessionLifecycleState.ACTIVE -> "Active" to VisionStatusSeverity.SUCCESS
+                                        CameraSessionLifecycleState.INITIALIZING,
+                                        CameraSessionLifecycleState.WAITING_FOR_FRAMES -> "Starting" to VisionStatusSeverity.WARNING
+                                        CameraSessionLifecycleState.WAITING_FOR_PERMISSION -> "Permission" to VisionStatusSeverity.WARNING
+                                        CameraSessionLifecycleState.UNAVAILABLE,
+                                        CameraSessionLifecycleState.ERROR,
+                                        CameraSessionLifecycleState.UNSUPPORTED_SOURCE -> "Unavailable" to VisionStatusSeverity.ERROR
+                                        CameraSessionLifecycleState.IDLE -> "Ready" to VisionStatusSeverity.NEUTRAL
                                     }
                                 } else {
                                     when (cameraState) {
@@ -487,9 +469,7 @@ fun CameraAssistanceScreen(
                             currentMode = currentMode,
                             cameraState = cameraState,
                             yoloState = yoloState,
-                            perceptionHealth = perceptionHealth,
-                            mobilityState = mobilityState,
-                            uvcState = uvcState,
+                            globalCameraState = globalCameraState,
                             readState = readState,
                             currencyState = currencyState,
                             peopleState = peopleState,
@@ -498,13 +478,10 @@ fun CameraAssistanceScreen(
                             onCapturePageNow = { cameraController.capturePageNow() },
                             onScanAgain = { cameraController.scanAgain() },
                             onOpenSavedPeople = onOpenSavedPeople,
-                            onSelectMobilitySource = { cameraController.selectMobilityCameraSource(it) },
-                            onSelectMobilityUvcDevice = { cameraController.selectMobilityUvcDevice(it) },
-                            onSelectMobilityResolution = { cameraController.selectMobilityUvcResolution(it) },
-                            onPauseMobility = { cameraController.pauseMobilityAssistance() },
-                            onResumeMobility = { cameraController.resumeMobilityAssistance() },
-                            onRequestUsbPermission = { cameraController.requestMobilityUsbPermission() },
-                            onRetryMobilityCamera = { cameraController.retryMobilityCamera() }
+                            onPauseAssistance = { cameraController.pauseAssistance() },
+                            onResumeAssistance = { cameraController.resumeAssistance() },
+                            onRequestUsbPermission = { cameraController.requestUsbPermission() },
+                            onRetryCamera = { cameraController.retryCamera() }
                         )
 
                         Surface(
@@ -534,9 +511,7 @@ private fun ModeResultAndActionPanel(
     currentMode: VisionMode,
     cameraState: CameraState,
     yoloState: YoloDebugState,
-    perceptionHealth: PerceptionHealthSnapshot,
-    mobilityState: MobilityCameraUiState,
-    uvcState: UvcDiagnosticState,
+    globalCameraState: GlobalCameraState,
     readState: ReadState,
     currencyState: CurrencyState,
     peopleState: PeopleState,
@@ -545,13 +520,10 @@ private fun ModeResultAndActionPanel(
     onCapturePageNow: () -> Unit,
     onScanAgain: () -> Unit,
     onOpenSavedPeople: () -> Unit,
-    onSelectMobilitySource: (MobilityCameraSourcePreference) -> Unit,
-    onSelectMobilityUvcDevice: (String) -> Unit,
-    onSelectMobilityResolution: (UvcResolution) -> Unit,
-    onPauseMobility: () -> Unit,
-    onResumeMobility: () -> Unit,
+    onPauseAssistance: () -> Unit,
+    onResumeAssistance: () -> Unit,
     onRequestUsbPermission: () -> Unit,
-    onRetryMobilityCamera: () -> Unit
+    onRetryCamera: () -> Unit
 ) {
     val colors = VisionEyeTheme.colors
 
@@ -568,7 +540,7 @@ private fun ModeResultAndActionPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (cameraState is CameraState.Error &&
-                !(currentMode == VisionMode.NAVIGATE && mobilityState.preferredSource == MobilityCameraSourcePreference.USB_WEBCAM)
+                !(currentMode == VisionMode.NAVIGATE && globalCameraState.selectedSource == GlobalCameraSource.USB_WEBCAM)
             ) {
                 Text(
                     text = "Camera unavailable",
@@ -577,7 +549,7 @@ private fun ModeResultAndActionPanel(
                     modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    text = cameraState.message,
+                    text = "Try restarting the camera.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.primaryText
                 )
@@ -585,7 +557,7 @@ private fun ModeResultAndActionPanel(
                     VisionSecondaryButton(
                         text = "Retry camera",
                         iconType = VisionIconType.RETRY,
-                        onClick = onRetryMobilityCamera
+                        onClick = onRetryCamera
                     )
                 }
                 return@Column
@@ -594,15 +566,15 @@ private fun ModeResultAndActionPanel(
             when (currentMode) {
                 VisionMode.NAVIGATE -> {
                     val relevantObservation = when {
-                        mobilityState.isPaused -> "Assistance paused"
-                        perceptionHealth.state == PerceptionHealthState.OPERATIONAL ->
+                        globalCameraState.isPausedByUser -> "Assistance paused"
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.ACTIVE ->
                             yoloState.selectedAlerts.firstOrNull()?.message ?: "Obstacle scanning active"
-                        perceptionHealth.state == PerceptionHealthState.DEGRADED ->
-                            yoloState.selectedAlerts.firstOrNull()?.message ?: "Obstacle detection slowed"
-                        perceptionHealth.state == PerceptionHealthState.WAITING_FOR_FRAMES ||
-                            perceptionHealth.state == PerceptionHealthState.INITIALIZING ->
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.INITIALIZING ||
+                            globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_FRAMES ->
                             "Starting obstacle detection"
-                        else -> "Obstacle detection unavailable"
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_PERMISSION ->
+                            "Waiting for permission"
+                        else -> globalCameraState.userStatusMessage
                     }
                     Text(
                         text = relevantObservation,
@@ -611,9 +583,10 @@ private fun ModeResultAndActionPanel(
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
 
-                    val statusDetail = when {
-                        mobilityState.isPaused -> "Camera and obstacle alerts are paused."
-                        else -> "${mobilityState.statusMessage} • ${perceptionHealth.state.label}"
+                    val statusDetail = if (globalCameraState.isPausedByUser) {
+                        "Camera and obstacle alerts are paused."
+                    } else {
+                        globalCameraState.userStatusMessage
                     }
                     Text(
                         text = statusDetail,
@@ -621,126 +594,37 @@ private fun ModeResultAndActionPanel(
                         color = colors.supportingText
                     )
 
-                    Text(
-                        text = "Camera source",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.primaryText,
-                        modifier = Modifier.semantics { heading() }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isPhoneSelected =
-                            mobilityState.preferredSource == MobilityCameraSourcePreference.PHONE_CAMERA
-                        val usbSubtitle = when {
-                            mobilityState.attachedWebcamName != null -> mobilityState.attachedWebcamName
-                            mobilityState.isUsbWebcamAttached -> "Connected"
-                            else -> "Not detected"
-                        }
-                        MobilitySourceOptionButton(
-                            title = "Phone camera",
-                            subtitle = "Built-in rear",
-                            selected = isPhoneSelected,
-                            onClick = { onSelectMobilitySource(MobilityCameraSourcePreference.PHONE_CAMERA) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        MobilitySourceOptionButton(
-                            title = "USB webcam",
-                            subtitle = usbSubtitle,
-                            selected = !isPhoneSelected,
-                            onClick = { onSelectMobilitySource(MobilityCameraSourcePreference.USB_WEBCAM) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // Multi-webcam selector only if more than one UVC webcam is plugged in simultaneously
-                    if (mobilityState.preferredSource == MobilityCameraSourcePreference.USB_WEBCAM &&
-                        mobilityState.availableWebcams.size > 1
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Select USB webcam",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.supportingText
-                            )
-                            mobilityState.availableWebcams.forEach { dev ->
-                                val isCurrent = uvcState.activeDevice?.sameDeviceNodeAs(dev) == true
-                                VisionSecondaryButton(
-                                    text = dev.displayName,
-                                    subtitle = if (isCurrent) "Active webcam" else "Switch to this webcam",
-                                    iconType = if (isCurrent) VisionIconType.CHECK else VisionIconType.OBSTACLE_DETECTION,
-                                    onClick = { onSelectMobilityUvcDevice(dev.deviceName) }
-                                )
-                            }
-                        }
-                    }
-
-                    // Simple resolution choice strictly from dynamically discovered capabilities (e.g. 640x480 vs 1280x720)
-                    if (mobilityState.preferredSource == MobilityCameraSourcePreference.USB_WEBCAM) {
-                        val selectable = UvcCapabilityResolver.selectableResolutions(uvcState).filter {
-                            (it.width == 640 && it.height == 480) || (it.width == 1280 && it.height == 720)
-                        }
-                        if (selectable.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                selectable.forEach { res ->
-                                    val isResSelected = mobilityState.requestedResolution.width == res.width &&
-                                        mobilityState.requestedResolution.height == res.height
-                                    MobilitySourceOptionButton(
-                                        title = if (res.width == 640) "640x480" else "720p HD",
-                                        subtitle = if (res.width == 640) "Default" else "Higher detail",
-                                        selected = isResSelected,
-                                        onClick = { onSelectMobilityResolution(res) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Primary Pause / Resume action
                     VisionPrimaryButton(
-                        text = if (mobilityState.isPaused) "Resume assistance" else "Pause assistance",
-                        iconType = if (mobilityState.isPaused) VisionIconType.OBSTACLE_DETECTION else VisionIconType.BACK,
-                        onClick = if (mobilityState.isPaused) onResumeMobility else onPauseMobility
+                        text = if (globalCameraState.isPausedByUser) "Resume assistance" else "Pause assistance",
+                        iconType = if (globalCameraState.isPausedByUser) VisionIconType.OBSTACLE_DETECTION else VisionIconType.BACK,
+                        onClick = if (globalCameraState.isPausedByUser) onResumeAssistance else onPauseAssistance
                     )
 
-                    // Recovery controls when selected USB webcam needs permission or is unavailable
-                    if (mobilityState.preferredSource == MobilityCameraSourcePreference.USB_WEBCAM &&
-                        !mobilityState.isPaused
-                    ) {
-                        if (mobilityState.status == MobilityCameraStatus.PERMISSION_REQUIRED) {
-                            VisionSecondaryButton(
-                                text = "Allow USB webcam permission",
-                                subtitle = mobilityState.attachedWebcamName ?: "Grant Android USB permission",
-                                iconType = VisionIconType.RETRY,
-                                onClick = { onRequestUsbPermission() }
-                            )
-                        }
-                        if (mobilityState.status == MobilityCameraStatus.UNAVAILABLE ||
-                            mobilityState.status == MobilityCameraStatus.ERROR ||
-                            mobilityState.status == MobilityCameraStatus.PERMISSION_REQUIRED
+                    // Simple recovery actions only when permission or connection fails
+                    if (!globalCameraState.isPausedByUser) {
+                        if (globalCameraState.selectedSource == GlobalCameraSource.USB_WEBCAM &&
+                            globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_PERMISSION
                         ) {
                             VisionSecondaryButton(
-                                text = "Retry USB webcam",
-                                subtitle = mobilityState.lastError ?: "Re-check USB connection",
+                                text = "Allow permission",
                                 iconType = VisionIconType.RETRY,
-                                onClick = onRetryMobilityCamera
+                                onClick = onRequestUsbPermission
                             )
+                        }
+                        if (globalCameraState.lifecycleState == CameraSessionLifecycleState.UNAVAILABLE ||
+                            globalCameraState.lifecycleState == CameraSessionLifecycleState.ERROR ||
+                            globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_PERMISSION
+                        ) {
                             VisionSecondaryButton(
-                                text = "Use phone camera",
-                                subtitle = "Switch back to built-in rear camera",
-                                iconType = VisionIconType.OBSTACLE_DETECTION,
-                                onClick = { onSelectMobilitySource(MobilityCameraSourcePreference.PHONE_CAMERA) }
+                                text = "Retry camera",
+                                iconType = VisionIconType.RETRY,
+                                onClick = onRetryCamera
                             )
                         }
                     }
 
-                    if (yoloState.isReady && !mobilityState.isPaused) {
+                    if (yoloState.isReady && !globalCameraState.isPausedByUser) {
                         VisionSecondaryButton(
                             text = if (showDebugOverlay) "Hide visual boxes" else "Show visual boxes",
                             onClick = onToggleOverlay,
@@ -869,47 +753,58 @@ private fun ModeResultAndActionPanel(
 }
 
 @Composable
-private fun MobilitySourceOptionButton(
+internal fun UnsupportedCameraSourceScreen(
     title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+    onReturnHome: () -> Unit,
+    voiceController: VoiceController?,
     modifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .defaultMinSize(minHeight = 56.dp)
-            .semantics(mergeDescendants = true) {
-                role = Role.RadioButton
-                stateDescription = if (selected) "Selected" else "Not selected"
-                contentDescription = "$title. $subtitle"
-            },
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) colors.surfaceElevated else colors.surface,
-        border = BorderStroke(
-            if (selected) VisionEyeTokens.BorderWidthEmphasis else VisionEyeTokens.BorderWidthStandard,
-            if (selected) colors.primaryAction else colors.border
-        )
+    VisionAssistanceScaffold(
+        title = title,
+        subtitle = "Selected camera not supported here",
+        onBack = onReturnHome,
+        backLabel = "Return Home",
+        modifier = modifier,
+        bottomContent = {
+            VisionHomeAndVoiceBar(
+                onHomeClick = onReturnHome,
+                voiceController = voiceController
+            )
+        }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+            color = colors.surface,
+            border = BorderStroke(VisionEyeTokens.BorderWidthStandard, colors.border)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (selected) colors.primaryAction else colors.primaryText
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.supportingText
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(VisionEyeTokens.CardPaddingHorizontal),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Camera not supported in this mode",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.primaryText,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Text(
+                    text = "This mode does not support the selected camera yet. Return Home to use the phone camera.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.supportingText,
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Polite
+                    }
+                )
+                VisionPrimaryButton(
+                    text = "Return Home",
+                    iconType = VisionIconType.HOME,
+                    onClick = onReturnHome
+                )
+            }
         }
     }
 }

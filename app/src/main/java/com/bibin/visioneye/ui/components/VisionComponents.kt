@@ -573,7 +573,8 @@ fun VisionScreenHeader(
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     backLabel: String = "Back",
-    trailingAction: (@Composable () -> Unit)? = null
+    trailingAction: (@Composable () -> Unit)? = null,
+    titleModifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
 
@@ -617,7 +618,7 @@ fun VisionScreenHeader(
         }
 
         Column(
-            modifier = Modifier
+            modifier = titleModifier
                 .weight(1f)
                 .semantics(mergeDescendants = true) {
                     heading()
