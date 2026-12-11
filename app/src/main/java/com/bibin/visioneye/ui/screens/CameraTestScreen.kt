@@ -784,7 +784,7 @@ private fun PerformanceBenchmarkSection(
                 )
                 VisionSecondaryButton(
                     text = "Cancel active benchmark",
-                    iconType = VisionIconType.STOP,
+                    iconType = VisionIconType.ERROR,
                     onClick = onCancel
                 )
             } else {

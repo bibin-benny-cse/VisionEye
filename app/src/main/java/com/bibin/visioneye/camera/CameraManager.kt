@@ -1630,7 +1630,7 @@ class CameraManager(
     }
 
     override fun startLiveCameraBenchmark(warmupSeconds: Int, measuredSeconds: Int): Boolean {
-        return benchmarkCoordinator.startLiveCameraBenchmark(
+        return benchmarkCoordinator.startLiveBenchmark(
             warmupSeconds = warmupSeconds,
             measuredSeconds = measuredSeconds
         )
