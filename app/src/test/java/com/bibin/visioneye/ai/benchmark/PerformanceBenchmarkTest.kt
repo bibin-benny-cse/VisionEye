@@ -8,7 +8,10 @@ import com.bibin.visioneye.ai.DetectorState
 import com.bibin.visioneye.ai.DetectorTimedResult
 import com.bibin.visioneye.ai.HorizontalPosition
 import com.bibin.visioneye.ai.ObjectDetector
+import com.bibin.visioneye.ai.TensorEquivalenceResult
+import com.bibin.visioneye.ai.TensorPackingStrategy
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
+import com.bibin.visioneye.camera.CapturedInMemoryFrame
 import com.bibin.visioneye.camera.FrameAnalysisDispatcher
 import com.bibin.visioneye.camera.FrameScheduler
 import com.bibin.visioneye.camera.frame.CameraFrame
@@ -54,7 +57,9 @@ class PerformanceBenchmarkTest {
         @Volatile
         var currentThreads: Int = config.numThreads
         val reconfiguredHistory = mutableListOf<Int>()
+        val strategiesObserved = mutableListOf<TensorPackingStrategy>()
         val detectCallCount = AtomicInteger(0)
+        var onReconfigureThreadCount: ((Int) -> Boolean)? = null
         var nextDetections: (Int) -> List<Detection> = { threads ->
             listOf(
                 Detection(
@@ -76,16 +81,42 @@ class PerformanceBenchmarkTest {
         override fun activeThreadCount(): Int = currentThreads
 
         override fun reconfigureThreadCount(numThreads: Int): Boolean {
+            val overrideResult = onReconfigureThreadCount?.invoke(numThreads)
+            if (overrideResult != null && !overrideResult) {
+                return false
+            }
             currentThreads = numThreads
             reconfiguredHistory.add(numThreads)
             _state.value = DetectorState.Ready
             return true
         }
 
+        override fun estimatedScratchMemoryBytes(): Long = 4_915_200L
+
+        override fun compareTensorPreparationStrategies(
+            bitmap: Bitmap,
+            orientationDegrees: Int
+        ): TensorEquivalenceResult = TensorEquivalenceResult(
+            elementCount = 1_228_800,
+            byteCountA = 4_915_200,
+            byteCountB = 4_915_200,
+            isBitwiseEqual = true,
+            maxAbsDiff = 0f,
+            mismatchedElements = 0
+        )
+
         override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> =
             detectWithTimings(bitmap, orientationDegrees).detections
 
-        override fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int): DetectorTimedResult {
+        override fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int): DetectorTimedResult =
+            detectWithTensorStrategy(bitmap, orientationDegrees, TensorPackingStrategy.OPTIMIZED_BULK)
+
+        override fun detectWithTensorStrategy(
+            bitmap: Bitmap,
+            orientationDegrees: Int,
+            strategy: TensorPackingStrategy
+        ): DetectorTimedResult {
+            strategiesObserved.add(strategy)
             val count = detectCallCount.incrementAndGet()
             if (sleepPerDetectMs > 0L) Thread.sleep(sleepPerDetectMs)
             if (detectorFailAfterCalls != null && count >= detectorFailAfterCalls) {
@@ -98,14 +129,27 @@ class PerformanceBenchmarkTest {
                 2 -> 14_000_000L
                 else -> 8_000_000L
             }
+            val isRef = strategy == TensorPackingStrategy.REFERENCE_SCALAR
+            val pixelExtractionNs = 800_000L
+            val rgbPackNs = if (isRef) 180_000_000L else 6_000_000L
+            val bulkTransferNs = if (isRef) 0L else 1_200_000L
+            val outputPrepNs = 200_000L
+            val tensorPrepNs = pixelExtractionNs + rgbPackNs + bulkTransferNs + outputPrepNs
+            val rotNs = 1_500_000L
+            val decodeNs = 1_100_000L
+            val nmsNs = 300_000L
             return DetectorTimedResult(
                 detections = dets,
-                rotationPreprocessNs = 1_500_000L,
-                tensorPrepNs = 2_200_000L,
+                rotationPreprocessNs = rotNs,
+                tensorPrepNs = tensorPrepNs,
+                pixelExtractionNs = pixelExtractionNs,
+                rgbNormalizeAndPackNs = rgbPackNs,
+                bulkBufferTransferNs = bulkTransferNs,
+                outputBufferPrepNs = outputPrepNs,
                 interpreterNs = interpNs,
-                decodeNs = 1_100_000L,
-                nmsNs = 300_000L,
-                detectorTotalNs = 5_100_000L + interpNs
+                decodeNs = decodeNs,
+                nmsNs = nmsNs,
+                detectorTotalNs = rotNs + tensorPrepNs + interpNs + decodeNs + nmsNs
             )
         }
 
@@ -227,11 +271,19 @@ class PerformanceBenchmarkTest {
         assertNotNull(stage)
         assertTrue(stage!!.conversionNs >= 0L)
         assertEquals(1_500_000L, stage.rotationPreprocessNs)
-        assertEquals(2_200_000L, stage.tensorPrepNs)
+        assertEquals(8_200_000L, stage.tensorPrepNs)
+        assertEquals(800_000L, stage.pixelExtractionNs)
+        assertEquals(6_000_000L, stage.rgbNormalizeAndPackNs)
+        assertEquals(1_200_000L, stage.bulkBufferTransferNs)
+        assertEquals(200_000L, stage.outputBufferPrepNs)
+        assertEquals(
+            stage.tensorPrepNs,
+            stage.pixelExtractionNs + stage.rgbNormalizeAndPackNs + stage.bulkBufferTransferNs + stage.outputBufferPrepNs
+        )
         assertEquals(8_000_000L, stage.interpreterNs)
         assertEquals(1_100_000L, stage.decodeNs)
         assertEquals(300_000L, stage.nmsNs)
-        assertEquals(13_100_000L, stage.detectorTotalNs)
+        assertEquals(19_100_000L, stage.detectorTotalNs)
         assertTrue(stage.decisionEngineNs > 0L)
         assertTrue(stage.totalFrameProcessingNs > 0L)
 
@@ -463,6 +515,333 @@ class PerformanceBenchmarkTest {
             state.sustainedLateWindow!!.interpreter.meanMs > state.sustainedEarlyWindow!!.interpreter.meanMs
         )
         assertTrue(state.lastCompletedReportText!!.contains("Battery Sensor Temperature (C): 34.2"))
+        coordinator.shutdown()
+    }
+
+    private fun testThermalSnapshot(elapsedMs: Long = 100L) = DeviceThermalSnapshot(
+        capturedAtElapsedMs = elapsedMs,
+        thermalStatusCode = 0,
+        thermalStatusLabel = "NONE",
+        batteryLevelPercent = 82,
+        isCharging = false,
+        batteryStatusLabel = "DISCHARGING",
+        batteryTempCelsius = 31.4f,
+        deviceModel = "Test POCO F5",
+        androidRelease = "15",
+        sdkInt = 35,
+        supportedAbis = listOf("arm64-v8a")
+    )
+
+    @Test
+    fun zeroDetectionOutputConsistencyIsExplicitlyLabeledInsufficientEvidence() {
+        val emptySummary = OutputConsistencyComparator.compare(emptyList(), emptyList())
+        assertTrue(emptySummary.withinTolerance)
+        assertFalse(emptySummary.hasNonEmptyDetections)
+        assertTrue(emptySummary.evidenceNote.contains("ZERO_DETECTIONS"))
+        assertTrue(emptySummary.evidenceNote.contains("insufficient evidence"))
+    }
+
+    @Test
+    fun abTensorBenchmarkRunsBothStrategiesComparesTensorsAndFlagsZeroDetections() {
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4)).apply {
+            nextDetections = { emptyList() }
+        }
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        val coordinator = InferenceBenchmarkCoordinator(
+            objectDetector = detector,
+            yoloAnalyzer = analyzer,
+            frameDispatcher = FrameAnalysisDispatcher(),
+            thermalProvider = { testThermalSnapshot() },
+            isLiveCameraReady = { false },
+            bitmapFactory = { allocateTestBitmap() },
+            availableProcessorsProvider = { 8 },
+            benchmarkExecutor = Executors.newSingleThreadExecutor()
+        )
+
+        assertTrue(coordinator.startAbTensorBenchmark(warmupIterations = 2, measuredIterations = 6))
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (coordinator.state.value.isRunning && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        val state = coordinator.state.value
+        assertEquals(BenchmarkLifecycleState.COMPLETED, state.lifecycleState)
+        val ab = state.abBenchmarkSummary
+        assertNotNull(ab)
+        assertEquals(TensorPackingStrategy.REFERENCE_SCALAR, ab!!.referenceResult.strategy)
+        assertEquals(TensorPackingStrategy.OPTIMIZED_BULK, ab.optimizedResult.strategy)
+        assertEquals(6, ab.referenceResult.measuredIterations)
+        assertEquals(6, ab.optimizedResult.measuredIterations)
+        assertTrue(
+            "Optimized tensorPrep mean should be lower than scalar reference",
+            ab.optimizedResult.stageLatencies.tensorPrep.meanMs < ab.referenceResult.stageLatencies.tensorPrep.meanMs
+        )
+        assertTrue(ab.tensorEquivalence!!.isBitwiseEqual)
+        assertEquals(4_915_200L, ab.scratchMemoryBytes)
+        assertFalse(ab.outputConsistency!!.hasNonEmptyDetections)
+        assertTrue(ab.sameFrameComparisonNote.contains("insufficient evidence"))
+        assertTrue(state.lastCompletedReportText!!.contains("[A/B Tensor Preparation Benchmark]"))
+        coordinator.shutdown()
+    }
+
+    @Test
+    fun sameFrameCameraAbVerificationRunsBothStrategiesOnExactSameCapturedFrame() {
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4))
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        val capturedBitmap = allocateTestBitmap()
+        val coordinator = InferenceBenchmarkCoordinator(
+            objectDetector = detector,
+            yoloAnalyzer = analyzer,
+            frameDispatcher = FrameAnalysisDispatcher(),
+            thermalProvider = { testThermalSnapshot() },
+            isLiveCameraReady = { true },
+            singleFrameCapturer = { cb ->
+                cb(
+                    Result.success(
+                        CapturedInMemoryFrame(
+                            bitmap = capturedBitmap,
+                            rotationDegrees = 90,
+                            width = 640,
+                            height = 480,
+                            capturedAtElapsedMs = 1000L
+                        )
+                    )
+                )
+            },
+            availableProcessorsProvider = { 8 },
+            benchmarkExecutor = Executors.newSingleThreadExecutor()
+        )
+
+        assertTrue(coordinator.startSameFrameCameraAbComparison())
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (coordinator.state.value.isRunning && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        val state = coordinator.state.value
+        assertEquals(BenchmarkLifecycleState.COMPLETED, state.lifecycleState)
+        val sf = state.sameFrameAbResult
+        assertNotNull(sf)
+        assertEquals(90, sf!!.rotationDegrees)
+        assertTrue(sf.tensorEquivalence!!.isBitwiseEqual)
+        assertEquals(listOf(56), sf.outputConsistency.baselineClassIds)
+        assertEquals(listOf(56), sf.outputConsistency.candidateClassIds)
+        assertTrue(sf.outputConsistency.hasNonEmptyDetections)
+        assertTrue(detector.strategiesObserved.contains(TensorPackingStrategy.REFERENCE_SCALAR))
+        assertTrue(detector.strategiesObserved.contains(TensorPackingStrategy.OPTIMIZED_BULK))
+        coordinator.shutdown()
+    }
+
+    @Test
+    fun benchmarkLifecycleDoesNotPublishCompletedUntilRestorationFinishesAndRejectsStartDuringRestoring() {
+        val enteredRestoreLatch = CountDownLatch(1)
+        val allowRestoreFinishLatch = CountDownLatch(1)
+        val sawCompletedWhileRestoring = AtomicBoolean(false)
+        val startRejectedDuringRestoring = AtomicBoolean(false)
+
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4))
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        lateinit var coordinator: InferenceBenchmarkCoordinator
+        detector.onReconfigureThreadCount = { requested ->
+            if (requested == 4 && detector.reconfiguredHistory.contains(1)) {
+                enteredRestoreLatch.countDown()
+                allowRestoreFinishLatch.await(3, TimeUnit.SECONDS)
+                if (coordinator.state.value.lifecycleState == BenchmarkLifecycleState.COMPLETED) {
+                    sawCompletedWhileRestoring.set(true)
+                }
+                if (!coordinator.startControlledBenchmark(1, 1)) {
+                    startRejectedDuringRestoring.set(true)
+                }
+            }
+            true
+        }
+
+        coordinator = InferenceBenchmarkCoordinator(
+            objectDetector = detector,
+            yoloAnalyzer = analyzer,
+            frameDispatcher = FrameAnalysisDispatcher(),
+            thermalProvider = { testThermalSnapshot() },
+            isLiveCameraReady = { false },
+            bitmapFactory = { allocateTestBitmap() },
+            availableProcessorsProvider = { 4 },
+            benchmarkExecutor = Executors.newSingleThreadExecutor()
+        )
+
+        assertTrue(coordinator.startControlledBenchmark(warmupIterations = 1, measuredIterations = 2, candidateThreads = listOf(1)))
+        assertTrue("Expected restoration phase to execute", enteredRestoreLatch.await(3, TimeUnit.SECONDS))
+        assertEquals(BenchmarkLifecycleState.RESTORING, coordinator.state.value.lifecycleState)
+        assertTrue(coordinator.state.value.isRunning)
+        allowRestoreFinishLatch.countDown()
+
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (coordinator.state.value.isRunning && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        assertFalse("COMPLETED must not be published before restoration finishes", sawCompletedWhileRestoring.get())
+        assertTrue("New benchmark must be rejected during RESTORING", startRejectedDuringRestoring.get())
+        assertEquals(BenchmarkLifecycleState.COMPLETED, coordinator.state.value.lifecycleState)
+        assertEquals(4, detector.currentThreads)
+        coordinator.shutdown()
+    }
+
+    @Test
+    fun benchmarkLifecycleReportsRestorationFailureExplicitly() {
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4))
+        detector.onReconfigureThreadCount = { requested ->
+            // Fail only when restoring back to 4 threads after running 1 thread
+            !(requested == 4 && detector.reconfiguredHistory.contains(1))
+        }
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        val coordinator = InferenceBenchmarkCoordinator(
+            objectDetector = detector,
+            yoloAnalyzer = analyzer,
+            frameDispatcher = FrameAnalysisDispatcher(),
+            thermalProvider = { testThermalSnapshot() },
+            isLiveCameraReady = { false },
+            bitmapFactory = { allocateTestBitmap() },
+            availableProcessorsProvider = { 4 },
+            benchmarkExecutor = Executors.newSingleThreadExecutor()
+        )
+
+        assertTrue(coordinator.startControlledBenchmark(warmupIterations = 1, measuredIterations = 2, candidateThreads = listOf(1)))
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (coordinator.state.value.isRunning && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        val state = coordinator.state.value
+        assertEquals(BenchmarkLifecycleState.ERROR, state.lifecycleState)
+        assertNotNull(state.errorMessage)
+        assertTrue(state.errorMessage!!.contains("restoration", ignoreCase = true))
+        assertFalse(state.isRunning)
+        coordinator.shutdown()
+    }
+
+    @Test
+    fun controlledBenchmarkPreventsSilentInterleavingWithLiveAnalyzer() {
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4))
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        val bmp = allocateTestBitmap()
+        val liveFrame = object : CameraFrame {
+            override val metadata = CameraFrameMetadata(
+                source = CameraFrameSource.PHONE_CAMERA_X,
+                sessionId = 1L,
+                width = 640,
+                height = 480,
+                pixelFormat = CameraFramePixelFormat.CAMERAX_IMAGE_PROXY,
+                rotationDegrees = 0,
+                arrivalElapsedMs = 990L,
+                ownership = FrameBufferOwnership.BORROWED_LIFECYCLE_MANAGED
+            )
+            override val isReleased: Boolean = false
+            override fun toBitmap(): Bitmap = bmp
+            override fun release() {}
+        }
+
+        assertTrue(analyzer.beginExclusiveDetectorBenchmark())
+        val callsBefore = detector.detectCallCount.get()
+        val suppressedTimings = analyzer.analyzeFrameWithGeneration(liveFrame, analyzer.currentGeneration())
+        assertFalse(suppressedTimings.published)
+        assertEquals("Live frame must not invoke detector during exclusive benchmark", callsBefore, detector.detectCallCount.get())
+        analyzer.endExclusiveDetectorBenchmark()
+
+        val resumedTimings = analyzer.analyzeFrameWithGeneration(liveFrame, analyzer.currentGeneration())
+        assertTrue(resumedTimings.published)
+        assertEquals(callsBefore + 1, detector.detectCallCount.get())
+    }
+
+    @Test
+    fun liveThreadComparisonBenchmarkRuns2TAnd4TAndRestoresProductionConfig() {
+        val detector = FakeBenchmarkDetector(DetectorConfig(numThreads = 4))
+        val analyzer = YoloFrameAnalyzer(
+            detector = detector,
+            elapsedTimeProvider = { 1000L },
+            wallTimeProvider = { 1000L }
+        )
+        val scheduler = FrameScheduler(targetFps = 5.0)
+        val dispatcher = FrameAnalysisDispatcher(scheduler)
+        val elapsedClock = AtomicLong(1_000L)
+
+        val coordinator = InferenceBenchmarkCoordinator(
+            objectDetector = detector,
+            yoloAnalyzer = analyzer,
+            frameDispatcher = dispatcher,
+            thermalProvider = { testThermalSnapshot(elapsedClock.get()) },
+            isLiveCameraReady = { true },
+            elapsedTimeProvider = { elapsedClock.get() },
+            sleepFn = {
+                val t = elapsedClock.addAndGet(500L)
+                val threads = detector.activeThreadCount()
+                val interpNs = if (threads == 2) 14_000_000L else 8_000_000L
+                analyzer.onBenchmarkSample?.invoke(
+                    LiveInferenceSample(
+                        completedElapsedMs = t,
+                        published = true,
+                        failed = false,
+                        stageTimings = InferenceStageTimings(
+                            conversionNs = 1_000_000L,
+                            rotationPreprocessNs = 1_500_000L,
+                            tensorPrepNs = 7_000_000L,
+                            pixelExtractionNs = 800_000L,
+                            rgbNormalizeAndPackNs = 5_000_000L,
+                            bulkBufferTransferNs = 1_000_000L,
+                            outputBufferPrepNs = 200_000L,
+                            interpreterNs = interpNs,
+                            decodeNs = 1_000_000L,
+                            nmsNs = 200_000L,
+                            detectorTotalNs = 9_700_000L + interpNs,
+                            decisionEngineNs = 300_000L,
+                            speechSubmissionNs = 100_000L,
+                            totalFrameProcessingNs = 11_100_000L + interpNs
+                        )
+                    )
+                )
+            },
+            benchmarkExecutor = Executors.newSingleThreadExecutor()
+        )
+
+        coordinator.setSchedulerMode(SchedulerBenchmarkMode.UNTHROTTLED)
+        assertTrue(coordinator.startLiveThreadComparisonBenchmark(warmupSeconds = 1, measuredSeconds = 2, repeatsPerConfig = 2))
+
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (coordinator.state.value.isRunning && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+
+        val state = coordinator.state.value
+        assertEquals(BenchmarkLifecycleState.COMPLETED, state.lifecycleState)
+        assertEquals(4, detector.currentThreads)
+        assertEquals(5.0, scheduler.targetFps, 0.001)
+        val cmp = state.liveThreadComparison
+        assertNotNull(cmp)
+        assertEquals(listOf(4, 2, 2, 4), cmp!!.executionOrder)
+        assertEquals(4, cmp.legs.size)
+        assertTrue(cmp.twoThreadDetectorMeanMs > cmp.fourThreadDetectorMeanMs)
+        val report = state.lastCompletedReportText!!
+        assertTrue(report.contains("Physical-camera capture FPS: Unavailable"))
+        assertTrue(report.contains("analyzerDelivered="))
+        assertTrue(report.contains("rollingWindow="))
         coordinator.shutdown()
     }
 }

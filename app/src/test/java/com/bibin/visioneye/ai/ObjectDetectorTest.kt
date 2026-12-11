@@ -1,13 +1,20 @@
 package com.bibin.visioneye.ai
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tensorflow.lite.DataType
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ObjectDetectorTest {
 
@@ -582,5 +589,270 @@ class ObjectDetectorTest {
         assertFalse(analyzer.yoloState.value.isReady)
         assertEquals(DetectorStatusCode.MODEL_SCHEMA_MISMATCH, analyzer.yoloState.value.statusCode)
         assertEquals("MODEL SCHEMA MISMATCH", analyzer.yoloState.value.statusMessage)
+    }
+
+    @Test
+    fun imagePreprocessor_referenceAndOptimizedNchwEquivalence_bitwiseExact() {
+        val pixels = intArrayOf(
+            0xFF000000.toInt(), // Black
+            0xFFFFFFFF.toInt(), // White
+            0xFFFF0000.toInt(), // Red
+            0xFF00FF00.toInt(), // Green
+            0xFF0000FF.toInt(), // Blue
+            0xFF123456.toInt(), // Mixed 1
+            0xFFABCDEF.toInt(), // Mixed 2
+            0xFF804020.toInt(), // Mixed 3
+            0xFF7F8081.toInt()  // Mixed 4
+        )
+
+        val refBuf = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 3,
+            height = 3,
+            layout = TensorLayout.NCHW,
+            strategy = TensorPackingStrategy.REFERENCE_SCALAR
+        )
+        val optBuf = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 3,
+            height = 3,
+            layout = TensorLayout.NCHW,
+            strategy = TensorPackingStrategy.OPTIMIZED_BULK
+        )
+
+        val eq = ImagePreprocessor.compareTensorBuffers(refBuf, optBuf)
+        assertEquals(3 * 3 * 3, eq.elementCount)
+        assertTrue("Expected bitwise equality for NCHW", eq.isBitwiseEqual)
+        assertEquals(0f, eq.maxAbsDiff, 0f)
+        assertEquals(0, eq.mismatchedElements)
+    }
+
+    @Test
+    fun imagePreprocessor_referenceAndOptimizedNhwcEquivalence_bitwiseExact() {
+        val pixels = intArrayOf(
+            0xFF000000.toInt(),
+            0xFFFFFFFF.toInt(),
+            0xFFFF0000.toInt(),
+            0xFF00FF00.toInt(),
+            0xFF0000FF.toInt(),
+            0xFF3A7BD5.toInt()
+        )
+
+        val refBuf = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 3,
+            height = 2,
+            layout = TensorLayout.NHWC,
+            strategy = TensorPackingStrategy.REFERENCE_SCALAR
+        )
+        val optBuf = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 3,
+            height = 2,
+            layout = TensorLayout.NHWC,
+            strategy = TensorPackingStrategy.OPTIMIZED_BULK
+        )
+
+        val eq = ImagePreprocessor.compareTensorBuffers(refBuf, optBuf)
+        assertEquals(3 * 2 * 3, eq.elementCount)
+        assertTrue("Expected bitwise equality for NHWC", eq.isBitwiseEqual)
+        assertEquals(0, eq.mismatchedElements)
+
+        val floats = FloatArray(18)
+        optBuf.asFloatBuffer().get(floats)
+        // Pixel 2 = Pure Red -> interleaved at index 6, 7, 8
+        assertEquals(1.0f, floats[6], 0f)
+        assertEquals(0.0f, floats[7], 0f)
+        assertEquals(0.0f, floats[8], 0f)
+        // Pixel 4 = Pure Blue -> interleaved at index 12, 13, 14
+        assertEquals(0.0f, floats[12], 0f)
+        assertEquals(0.0f, floats[13], 0f)
+        assertEquals(1.0f, floats[14], 0f)
+    }
+
+    @Test
+    fun imagePreprocessor_all256ChannelValues_bitwiseEqualNormalization() {
+        val pixels = IntArray(256) { c ->
+            (0xFF shl 24) or (c shl 16) or ((255 - c) shl 8) or ((c * 7) and 0xFF)
+        }
+
+        val refNchw = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 16,
+            height = 16,
+            layout = TensorLayout.NCHW,
+            strategy = TensorPackingStrategy.REFERENCE_SCALAR
+        )
+        val optNchw = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = pixels,
+            width = 16,
+            height = 16,
+            layout = TensorLayout.NCHW,
+            strategy = TensorPackingStrategy.OPTIMIZED_BULK
+        )
+        val eqNchw = ImagePreprocessor.compareTensorBuffers(refNchw, optNchw)
+        assertTrue("All 256 values must match reference bitwise in NCHW", eqNchw.isBitwiseEqual)
+
+        val floats = FloatArray(256 * 3)
+        optNchw.asFloatBuffer().get(floats)
+        for (c in 0 until 256) {
+            val expectedR = c / 255.0f
+            val expectedG = (255 - c) / 255.0f
+            val expectedB = ((c * 7) and 0xFF) / 255.0f
+            assertEquals(java.lang.Float.floatToRawIntBits(expectedR), java.lang.Float.floatToRawIntBits(floats[c]))
+            assertEquals(java.lang.Float.floatToRawIntBits(expectedG), java.lang.Float.floatToRawIntBits(floats[256 + c]))
+            assertEquals(java.lang.Float.floatToRawIntBits(expectedB), java.lang.Float.floatToRawIntBits(floats[512 + c]))
+        }
+    }
+
+    @Test
+    fun imagePreprocessor_alphaChannelIgnored() {
+        val pixelsAlpha00 = intArrayOf(0x00112233, 0x00ABCDEF)
+        val pixelsAlpha7F = intArrayOf(0x7F112233, 0x7FABCDEF)
+        val pixelsAlphaFF = intArrayOf(0xFF112233.toInt(), 0xFFABCDEF.toInt())
+
+        val buf00 = ImagePreprocessor.packPixelsToFloatBuffer(pixelsAlpha00, 2, 1, TensorLayout.NCHW)
+        val buf7F = ImagePreprocessor.packPixelsToFloatBuffer(pixelsAlpha7F, 2, 1, TensorLayout.NCHW)
+        val bufFF = ImagePreprocessor.packPixelsToFloatBuffer(pixelsAlphaFF, 2, 1, TensorLayout.NCHW)
+
+        assertTrue(ImagePreprocessor.compareTensorBuffers(buf00, buf7F).isBitwiseEqual)
+        assertTrue(ImagePreprocessor.compareTensorBuffers(buf7F, bufFF).isBitwiseEqual)
+    }
+
+    @Test
+    fun imagePreprocessor_nonSquareDimensions_nchwAndNhwc() {
+        val width = 5
+        val height = 3
+        val pixels = IntArray(width * height) { idx ->
+            (0xFF shl 24) or ((idx * 15) shl 16) or ((idx * 11) shl 8) or (idx * 7)
+        }
+
+        for (layout in listOf(TensorLayout.NCHW, TensorLayout.NHWC)) {
+            val ref = ImagePreprocessor.packPixelsToFloatBuffer(
+                pixels, width, height, layout, strategy = TensorPackingStrategy.REFERENCE_SCALAR
+            )
+            val opt = ImagePreprocessor.packPixelsToFloatBuffer(
+                pixels, width, height, layout, strategy = TensorPackingStrategy.OPTIMIZED_BULK
+            )
+            assertEquals(0, opt.position())
+            assertEquals(width * height * 3 * Float.SIZE_BYTES, opt.limit())
+            assertEquals(ByteOrder.nativeOrder(), opt.order())
+            assertTrue("Non-square $layout must match reference bitwise", ImagePreprocessor.compareTensorBuffers(ref, opt).isBitwiseEqual)
+        }
+    }
+
+    @Test
+    fun imagePreprocessor_reusableScratchBuffers_positionLimitByteOrderAndNoStaleData() {
+        val scratch = TensorPreparationScratchBuffers()
+
+        // 1. Pack 4x4 all-white (all 1.0f)
+        val white4x4 = IntArray(4 * 4) { 0xFFFFFFFF.toInt() }
+        val buf1 = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = white4x4,
+            width = 4,
+            height = 4,
+            layout = TensorLayout.NCHW,
+            scratchBuffers = scratch
+        )
+        assertEquals(0, buf1.position())
+        assertEquals(4 * 4 * 3 * 4, buf1.limit())
+        assertEquals(4 * 4 * 3 * 4, buf1.remaining())
+        assertEquals(ByteOrder.nativeOrder(), buf1.order())
+        assertEquals(4 * 4 * 3 * 4L, scratch.estimatedFloatScratchBytes())
+
+        // 2. Reuse for smaller 2x2 all-black (all 0.0f): must not expose stale 1.0f
+        val black2x2 = IntArray(2 * 2) { 0xFF000000.toInt() }
+        val buf2 = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = black2x2,
+            width = 2,
+            height = 2,
+            layout = TensorLayout.NCHW,
+            scratchBuffers = scratch
+        )
+        assertSame("Direct buffer should be reused when capacity suffices", buf1, buf2)
+        assertEquals(0, buf2.position())
+        assertEquals(2 * 2 * 3 * 4, buf2.limit())
+        assertEquals(2 * 2 * 3 * 4, buf2.remaining())
+        assertEquals(ByteOrder.nativeOrder(), buf2.order())
+        val smallFloats = FloatArray(12)
+        buf2.duplicate().order(buf2.order()).asFloatBuffer().get(smallFloats)
+        for (v in smallFloats) {
+            assertEquals("Stale non-zero value found after buffer reuse", 0.0f, v, 0f)
+        }
+
+        // 3. Reuse for larger 6x5 non-square image: must resize cleanly
+        val mixed6x5 = IntArray(6 * 5) { idx -> (0xFF shl 24) or (idx * 0x050301) }
+        val buf3 = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = mixed6x5,
+            width = 6,
+            height = 5,
+            layout = TensorLayout.NCHW,
+            scratchBuffers = scratch
+        )
+        assertNotSame("Larger dimensions must reallocate buffer cleanly", buf1, buf3)
+        assertEquals(0, buf3.position())
+        assertEquals(6 * 5 * 3 * 4, buf3.limit())
+        val ref3 = ImagePreprocessor.packPixelsToFloatBuffer(
+            pixels = mixed6x5,
+            width = 6,
+            height = 5,
+            layout = TensorLayout.NCHW,
+            strategy = TensorPackingStrategy.REFERENCE_SCALAR
+        )
+        assertTrue(ImagePreprocessor.compareTensorBuffers(ref3, buf3).isBitwiseEqual)
+
+        // 4. Clear releases all references
+        scratch.clear()
+        assertNull(scratch.pixelArray)
+        assertNull(scratch.floatArray)
+        assertNull(scratch.byteBuffer)
+        assertEquals(0L, scratch.estimatedTotalScratchBytes())
+    }
+
+    @Test
+    fun imagePreprocessor_invalidDimensionsAndInsufficientPixels_throwIllegalArgument() {
+        val pixels = IntArray(4) { 0xFFFFFFFF.toInt() }
+        val invalidCases = listOf(
+            Triple(pixels, 0, 2),
+            Triple(pixels, 2, 0),
+            Triple(pixels, -2, 2),
+            Triple(pixels, 100_000, 100_000), // Integer overflow protection
+            Triple(pixels, 3, 2) // Needs 6 pixels, only 4 supplied
+        )
+        for ((px, w, h) in invalidCases) {
+            var threw = false
+            try {
+                ImagePreprocessor.packPixelsToFloatBuffer(px, w, h)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for ${w}x$h with ${px.size} pixels", threw)
+        }
+    }
+
+    @Test
+    fun tensorScratchBuffers_ownedPerInstanceAndReleasedOnDetectorClose() {
+        val scratchA = TensorPreparationScratchBuffers()
+        val scratchB = TensorPreparationScratchBuffers()
+        val px = IntArray(4) { 0xFF102030.toInt() }
+        val bufA = ImagePreprocessor.packPixelsToFloatBuffer(px, 2, 2, scratchBuffers = scratchA)
+        val bufB = ImagePreprocessor.packPixelsToFloatBuffer(px, 2, 2, scratchBuffers = scratchB)
+
+        assertNotSame(bufA, bufB)
+        assertNotSame(scratchA.floatArray, scratchB.floatArray)
+
+        // Verify 640x640 FloatArray footprint equals 4,915,200 bytes (~4.69 MiB)
+        val config = DetectorConfig()
+        assertEquals(4_915_200L, config.inputElementCount.toLong() * Float.SIZE_BYTES.toLong())
+
+        val fakeContext = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+        }
+        val detector = YoloV8Detector(fakeContext, config)
+        assertEquals(0L, detector.estimatedScratchMemoryBytes())
+        detector.close()
+        assertEquals(DetectorState.Closed, detector.state.value)
+        assertEquals(0L, detector.estimatedScratchMemoryBytes())
+        assertFalse(detector.reconfigureThreadCount(2))
     }
 }
