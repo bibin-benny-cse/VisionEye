@@ -173,13 +173,11 @@ class ProximityEstimationTest {
         val res2 = engine.process(listOf(createDetection("chair", height = 0.45f)), timestampMs = 1200L)
         assertEquals(1, res2.selectedAlerts.size)
         assertEquals(ProximityLevel.MEDIUM, res2.selectedAlerts.first().proximity)
-        assertEquals("chair, medium, ahead", res2.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", res2.selectedAlerts.first().message)
 
         // Frame 3: Single frame height spike into NEAR (height = 0.85f)
-        // With alpha = 0.35: smoothed = 0.35 * 0.85 + 0.65 * 0.45 = 0.59f >= nearThreshold (0.55f)
         // Must NOT immediately alert as NEAR because transition requires 2 consecutive observations
         val res3 = engine.process(listOf(createDetection("chair", height = 0.85f)), timestampMs = 1400L)
-        // If selected in cooldown check, its proximity must still be MEDIUM
         if (res3.selectedAlerts.isNotEmpty()) {
             assertEquals("First frame of height increase must remain at previous proximity", ProximityLevel.MEDIUM, res3.selectedAlerts.first().proximity)
         }
@@ -189,7 +187,7 @@ class ProximityEstimationTest {
         val res4 = engine.process(listOf(createDetection("chair", height = 0.85f)), timestampMs = 1600L)
         assertEquals(1, res4.selectedAlerts.size)
         assertEquals(ProximityLevel.NEAR, res4.selectedAlerts.first().proximity)
-        assertEquals("chair, close, ahead", res4.selectedAlerts.first().message)
+        assertEquals("Caution, chair ahead.", res4.selectedAlerts.first().message)
         assertNotNull("Confirmed transition produces NEAR speech event", res4.newAlertEvent)
     }
 
@@ -201,24 +199,22 @@ class ProximityEstimationTest {
         val resMedium = engine.process(listOf(createDetection("chair", height = 0.45f, centerX = 0.50f)), timestampMs = 1200L)
 
         assertEquals("MEDIUM alert emitted on initial stabilization", 1, resMedium.selectedAlerts.size)
-        assertEquals("chair, medium, ahead", resMedium.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resMedium.selectedAlerts.first().message)
         assertEquals(ProximityLevel.MEDIUM, resMedium.selectedAlerts.first().proximity)
         assertNotNull("newAlertEvent is created for first speech", resMedium.newAlertEvent)
-        assertEquals("chair, medium, ahead", resMedium.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resMedium.newAlertEvent?.message)
 
         // Frames 3 & 4: User approaches object; height increases into NEAR (0.85f)
-        // Frame 3: First observation above NEAR threshold (candidate count = 1)
         engine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 1400L)
-        // Frame 4: Second observation above NEAR threshold (confirmed transition)
         val resEscalated = engine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 1600L)
 
         assertEquals("NEAR alert selected", 1, resEscalated.selectedAlerts.size)
-        assertEquals("chair, close, ahead", resEscalated.selectedAlerts.first().message)
+        assertEquals("Caution, chair ahead.", resEscalated.selectedAlerts.first().message)
         assertEquals(ProximityLevel.NEAR, resEscalated.selectedAlerts.first().proximity)
 
         // Escalation to NEAR in the same sector MUST create a new alert event despite same position
         assertNotNull("Escalation to NEAR creates new speech event", resEscalated.newAlertEvent)
-        assertEquals("chair, close, ahead", resEscalated.newAlertEvent?.message)
+        assertEquals("Caution, chair ahead.", resEscalated.newAlertEvent?.message)
     }
 
     // G. NEAR -> MEDIUM de-escalation remains silent (does not repeat speech)
@@ -227,7 +223,7 @@ class ProximityEstimationTest {
         // Frames 1 & 2: Object starts at NEAR
         engine.process(listOf(createDetection("chair", height = 0.80f, centerX = 0.50f)), timestampMs = 1000L)
         val resNear = engine.process(listOf(createDetection("chair", height = 0.80f, centerX = 0.50f)), timestampMs = 1200L)
-        assertEquals("chair, close, ahead", resNear.newAlertEvent?.message)
+        assertEquals("Caution, chair ahead.", resNear.newAlertEvent?.message)
 
         // User backs away: height drops to MEDIUM (0.35f) across consecutive frames
         engine.process(listOf(createDetection("chair", height = 0.35f, centerX = 0.50f)), timestampMs = 1400L)
@@ -245,7 +241,7 @@ class ProximityEstimationTest {
         // Frames 1 & 2: Stabilize in NEAR
         engine.process(listOf(createDetection("person", height = 0.80f, centerX = 0.50f)), timestampMs = 1000L)
         val resInitial = engine.process(listOf(createDetection("person", height = 0.80f, centerX = 0.50f)), timestampMs = 1200L)
-        assertEquals("person, close, ahead", resInitial.newAlertEvent?.message)
+        assertEquals("Caution, person ahead.", resInitial.newAlertEvent?.message)
 
         // Subsequent frames while holding position at NEAR (t = 1400ms, 1600ms, 1800ms)
         for (t in listOf(1400L, 1600L, 1800L, 2000L)) {
@@ -275,14 +271,13 @@ class ProximityEstimationTest {
 
         val res2 = engine.process(listOf(createDetection("chair", height = 0.80f, centerX = 0.20f)), timestampMs = 4200L)
         assertEquals("Reappeared object alerts upon re-stabilization", 1, res2.selectedAlerts.size)
-        assertEquals("chair, close, on your left", res2.selectedAlerts.first().message)
+        assertEquals("Chair nearby on your left.", res2.selectedAlerts.first().message)
         assertEquals(ProximityLevel.NEAR, res2.selectedAlerts.first().proximity)
     }
 
-    // J. Alert priority and capacity cap remain strictly preserved
+    // J. Context-aware hazard ranking: central obstacle and nearby object outrank distant peripheral object
     @Test
-    fun testJ_priorityAndCapacityPreservedWithProximity() {
-        // 3 objects: cup (low priority, NEAR), person (urgent priority, MEDIUM), chair (medium priority, FAR)
+    fun testJ_contextAwareHazardRankingAndCapacityPreserved() {
         val cupNear = createDetection("cup", height = 0.50f, centerX = 0.85f)
         val personMed = createDetection("person", height = 0.50f, centerX = 0.50f)
         val chairFar = createDetection("chair", height = 0.15f, centerX = 0.15f)
@@ -293,15 +288,14 @@ class ProximityEstimationTest {
         // Capped at maxSelectedAlerts = 2
         assertEquals(2, result.selectedAlerts.size)
 
-        // Highest priority classes (person then chair) selected ahead of low priority cup,
-        // proving proximity does NOT compromise architectural class priority ranking
+        // Central person ahead ranks first; nearby cup outranks distant chair
         assertEquals("person", result.selectedAlerts[0].className)
         assertEquals(ProximityLevel.MEDIUM, result.selectedAlerts[0].proximity)
 
-        assertEquals("chair", result.selectedAlerts[1].className)
-        assertEquals(ProximityLevel.FAR, result.selectedAlerts[1].proximity)
+        assertEquals("cup", result.selectedAlerts[1].className)
+        assertEquals(ProximityLevel.NEAR, result.selectedAlerts[1].proximity)
 
-        assertEquals("1 detection suppressed by capacity cap", 1, result.suppressedCount)
+        assertEquals("1 distant peripheral detection suppressed by capacity cap", 1, result.suppressedCount)
     }
 
     /**
@@ -361,64 +355,50 @@ class ProximityEstimationTest {
         assertFalse("Duplicate NEAR alert rejected", arbitrator.submit(chairNear))
     }
 
-    // L. Explicit spoken patterns for all proximity levels and positions
+    // L. Spoken patterns for proximity, position, and hazard severity
     @Test
     fun testL_explicitSpokenPatterns_allProximityLevelsAndPositions() {
         val objects = listOf("person", "chair", "table", "door")
 
         for (obj in objects) {
-            // NEAR: "<object>, close, <position>"
-            assertEquals("$obj, close, ahead", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.NEAR))
-            assertEquals("$obj, close, on your left", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.NEAR))
-            assertEquals("$obj, close, on your right", AlertMessageFormatter.format(obj, HorizontalPosition.RIGHT, ProximityLevel.NEAR))
+            val cap = obj.replaceFirstChar { it.titlecase() }
+            assertEquals("Caution, $obj ahead.", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.NEAR, HazardLevel.URGENT))
+            assertEquals("$cap nearby on your left.", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.NEAR, HazardLevel.HIGH))
+            assertEquals("$cap nearby on your right.", AlertMessageFormatter.format(obj, HorizontalPosition.RIGHT, ProximityLevel.NEAR, HazardLevel.HIGH))
 
-            // MEDIUM: "<object>, medium, <position>"
-            assertEquals("$obj, medium, ahead", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.MEDIUM))
-            assertEquals("$obj, medium, on your left", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.MEDIUM))
-            assertEquals("$obj, medium, on your right", AlertMessageFormatter.format(obj, HorizontalPosition.RIGHT, ProximityLevel.MEDIUM))
+            assertEquals("$cap ahead.", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.MEDIUM))
+            assertEquals("$cap on your left.", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.MEDIUM))
+            assertEquals("$cap on your right.", AlertMessageFormatter.format(obj, HorizontalPosition.RIGHT, ProximityLevel.MEDIUM))
 
-            // FAR: "<object>, far, <position>"
-            assertEquals("$obj, far, ahead", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.FAR))
-            assertEquals("$obj, far, on your left", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.FAR))
-            assertEquals("$obj, far, on your right", AlertMessageFormatter.format(obj, HorizontalPosition.RIGHT, ProximityLevel.FAR))
-
-            // Capitalized variants for UI display banners
-            val capitalized = obj.replaceFirstChar { it.titlecase() }
-            assertEquals("$capitalized, close, ahead", AlertMessageFormatter.formatCapitalized(obj, HorizontalPosition.CENTER, ProximityLevel.NEAR))
-            assertEquals("$capitalized, medium, ahead", AlertMessageFormatter.formatCapitalized(obj, HorizontalPosition.CENTER, ProximityLevel.MEDIUM))
-            assertEquals("$capitalized, far, ahead", AlertMessageFormatter.formatCapitalized(obj, HorizontalPosition.CENTER, ProximityLevel.FAR))
+            assertEquals("$cap ahead.", AlertMessageFormatter.format(obj, HorizontalPosition.CENTER, ProximityLevel.FAR))
+            assertEquals("$cap on your left.", AlertMessageFormatter.format(obj, HorizontalPosition.LEFT, ProximityLevel.UNKNOWN))
         }
-
-        // Verify exact spokenText values on the ProximityLevel enum
-        assertEquals("close", ProximityLevel.NEAR.spokenText)
-        assertEquals("medium", ProximityLevel.MEDIUM.spokenText)
-        assertEquals("far", ProximityLevel.FAR.spokenText)
     }
 
     // M. FAR -> MEDIUM escalation produces a new updated alert event
     @Test
     fun testM_farToMediumEscalationTriggersAlert() {
-        // Frame 1 & 2: Object starts at FAR in CENTER (height = 0.15f < 0.25f mediumThreshold)
+        // Frame 1 & 2: Object starts at FAR in CENTER
         engine.process(listOf(createDetection("chair", height = 0.15f, centerX = 0.50f)), timestampMs = 1000L)
         val resFar = engine.process(listOf(createDetection("chair", height = 0.15f, centerX = 0.50f)), timestampMs = 1200L)
 
         assertEquals("FAR alert emitted on stabilization", 1, resFar.selectedAlerts.size)
         assertEquals(ProximityLevel.FAR, resFar.selectedAlerts.first().proximity)
-        assertEquals("chair, far, ahead", resFar.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resFar.selectedAlerts.first().message)
         assertNotNull("Speech event emitted for initial FAR observation", resFar.newAlertEvent)
-        assertEquals("chair, far, ahead", resFar.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resFar.newAlertEvent?.message)
 
-        // Frames 3 & 4: User approaches object; height increases into MEDIUM (height = 0.50f >= 0.25f mediumThreshold)
+        // Frames 3 & 4: User approaches object; height increases into MEDIUM
         engine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1400L)
         val resMedium = engine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1600L)
 
         assertEquals("MEDIUM alert selected", 1, resMedium.selectedAlerts.size)
         assertEquals(ProximityLevel.MEDIUM, resMedium.selectedAlerts.first().proximity)
-        assertEquals("chair, medium, ahead", resMedium.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resMedium.selectedAlerts.first().message)
 
         // Escalation from FAR to MEDIUM MUST generate a new speech event
         assertNotNull("FAR -> MEDIUM escalation generates speech event", resMedium.newAlertEvent)
-        assertEquals("chair, medium, ahead", resMedium.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resMedium.newAlertEvent?.message)
 
         // Further frames holding at MEDIUM must remain silent
         val resHold = engine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1800L)
@@ -431,7 +411,7 @@ class ProximityEstimationTest {
         // Stabilize at MEDIUM
         engine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1000L)
         val resMed = engine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1200L)
-        assertEquals("chair, medium, ahead", resMed.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resMed.newAlertEvent?.message)
 
         // User steps back; height drops into FAR (0.10f) across frames
         engine.process(listOf(createDetection("chair", height = 0.10f, centerX = 0.50f)), timestampMs = 1400L)
@@ -441,7 +421,7 @@ class ProximityEstimationTest {
 
         assertEquals(1, resDeescalated.selectedAlerts.size)
         assertEquals(ProximityLevel.FAR, resDeescalated.selectedAlerts.first().proximity)
-        assertEquals("chair, far, ahead", resDeescalated.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resDeescalated.selectedAlerts.first().message)
         assertNull("MEDIUM -> FAR de-escalation must remain silent", resDeescalated.newAlertEvent)
     }
 
@@ -536,29 +516,24 @@ class ProximityEstimationTest {
         testEngine.process(listOf(createDetection("chair", height = 0.15f, centerX = 0.50f)), timestampMs = 1000L)
         val resFar = testEngine.process(listOf(createDetection("chair", height = 0.15f, centerX = 0.50f)), timestampMs = 1200L)
         assertEquals(ProximityLevel.FAR, resFar.selectedAlerts.first().proximity)
-        assertEquals("chair, far, ahead", resFar.selectedAlerts.first().message)
-        assertEquals("chair, far, ahead", resFar.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resFar.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resFar.newAlertEvent?.message)
 
-        // Step 2: Approaching -> height increases to 0.50f (medium range [0.25f, 0.55f))
-        // Frame 1: Candidate count = 1, stays at FAR (suppressed by duplicate cooldown)
+        // Step 2: Approaching -> height increases to 0.50f
         val resApproach1 = testEngine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1400L)
         assertNull(resApproach1.newAlertEvent)
-        // Frame 2: Candidate count = 2, confirmed transition to MEDIUM!
         val resApproach2 = testEngine.process(listOf(createDetection("chair", height = 0.50f, centerX = 0.50f)), timestampMs = 1600L)
         assertEquals(ProximityLevel.MEDIUM, resApproach2.selectedAlerts.first().proximity)
-        assertEquals("chair, medium, ahead", resApproach2.selectedAlerts.first().message)
-        assertEquals("chair, medium, ahead", resApproach2.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resApproach2.selectedAlerts.first().message)
+        assertEquals("Chair ahead.", resApproach2.newAlertEvent?.message)
 
-        // Step 3: Approaching closer -> height increases to 0.85f (near range >= 0.55f)
-        // Frame 1: smoothed height adapts (0.35 * 0.85 + 0.65 * 0.352 = 0.5263f)
+        // Step 3: Approaching closer -> height increases to 0.85f
         testEngine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 1800L)
-        // Frame 2: smoothed height crosses 0.55f -> candidate count = 1
         testEngine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 2000L)
-        // Frame 3: confirmed transition to NEAR!
         val resClose = testEngine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 2200L)
         assertEquals(ProximityLevel.NEAR, resClose.selectedAlerts.first().proximity)
-        assertEquals("chair, close, ahead", resClose.selectedAlerts.first().message)
-        assertEquals("chair, close, ahead", resClose.newAlertEvent?.message)
+        assertEquals("Caution, chair ahead.", resClose.selectedAlerts.first().message)
+        assertEquals("Caution, chair ahead.", resClose.newAlertEvent?.message)
     }
 
     // Requirement 5: NEAR -> MEDIUM -> FAR while moving away
@@ -570,27 +545,24 @@ class ProximityEstimationTest {
         testEngine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 1000L)
         val resNear = testEngine.process(listOf(createDetection("chair", height = 0.85f, centerX = 0.50f)), timestampMs = 1200L)
         assertEquals(ProximityLevel.NEAR, resNear.selectedAlerts.first().proximity)
-        assertEquals("chair, close, ahead", resNear.newAlertEvent?.message)
+        assertEquals("Caution, chair ahead.", resNear.newAlertEvent?.message)
 
-        // Step 2: Retreating -> height drops to 0.35f (drops below 0.55 - 0.04 = 0.51f into MEDIUM)
-        // Feed frames across EMA smoothing and 2-frame confirmation
+        // Step 2: Retreating -> height drops to 0.35f into MEDIUM
         testEngine.process(listOf(createDetection("chair", height = 0.35f, centerX = 0.50f)), timestampMs = 1400L)
         testEngine.process(listOf(createDetection("chair", height = 0.35f, centerX = 0.50f)), timestampMs = 1600L)
         testEngine.process(listOf(createDetection("chair", height = 0.35f, centerX = 0.50f)), timestampMs = 1800L)
         val resMed = testEngine.process(listOf(createDetection("chair", height = 0.35f, centerX = 0.50f)), timestampMs = 2000L)
         assertEquals(ProximityLevel.MEDIUM, resMed.selectedAlerts.first().proximity)
-        assertEquals("chair, medium, ahead", resMed.selectedAlerts.first().message)
-        // De-escalation must NOT speak!
+        assertEquals("Chair ahead.", resMed.selectedAlerts.first().message)
         assertNull("NEAR -> MEDIUM retreat must remain silent", resMed.newAlertEvent)
 
-        // Step 3: Retreating further -> height drops to 0.05f (drops below 0.25 - 0.04 = 0.21f into FAR)
+        // Step 3: Retreating further -> height drops to 0.05f into FAR
         testEngine.process(listOf(createDetection("chair", height = 0.05f, centerX = 0.50f)), timestampMs = 2200L)
         testEngine.process(listOf(createDetection("chair", height = 0.05f, centerX = 0.50f)), timestampMs = 2400L)
         testEngine.process(listOf(createDetection("chair", height = 0.05f, centerX = 0.50f)), timestampMs = 2600L)
         val resFar = testEngine.process(listOf(createDetection("chair", height = 0.05f, centerX = 0.50f)), timestampMs = 2800L)
         assertEquals(ProximityLevel.FAR, resFar.selectedAlerts.first().proximity)
-        assertEquals("chair, far, ahead", resFar.selectedAlerts.first().message)
-        // De-escalation must NOT speak!
+        assertEquals("Chair ahead.", resFar.selectedAlerts.first().message)
         assertNull("MEDIUM -> FAR retreat must remain silent", resFar.newAlertEvent)
     }
 
@@ -633,7 +605,7 @@ class ProximityEstimationTest {
         testEngine.process(listOf(createDetection("chair", height = 0.40f)), timestampMs = 1000L)
         val resStable = testEngine.process(listOf(createDetection("chair", height = 0.40f)), timestampMs = 1200L)
         assertEquals(ProximityLevel.MEDIUM, resStable.selectedAlerts.first().proximity)
-        assertEquals("chair, medium, ahead", resStable.newAlertEvent?.message)
+        assertEquals("Chair ahead.", resStable.newAlertEvent?.message)
 
         // Single-frame spike into NEAR
         val resSpike = testEngine.process(listOf(createDetection("chair", height = 0.85f)), timestampMs = 1400L)
@@ -660,38 +632,26 @@ class ProximityEstimationTest {
         assertNull("Steady state must not re-alert speech", resSteady.newAlertEvent)
     }
 
-    // Requirements 8, 9, 10: Spoken wording verification
+    // Requirements 8, 9, 10: Natural spoken wording verification
     @Test
     fun test08_09_10_speechWordMappings() {
-        // Requirement 8: NEAR speech = "close"
-        assertEquals("close", ProximityLevel.NEAR.spokenText)
-        assertEquals("chair, close, ahead", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.NEAR))
-        assertEquals("chair, close, on your left", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.NEAR))
-        assertEquals("chair, close, on your right", AlertMessageFormatter.format("chair", HorizontalPosition.RIGHT, ProximityLevel.NEAR))
+        assertEquals("Caution, chair ahead.", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.NEAR, HazardLevel.URGENT))
+        assertEquals("Chair nearby on your left.", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.NEAR, HazardLevel.HIGH))
+        assertEquals("Chair nearby on your right.", AlertMessageFormatter.format("chair", HorizontalPosition.RIGHT, ProximityLevel.NEAR, HazardLevel.HIGH))
 
-        // Requirement 9: MEDIUM speech = "medium"
-        assertEquals("medium", ProximityLevel.MEDIUM.spokenText)
-        assertEquals("chair, medium, ahead", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.MEDIUM))
-        assertEquals("chair, medium, on your left", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.MEDIUM))
-        assertEquals("chair, medium, on your right", AlertMessageFormatter.format("chair", HorizontalPosition.RIGHT, ProximityLevel.MEDIUM))
+        assertEquals("Chair ahead.", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.MEDIUM))
+        assertEquals("Chair on your left.", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.MEDIUM))
+        assertEquals("Chair on your right.", AlertMessageFormatter.format("chair", HorizontalPosition.RIGHT, ProximityLevel.MEDIUM))
 
-        // Requirement 10: FAR speech = "far"
-        assertEquals("far", ProximityLevel.FAR.spokenText)
-        assertEquals("chair, far, ahead", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.FAR))
-        assertEquals("chair, far, on your left", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.FAR))
-        assertEquals("chair, far, on your right", AlertMessageFormatter.format("chair", HorizontalPosition.RIGHT, ProximityLevel.FAR))
+        assertEquals("Chair ahead.", AlertMessageFormatter.format("chair", HorizontalPosition.CENTER, ProximityLevel.FAR))
+        assertEquals("Chair on your left.", AlertMessageFormatter.format("chair", HorizontalPosition.LEFT, ProximityLevel.UNKNOWN))
     }
 
-    // Requirement 11: Alert priority and max capacity remain unchanged
+    // Requirement 11: Context-aware ranking & capacity cap (central NEAR obstacles rank highest)
     @Test
-    fun test11_navigatePriorityAndCapacityPreserved() {
+    fun test11_navigateHazardPriorityAndCapacityPreserved() {
         val testEngine = DefaultDecisionEngine(config = config)
 
-        // 4 simultaneous detections:
-        // person (urgent rank 180, NEAR)
-        // car (high rank 150, MEDIUM)
-        // table (medium rank 100, FAR)
-        // cup (low rank 10, NEAR)
         val person = createDetection("person", height = 0.65f, centerX = 0.50f)
         val car = createDetection("car", height = 0.40f, centerX = 0.20f)
         val table = createDetection("table", height = 0.15f, centerX = 0.80f)
@@ -704,11 +664,11 @@ class ProximityEstimationTest {
         assertEquals(2, result.selectedAlerts.size)
         assertEquals(2, result.suppressedCount)
 
-        // Priority ordering is preserved: person first, then car
+        // Both central NEAR obstacles (person, then cup) rank ahead of peripheral items
         assertEquals("person", result.selectedAlerts[0].className)
         assertEquals(ProximityLevel.NEAR, result.selectedAlerts[0].proximity)
 
-        assertEquals("car", result.selectedAlerts[1].className)
-        assertEquals(ProximityLevel.MEDIUM, result.selectedAlerts[1].proximity)
+        assertEquals("cup", result.selectedAlerts[1].className)
+        assertEquals(ProximityLevel.NEAR, result.selectedAlerts[1].proximity)
     }
 }

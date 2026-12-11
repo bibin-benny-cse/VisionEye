@@ -150,7 +150,7 @@ class DecisionEngineTest {
         val alert = result.selectedAlerts[0]
         assertEquals("chair", alert.className)
         assertEquals(com.bibin.visioneye.ai.HorizontalPosition.LEFT, alert.position)
-        assertEquals("chair, medium, on your left", alert.message)
+        assertEquals("Chair on your left.", alert.message)
     }
 
     @Test
@@ -168,11 +168,11 @@ class DecisionEngineTest {
         val alert = result.selectedAlerts[0]
         assertEquals("dining table", alert.className)
         assertEquals(com.bibin.visioneye.ai.HorizontalPosition.CENTER, alert.position)
-        assertEquals("dining table, medium, ahead", alert.message)
+        assertEquals("Dining table ahead.", alert.message)
 
         // Also test direct "table" alias
         val message = AlertMessageFormatter.format("table", com.bibin.visioneye.ai.HorizontalPosition.CENTER)
-        assertEquals("table, medium, ahead", message)
+        assertEquals("Table ahead.", message)
     }
 
     @Test
@@ -190,7 +190,7 @@ class DecisionEngineTest {
         val alert = result.selectedAlerts[0]
         assertEquals("cup", alert.className)
         assertEquals(com.bibin.visioneye.ai.HorizontalPosition.RIGHT, alert.position)
-        assertEquals("cup, medium, on your right", alert.message)
+        assertEquals("Cup on your right.", alert.message)
     }
 
     @Test
@@ -308,7 +308,7 @@ class DecisionEngineTest {
         // Second frame after cooldown at t = 5500ms (4500ms later > 4000ms)
         val result2 = engine.process(listOf(chairLeft), timestampMs = 5500L)
         assertEquals(1, result2.selectedAlerts.size)
-        assertEquals("chair, medium, on your left", result2.selectedAlerts[0].message)
+        assertEquals("Chair on your left.", result2.selectedAlerts[0].message)
     }
 
     @Test
@@ -330,8 +330,8 @@ class DecisionEngineTest {
 
         assertEquals(2, result.selectedAlerts.size)
         val messages = result.selectedAlerts.map { it.message }
-        assertTrue(messages.contains("chair, medium, on your left"))
-        assertTrue(messages.contains("chair, medium, on your right"))
+        assertTrue(messages.contains("Chair on your left."))
+        assertTrue(messages.contains("Chair on your right."))
         assertEquals(0, result.suppressedCount)
     }
 
@@ -364,9 +364,9 @@ class DecisionEngineTest {
         val result2 = engine.process(listOf(d3, d1, d2), timestampMs = 1000L)
 
         assertEquals(result1.selectedAlerts.map { it.message }, result2.selectedAlerts.map { it.message })
-        assertEquals("person, medium, ahead", result1.selectedAlerts[0].message)
-        assertEquals("car, medium, on your right", result1.selectedAlerts[1].message)
-        assertEquals("chair, medium, on your left", result1.selectedAlerts[2].message)
+        assertEquals("Person ahead.", result1.selectedAlerts[0].message)
+        assertEquals("Car on your right.", result1.selectedAlerts[1].message)
+        assertEquals("Chair on your left.", result1.selectedAlerts[2].message)
     }
 
     @Test
@@ -418,8 +418,8 @@ class DecisionEngineTest {
         val result = engine.process(listOf(chairLeft, chairRight, chairLeft2), timestampMs = 1000L)
 
         assertEquals("Exactly 2 alerts should be selected when maxSelectedAlerts = 2", 2, result.selectedAlerts.size)
-        assertEquals("chair, medium, on your left", result.selectedAlerts[0].message)
-        assertEquals("chair, medium, on your right", result.selectedAlerts[1].message)
+        assertEquals("Chair on your left.", result.selectedAlerts[0].message)
+        assertEquals("Chair on your right.", result.selectedAlerts[1].message)
     }
 
     /**
@@ -502,7 +502,7 @@ class DecisionEngineTest {
         // First presentation at t = 2000ms
         val result1 = engine.process(listOf(cupCenter1), timestampMs = 2000L)
         assertEquals(1, result1.selectedAlerts.size)
-        assertEquals("cup, medium, ahead", result1.selectedAlerts[0].message)
+        assertEquals("Cup ahead.", result1.selectedAlerts[0].message)
 
         // Repeated presentation at t = 2344ms (344ms later, within 4000ms cooldown)
         val result2 = engine.process(listOf(cupCenter2), timestampMs = 2344L)
@@ -536,8 +536,8 @@ class DecisionEngineTest {
         val result = engine.process(listOf(chairLeft, chairRight), timestampMs = 1000L)
         assertEquals("Both distinct positions must be selected", 2, result.selectedAlerts.size)
         val messages = result.selectedAlerts.map { it.message }
-        assertTrue(messages.contains("chair, medium, on your left"))
-        assertTrue(messages.contains("chair, medium, on your right"))
+        assertTrue(messages.contains("Chair on your left."))
+        assertTrue(messages.contains("Chair on your right."))
         assertEquals(0, result.suppressedCount)
 
         // In subsequent frame at t = 2000ms, a new position CENTER appears
@@ -549,7 +549,7 @@ class DecisionEngineTest {
         val resultNext = engine.process(listOf(chairLeft, chairRight, chairCenter), timestampMs = 2000L)
         // LEFT and RIGHT are on cooldown, but CENTER is new and eligible!
         assertEquals("New position CENTER should be selected even while LEFT and RIGHT are on cooldown", 1, resultNext.selectedAlerts.size)
-        assertEquals("chair, medium, ahead", resultNext.selectedAlerts[0].message)
+        assertEquals("Chair ahead.", resultNext.selectedAlerts[0].message)
         assertEquals("LEFT and RIGHT should be suppressed (2)", 2, resultNext.suppressedCount)
     }
 
@@ -611,8 +611,8 @@ class DecisionEngineTest {
         assertEquals(0.90f, uiState.detections[0].confidence, 0.001f)
 
         // Verify selected alert content
-        assertEquals("chair, medium, on your left", uiState.selectedAlerts[0].message)
-        assertEquals("chair, medium, on your right", uiState.selectedAlerts[1].message)
+        assertEquals("Chair on your left.", uiState.selectedAlerts[0].message)
+        assertEquals("Chair on your right.", uiState.selectedAlerts[1].message)
     }
 
     /**
