@@ -13,7 +13,6 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
@@ -44,9 +43,9 @@ class YoloV8Detector(
     override val labels: List<String>
         get() = _labels
 
-    // Cached buffers to avoid heap thrashing during inference
-    private var cachedInputBuffer: ByteBuffer? = null
-    private var cachedPixelArray: IntArray? = null
+    // Detector-owned reusable scratch buffers (guarded by inferenceLock) to avoid per-frame allocations
+    private val tensorScratchBuffers = TensorPreparationScratchBuffers()
+    private var cachedOutputArray: Array<Array<FloatArray>>? = null
 
     // Shape metadata determined from loaded model
     private var inputShape: IntArray = intArrayOf(1, config.inputChannels, config.inputHeight, config.inputWidth)
@@ -66,6 +65,13 @@ class YoloV8Detector(
 
     override fun activeThreadCount(): Int = currentThreadCount
 
+    override fun estimatedScratchMemoryBytes(): Long = synchronized(inferenceLock) {
+        val outputBytes = cachedOutputArray?.let { out ->
+            out.size.toLong() * out[0].size.toLong() * out[0][0].size.toLong() * Float.SIZE_BYTES.toLong()
+        } ?: 0L
+        tensorScratchBuffers.estimatedTotalScratchBytes() + outputBytes
+    }
+
     override fun runtimeMetadata(): DetectorRuntimeMetadata {
         val threads = currentThreadCount
         return DetectorRuntimeMetadata(
@@ -82,7 +88,9 @@ class YoloV8Detector(
             activeThreadCount = threads,
             availableProcessors = Runtime.getRuntime().availableProcessors(),
             initializationDurationMs = initializationDurationNs?.let { it / 1_000_000.0 },
-            runtimeExecutionNote = "TFLite CPU Interpreter (numThreads=$threads; TFLite CPU/XNNPACK runtime default; GPU/NNAPI delegates not enabled)"
+            runtimeExecutionNote = "TFLite CPU Interpreter (numThreads=$threads; TFLite CPU/XNNPACK runtime default; GPU/NNAPI delegates not enabled)",
+            tensorPackingStrategy = TensorPackingStrategy.OPTIMIZED_BULK.name,
+            scratchMemoryBytes = estimatedScratchMemoryBytes()
         )
     }
 
@@ -97,6 +105,9 @@ class YoloV8Detector(
         val requested = numThreads.coerceIn(1, 16)
         return synchronized(initLock) {
             synchronized(inferenceLock) {
+                if (_state.value is DetectorState.Closed) {
+                    return false
+                }
                 if (_state.value is DetectorState.Ready && interpreter != null && currentThreadCount == requested) {
                     return true
                 }
@@ -173,16 +184,12 @@ class YoloV8Detector(
             outputDim2 = outputShape[2]
             isChannelsFirst = outputDim1 < outputDim2 // [1, 84, 8400] vs [1, 8400, 84]
 
-            // Pre-allocate cached input buffer
-            if (cachedInputBuffer == null) {
-                val inputBytes = config.inputByteCount
-                cachedInputBuffer = ByteBuffer.allocateDirect(inputBytes).apply {
-                    order(ByteOrder.nativeOrder())
-                }
-            }
-            if (cachedPixelArray == null) {
-                cachedPixelArray = IntArray(config.inputWidth * config.inputHeight)
-            }
+            // Pre-allocate detector-owned reusable input, scratch, and output buffers
+            val pixelCount = config.inputWidth * config.inputHeight
+            tensorScratchBuffers.ensurePixelArray(pixelCount)
+            tensorScratchBuffers.ensureFloatArray(config.inputElementCount)
+            tensorScratchBuffers.ensureDirectByteBuffer(config.inputByteCount)
+            ensureOutputArrayLocked()
 
             _state.value = DetectorState.Ready
             Log.i(TAG, "YoloV8Detector successfully initialized ($numThreads threads) and ready for inference.")
@@ -195,10 +202,32 @@ class YoloV8Detector(
         }
     }
 
+    private fun ensureOutputArrayLocked(): Array<Array<FloatArray>> {
+        val existing = cachedOutputArray
+        if (existing != null &&
+            existing.size == 1 &&
+            existing[0].size == outputDim1 &&
+            existing[0].isNotEmpty() &&
+            existing[0][0].size == outputDim2
+        ) {
+            return existing
+        }
+        return Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }.also {
+            cachedOutputArray = it
+        }
+    }
+
     override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> =
         detectWithTimings(bitmap, orientationDegrees).detections
 
-    override fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int): DetectorTimedResult = synchronized(inferenceLock) {
+    override fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int): DetectorTimedResult =
+        detectWithTensorStrategy(bitmap, orientationDegrees, TensorPackingStrategy.OPTIMIZED_BULK)
+
+    override fun detectWithTensorStrategy(
+        bitmap: Bitmap,
+        orientationDegrees: Int,
+        strategy: TensorPackingStrategy
+    ): DetectorTimedResult = synchronized(inferenceLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
             return DetectorTimedResult(detections = emptyList())
@@ -222,16 +251,20 @@ class YoloV8Detector(
             )
             val rotationPreprocessNs = (System.nanoTime() - rotStartNs).coerceAtLeast(0L)
 
-            // 2. Convert to Float32 ByteBuffer in NCHW planar layout & prepare output buffer
+            // 2. Convert to Float32 ByteBuffer & prepare reusable output tensor buffer
+            tensorScratchBuffers.resetLastTimings()
             val tensorPrepStartNs = System.nanoTime()
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
                 bitmap = letterboxedBitmap,
                 layout = config.inputLayout,
-                targetBuffer = cachedInputBuffer,
-                reusablePixelArray = cachedPixelArray
+                strategy = strategy,
+                scratchBuffers = tensorScratchBuffers
             )
-            val outputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
-            val tensorPrepNs = (System.nanoTime() - tensorPrepStartNs).coerceAtLeast(0L)
+            val outputPrepStartNs = System.nanoTime()
+            val outputArray = ensureOutputArrayLocked()
+            val outputPrepEndNs = System.nanoTime()
+            val outputBufferPrepNs = (outputPrepEndNs - outputPrepStartNs).coerceAtLeast(0L)
+            val tensorPrepNs = (outputPrepEndNs - tensorPrepStartNs).coerceAtLeast(0L)
 
             // 3. Execute on-device TFLite interpreter
             val interpStartNs = System.nanoTime()
@@ -253,6 +286,10 @@ class YoloV8Detector(
                 detections = nmsDetections,
                 rotationPreprocessNs = rotationPreprocessNs,
                 tensorPrepNs = tensorPrepNs,
+                pixelExtractionNs = tensorScratchBuffers.lastPixelExtractionNs,
+                rgbNormalizeAndPackNs = tensorScratchBuffers.lastRgbNormalizeAndPackNs,
+                bulkBufferTransferNs = tensorScratchBuffers.lastBulkBufferTransferNs,
+                outputBufferPrepNs = outputBufferPrepNs,
                 interpreterNs = interpreterNs,
                 decodeNs = decodeNs,
                 nmsNs = nmsNs,
@@ -264,6 +301,31 @@ class YoloV8Detector(
             val totalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
             DetectorTimedResult(detections = emptyList(), detectorTotalNs = totalNs)
         }
+    }
+
+    override fun compareTensorPreparationStrategies(
+        bitmap: Bitmap,
+        orientationDegrees: Int
+    ): TensorEquivalenceResult? = synchronized(inferenceLock) {
+        if (bitmap.isRecycled) return null
+        val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
+        val (letterboxedBitmap, _) = ImagePreprocessor.letterbox(
+            uprightBitmap = uprightBitmap,
+            targetWidth = config.inputWidth,
+            targetHeight = config.inputHeight
+        )
+        val refBuffer = ImagePreprocessor.bitmapToFloatBuffer(
+            bitmap = letterboxedBitmap,
+            layout = config.inputLayout,
+            strategy = TensorPackingStrategy.REFERENCE_SCALAR
+        )
+        val optBuffer = ImagePreprocessor.bitmapToFloatBuffer(
+            bitmap = letterboxedBitmap,
+            layout = config.inputLayout,
+            strategy = TensorPackingStrategy.OPTIMIZED_BULK,
+            scratchBuffers = tensorScratchBuffers
+        )
+        ImagePreprocessor.compareTensorBuffers(refBuffer, optBuffer)
     }
 
     private data class CandidateBox(
@@ -467,8 +529,8 @@ class YoloV8Detector(
                 try {
                     interpreter?.close()
                     interpreter = null
-                    cachedInputBuffer = null
-                    cachedPixelArray = null
+                    tensorScratchBuffers.clear()
+                    cachedOutputArray = null
                     _state.value = DetectorState.Closed
                     Log.i(TAG, "YoloV8Detector closed and resources released.")
                 } catch (e: Exception) {

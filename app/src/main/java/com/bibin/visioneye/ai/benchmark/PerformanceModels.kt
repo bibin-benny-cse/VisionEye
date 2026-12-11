@@ -13,6 +13,10 @@ data class InferenceStageTimings(
     val conversionNs: Long = 0L,
     val rotationPreprocessNs: Long = 0L,
     val tensorPrepNs: Long = 0L,
+    val pixelExtractionNs: Long = 0L,
+    val rgbNormalizeAndPackNs: Long = 0L,
+    val bulkBufferTransferNs: Long = 0L,
+    val outputBufferPrepNs: Long = 0L,
     val interpreterNs: Long = 0L,
     val decodeNs: Long = 0L,
     val nmsNs: Long = 0L,
@@ -24,6 +28,10 @@ data class InferenceStageTimings(
     val conversionMs: Double get() = conversionNs / 1_000_000.0
     val rotationPreprocessMs: Double get() = rotationPreprocessNs / 1_000_000.0
     val tensorPrepMs: Double get() = tensorPrepNs / 1_000_000.0
+    val pixelExtractionMs: Double get() = pixelExtractionNs / 1_000_000.0
+    val rgbNormalizeAndPackMs: Double get() = rgbNormalizeAndPackNs / 1_000_000.0
+    val bulkBufferTransferMs: Double get() = bulkBufferTransferNs / 1_000_000.0
+    val outputBufferPrepMs: Double get() = outputBufferPrepNs / 1_000_000.0
     val interpreterMs: Double get() = interpreterNs / 1_000_000.0
     val decodeMs: Double get() = decodeNs / 1_000_000.0
     val nmsMs: Double get() = nmsNs / 1_000_000.0
@@ -72,7 +80,9 @@ data class DetectorRuntimeMetadata(
     val activeThreadCount: Int,
     val availableProcessors: Int,
     val initializationDurationMs: Double? = null,
-    val runtimeExecutionNote: String
+    val runtimeExecutionNote: String,
+    val tensorPackingStrategy: String = "OPTIMIZED_BULK",
+    val scratchMemoryBytes: Long = 0L
 )
 
 /**

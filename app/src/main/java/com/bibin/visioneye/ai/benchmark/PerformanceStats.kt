@@ -110,6 +110,10 @@ class StageBenchmarkAccumulator(
     val conversion = BoundedLatencyRecorder(maxSamplesPerMetric)
     val rotationPreprocess = BoundedLatencyRecorder(maxSamplesPerMetric)
     val tensorPrep = BoundedLatencyRecorder(maxSamplesPerMetric)
+    val pixelExtraction = BoundedLatencyRecorder(maxSamplesPerMetric)
+    val rgbNormalizeAndPack = BoundedLatencyRecorder(maxSamplesPerMetric)
+    val bulkBufferTransfer = BoundedLatencyRecorder(maxSamplesPerMetric)
+    val outputBufferPrep = BoundedLatencyRecorder(maxSamplesPerMetric)
     val interpreter = BoundedLatencyRecorder(maxSamplesPerMetric)
     val decode = BoundedLatencyRecorder(maxSamplesPerMetric)
     val nms = BoundedLatencyRecorder(maxSamplesPerMetric)
@@ -127,6 +131,14 @@ class StageBenchmarkAccumulator(
         if (timings.conversionNs > 0L) conversion.recordNs(timings.conversionNs)
         rotationPreprocess.recordNs(timings.rotationPreprocessNs)
         tensorPrep.recordNs(timings.tensorPrepNs)
+        if (timings.pixelExtractionNs > 0L || timings.rgbNormalizeAndPackNs > 0L ||
+            timings.bulkBufferTransferNs > 0L || timings.outputBufferPrepNs > 0L
+        ) {
+            pixelExtraction.recordNs(timings.pixelExtractionNs)
+            rgbNormalizeAndPack.recordNs(timings.rgbNormalizeAndPackNs)
+            bulkBufferTransfer.recordNs(timings.bulkBufferTransferNs)
+            outputBufferPrep.recordNs(timings.outputBufferPrepNs)
+        }
         interpreter.recordNs(timings.interpreterNs)
         decode.recordNs(timings.decodeNs)
         nms.recordNs(timings.nmsNs)
@@ -150,6 +162,10 @@ class StageBenchmarkAccumulator(
         conversion = conversion.snapshot(),
         rotationPreprocess = rotationPreprocess.snapshot(),
         tensorPrep = tensorPrep.snapshot(),
+        pixelExtraction = pixelExtraction.snapshot(),
+        rgbNormalizeAndPack = rgbNormalizeAndPack.snapshot(),
+        bulkBufferTransfer = bulkBufferTransfer.snapshot(),
+        outputBufferPrep = outputBufferPrep.snapshot(),
         interpreter = interpreter.snapshot(),
         decode = decode.snapshot(),
         nms = nms.snapshot(),
@@ -171,6 +187,10 @@ data class StageLatencyReport(
     val conversion: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
     val rotationPreprocess: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
     val tensorPrep: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
+    val pixelExtraction: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
+    val rgbNormalizeAndPack: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
+    val bulkBufferTransfer: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
+    val outputBufferPrep: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
     val interpreter: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
     val decode: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),
     val nms: LatencyDistributionSnapshot = LatencyDistributionSnapshot(),

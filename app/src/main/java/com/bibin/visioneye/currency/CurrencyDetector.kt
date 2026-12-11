@@ -11,6 +11,7 @@ import com.bibin.visioneye.ai.HorizontalPosition
 import com.bibin.visioneye.ai.ImagePreprocessor
 import com.bibin.visioneye.ai.LetterboxTransform
 import com.bibin.visioneye.ai.ObjectDetector
+import com.bibin.visioneye.ai.TensorPreparationScratchBuffers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,7 +21,6 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
@@ -69,9 +69,9 @@ class CurrencyDetector(
     override val labels: List<String>
         get() = _labels
 
-    // Cached direct Float32 buffers to minimize per-frame GC allocations
-    private var cachedInputBuffer: ByteBuffer? = null
-    private var cachedPixelArray: IntArray? = null
+    // Detector-owned reusable scratch buffers (guarded by inferenceLock)
+    private val tensorScratchBuffers = TensorPreparationScratchBuffers()
+    private var cachedOutputArray: Array<Array<FloatArray>>? = null
 
     // Shape metadata determined from validated model
     private var isChannelsFirst: Boolean = true
@@ -79,6 +79,7 @@ class CurrencyDetector(
     private var outputDim2: Int = 8400
 
     private val initLock = Any()
+    private val inferenceLock = Any()
 
     override fun initialize(): Boolean = synchronized(initLock) {
         if (_state.value is DetectorState.Ready && interpreter != null) {
@@ -131,12 +132,11 @@ class CurrencyDetector(
             outputDim2 = outputShape[2]
             isChannelsFirst = outputDim1 < outputDim2 // [1, 10, 8400] vs [1, 8400, 10]
 
-            // Pre-allocate cached direct input buffer (1 * 3 * 640 * 640 * 4 bytes)
-            val inputBytes = currencyConfig.inputByteCount
-            cachedInputBuffer = ByteBuffer.allocateDirect(inputBytes).apply {
-                order(ByteOrder.nativeOrder())
-            }
-            cachedPixelArray = IntArray(currencyConfig.inputWidth * currencyConfig.inputHeight)
+            // Pre-allocate detector-owned reusable input, scratch, and output buffers
+            tensorScratchBuffers.ensurePixelArray(currencyConfig.inputWidth * currencyConfig.inputHeight)
+            tensorScratchBuffers.ensureFloatArray(currencyConfig.inputElementCount)
+            tensorScratchBuffers.ensureDirectByteBuffer(currencyConfig.inputByteCount)
+            cachedOutputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
 
             _state.value = DetectorState.Ready
             Log.i(TAG, "CurrencyDetector successfully initialized and ready for inference.")
@@ -152,7 +152,7 @@ class CurrencyDetector(
     /**
      * Executes currency banknote detection on [bitmap], taking camera sensor orientation into account.
      */
-    override fun detectCurrency(bitmap: Bitmap, orientationDegrees: Int): List<CurrencyDetection> {
+    override fun detectCurrency(bitmap: Bitmap, orientationDegrees: Int): List<CurrencyDetection> = synchronized(inferenceLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
             return emptyList()
@@ -176,16 +176,27 @@ class CurrencyDetector(
                 targetHeight = currencyConfig.inputHeight
             )
 
-            // 3. Convert to Float32 ByteBuffer in NCHW planar layout
+            // 3. Convert to Float32 ByteBuffer using reusable scratch buffers
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
                 bitmap = letterboxedBitmap,
                 layout = currencyConfig.inputLayout,
-                targetBuffer = cachedInputBuffer,
-                reusablePixelArray = cachedPixelArray
+                scratchBuffers = tensorScratchBuffers
             )
 
             // 4. Output tensor buffer: [1, outputDim1, outputDim2]
-            val outputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
+            val existingOut = cachedOutputArray
+            val outputArray = if (existingOut != null &&
+                existingOut.size == 1 &&
+                existingOut[0].size == outputDim1 &&
+                existingOut[0].isNotEmpty() &&
+                existingOut[0][0].size == outputDim2
+            ) {
+                existingOut
+            } else {
+                Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }.also {
+                    cachedOutputArray = it
+                }
+            }
 
             // 5. Execute on-device inference
             currentInterpreter.run(inputBuffer, outputArray)
@@ -273,15 +284,17 @@ class CurrencyDetector(
 
     override fun close() {
         synchronized(initLock) {
-            try {
-                interpreter?.close()
-                interpreter = null
-                cachedInputBuffer = null
-                cachedPixelArray = null
-                _state.value = DetectorState.Closed
-                Log.i(TAG, "CurrencyDetector closed and resources released.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing currency TFLite interpreter: ${e.localizedMessage}", e)
+            synchronized(inferenceLock) {
+                try {
+                    interpreter?.close()
+                    interpreter = null
+                    tensorScratchBuffers.clear()
+                    cachedOutputArray = null
+                    _state.value = DetectorState.Closed
+                    Log.i(TAG, "CurrencyDetector closed and resources released.")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error closing currency TFLite interpreter: ${e.localizedMessage}", e)
+                }
             }
         }
     }

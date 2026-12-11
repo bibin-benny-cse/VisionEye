@@ -104,6 +104,10 @@ data class DetectorTimedResult(
     val detections: List<Detection>,
     val rotationPreprocessNs: Long = 0L,
     val tensorPrepNs: Long = 0L,
+    val pixelExtractionNs: Long = 0L,
+    val rgbNormalizeAndPackNs: Long = 0L,
+    val bulkBufferTransferNs: Long = 0L,
+    val outputBufferPrepNs: Long = 0L,
     val interpreterNs: Long = 0L,
     val decodeNs: Long = 0L,
     val nmsNs: Long = 0L,
@@ -163,6 +167,30 @@ interface ObjectDetector : AutoCloseable {
         val totalNs = (System.nanoTime() - startNs).coerceAtLeast(0L)
         return DetectorTimedResult(detections = dets, detectorTotalNs = totalNs)
     }
+
+    /**
+     * Executes object detection using an explicit [TensorPackingStrategy] for developer A/B
+     * benchmarking and equivalence checks.
+     */
+    fun detectWithTensorStrategy(
+        bitmap: Bitmap,
+        orientationDegrees: Int = 0,
+        strategy: TensorPackingStrategy = TensorPackingStrategy.OPTIMIZED_BULK
+    ): DetectorTimedResult = detectWithTimings(bitmap, orientationDegrees)
+
+    /**
+     * Compares raw Float32 input tensors produced by [TensorPackingStrategy.REFERENCE_SCALAR]
+     * and [TensorPackingStrategy.OPTIMIZED_BULK] on the exact same preprocessed frame.
+     */
+    fun compareTensorPreparationStrategies(
+        bitmap: Bitmap,
+        orientationDegrees: Int = 0
+    ): TensorEquivalenceResult? = null
+
+    /**
+     * Returns the current capacity (in bytes) of detector-owned reusable scratch buffers.
+     */
+    fun estimatedScratchMemoryBytes(): Long = 0L
 
     /**
      * Returns actual inspected runtime metadata for benchmarking and diagnostics.
