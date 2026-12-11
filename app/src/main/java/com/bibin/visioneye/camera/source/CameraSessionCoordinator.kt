@@ -600,7 +600,10 @@ class CameraSessionCoordinator(
         if (nextHealth.state == PerceptionHealthState.STALE &&
             previousHealth.state != PerceptionHealthState.STALE
         ) {
-            yoloAnalyzer.clearObsoleteHazards(nextHealth.reason)
+            val newGen = yoloAnalyzer.clearObsoleteHazards(nextHealth.reason)
+            if (lastAttachedUvcSessionId > 0L) {
+                uvcAnalysisRunner.updateAnalysisGeneration(newGen)
+            }
         }
     }
 

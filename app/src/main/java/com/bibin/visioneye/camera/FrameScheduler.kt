@@ -15,17 +15,23 @@ class FrameScheduler(
     /**
      * Target frames-per-second rate. Adjusting this updates the minimum interval between frames.
      */
+    @Volatile
     var targetFps: Double = targetFps
         set(value) {
             field = value
-            minIntervalMs = if (value > 0.0) (1000.0 / value).toLong() else 0L
+            minIntervalMs = computeIntervalMs(value)
         }
 
     /**
      * Minimum interval in milliseconds required between consecutive frame analysis executions.
      */
-    var minIntervalMs: Long = if (targetFps > 0.0) (1000.0 / targetFps).toLong() else 200L
+    @Volatile
+    var minIntervalMs: Long = computeIntervalMs(targetFps)
         private set
+
+    private fun computeIntervalMs(fps: Double): Long {
+        return if (fps > 0.0 && fps.isFinite()) (1000.0 / fps).toLong().coerceAtLeast(0L) else 0L
+    }
 
     private var lastAnalyzedTimestampMs: Long = 0L
     private var hasAnalyzedFirstFrame: Boolean = false

@@ -31,6 +31,11 @@ import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
 import com.bibin.visioneye.ai.YoloV8Detector
+import com.bibin.visioneye.ai.benchmark.BenchmarkKind
+import com.bibin.visioneye.ai.benchmark.BenchmarkUiState
+import com.bibin.visioneye.ai.benchmark.DeviceThermalMonitor
+import com.bibin.visioneye.ai.benchmark.InferenceBenchmarkCoordinator
+import com.bibin.visioneye.ai.benchmark.SchedulerBenchmarkMode
 import com.bibin.visioneye.camera.external.CameraHardwareInspector
 import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
@@ -110,6 +115,21 @@ class CameraManager(
 
     val yoloAnalyzer = YoloFrameAnalyzer(objectDetector, speechController = speechController)
     override val yoloState: StateFlow<YoloDebugState> = yoloAnalyzer.yoloState
+
+    private val thermalMonitor = DeviceThermalMonitor(appContext)
+    val benchmarkCoordinator = InferenceBenchmarkCoordinator(
+        objectDetector = objectDetector,
+        yoloAnalyzer = yoloAnalyzer,
+        frameDispatcher = frameDispatcher,
+        thermalProvider = thermalMonitor,
+        isLiveCameraReady = {
+            _state.value is CameraState.Streaming && !_activeSessionInfo.value.isExternalActive
+        },
+        liveCameraSourceLabelProvider = {
+            "Phone Camera (CameraX id=${_activeSessionInfo.value.activeCameraId ?: "default"})"
+        }
+    )
+    override val benchmarkState: StateFlow<BenchmarkUiState> = benchmarkCoordinator.state
 
     @Volatile
     private var isDirectUvcSelectedInDiagnostics: Boolean = false
@@ -436,6 +456,10 @@ class CameraManager(
     }
 
     override fun stopCameraSession() {
+        val activeKind = benchmarkCoordinator.state.value.activeKind
+        if (benchmarkCoordinator.state.value.isRunning && activeKind != BenchmarkKind.CONTROLLED_DETECTOR) {
+            benchmarkCoordinator.cancelBenchmark("Camera session stopped")
+        }
         sessionCoordinator.stopConsumer()
         currentLifecycleOwner = null
         currentSurfaceProvider = null
@@ -724,6 +748,10 @@ class CameraManager(
     }
 
     override fun stopDiagnosticPreview() {
+        val activeKind = benchmarkCoordinator.state.value.activeKind
+        if (benchmarkCoordinator.state.value.isRunning && activeKind != BenchmarkKind.CONTROLLED_DETECTOR) {
+            benchmarkCoordinator.cancelBenchmark("Diagnostic preview stopped")
+        }
         val preserveUvcSource = isDirectUvcSelectedInDiagnostics && directUvcBridge.uvcState.value.sessionState.isConnectingOrActive
         if (!preserveUvcSource) {
             invalidatePerception(reEnable = false, reason = "Diagnostic preview stopped")
@@ -1578,9 +1606,55 @@ class CameraManager(
         }
     }
 
+    override fun refreshBenchmarkTelemetry() {
+        benchmarkCoordinator.refreshMetadataAndTelemetry()
+    }
+
+    override fun toggleBenchmarkThreadOption(threadCount: Int) {
+        benchmarkCoordinator.toggleCandidateThread(threadCount)
+    }
+
+    override fun setBenchmarkSchedulerMode(mode: SchedulerBenchmarkMode) {
+        benchmarkCoordinator.setSchedulerMode(mode)
+    }
+
+    override fun setBenchmarkSustainedDurationSeconds(seconds: Int) {
+        benchmarkCoordinator.setSustainedDurationSeconds(seconds)
+    }
+
+    override fun startControlledBenchmark(warmupIterations: Int, measuredIterations: Int): Boolean {
+        return benchmarkCoordinator.startControlledBenchmark(
+            warmupIterations = warmupIterations,
+            measuredIterations = measuredIterations
+        )
+    }
+
+    override fun startLiveCameraBenchmark(warmupSeconds: Int, measuredSeconds: Int): Boolean {
+        return benchmarkCoordinator.startLiveCameraBenchmark(
+            warmupSeconds = warmupSeconds,
+            measuredSeconds = measuredSeconds
+        )
+    }
+
+    override fun startSustainedThermalBenchmark(warmupSeconds: Int, measuredSeconds: Int?): Boolean {
+        return benchmarkCoordinator.startSustainedThermalBenchmark(
+            warmupSeconds = warmupSeconds,
+            measuredSeconds = measuredSeconds
+        )
+    }
+
+    override fun cancelBenchmark() {
+        benchmarkCoordinator.cancelBenchmark("Cancelled by user")
+    }
+
+    override fun buildBenchmarkReport(): String {
+        return benchmarkCoordinator.buildStructuredReport()
+    }
+
     fun release() {
         isHealthTickerScheduled = false
         mainHandler.removeCallbacks(healthTickerRunnable)
+        benchmarkCoordinator.shutdown()
         invalidatePerception(reEnable = false, reason = "CameraManager released")
         sessionCoordinator.release()
         stopDiagnosticMonitoring()

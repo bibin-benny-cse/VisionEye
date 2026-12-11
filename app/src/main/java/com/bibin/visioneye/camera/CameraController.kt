@@ -5,6 +5,8 @@ import android.view.View
 import androidx.camera.core.Preview
 import androidx.lifecycle.LifecycleOwner
 import com.bibin.visioneye.ai.PerceptionHealthSnapshot
+import com.bibin.visioneye.ai.benchmark.BenchmarkUiState
+import com.bibin.visioneye.ai.benchmark.SchedulerBenchmarkMode
 import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
@@ -139,6 +141,9 @@ interface CameraController : ModeAwareComponent {
     val globalCameraState: StateFlow<GlobalCameraState>
         get() = MutableStateFlow(GlobalCameraState())
 
+    val benchmarkState: StateFlow<BenchmarkUiState>
+        get() = MutableStateFlow(BenchmarkUiState())
+
     val isEnrollmentActive: Boolean
         get() = false
 
@@ -223,4 +228,15 @@ interface CameraController : ModeAwareComponent {
     fun submitDirectUvcFrame(frame: CameraFrame) {}
     fun refreshPerceptionHealth() {}
     fun buildDiagnosticReport(): String = ""
+
+    // Developer-only performance benchmarking controls
+    fun refreshBenchmarkTelemetry() {}
+    fun toggleBenchmarkThreadOption(threadCount: Int) {}
+    fun setBenchmarkSchedulerMode(mode: SchedulerBenchmarkMode) {}
+    fun setBenchmarkSustainedDurationSeconds(seconds: Int) {}
+    fun startControlledBenchmark(warmupIterations: Int = 10, measuredIterations: Int = 50): Boolean = false
+    fun startLiveCameraBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int = 60): Boolean = false
+    fun startSustainedThermalBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int? = null): Boolean = false
+    fun cancelBenchmark() {}
+    fun buildBenchmarkReport(): String = ""
 }

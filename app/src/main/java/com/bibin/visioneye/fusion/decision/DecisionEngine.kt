@@ -128,7 +128,12 @@ data class TrackedObject(
     var candidateHazardObservationCount: Int = 1,
     var lastHazardScore: Float = 0f,
     var lastSpokenHazardLevel: HazardLevel? = null,
-    var lastSpokenElapsedMs: Long = 0L
+    var lastSpokenElapsedMs: Long = 0L,
+    var pendingSpokenPosition: HorizontalPosition? = null,
+    var pendingSpokenProximity: ProximityLevel? = null,
+    var pendingSpokenHazardLevel: HazardLevel? = null,
+    var speechRetryCount: Int = 0,
+    var nextSpeechRetryAfterElapsedMs: Long = 0L
 )
 
 /**
@@ -156,6 +161,10 @@ interface DecisionEngine {
     ): DecisionResult = process(detections, timestampMs, elapsedNowMs)
 
     fun shouldEmitAlert(alert: AlertItem): Boolean
+
+    fun onWarningSpeechDelivered(alert: AlertCandidate, elapsedNowMs: Long) {}
+
+    fun onWarningSpeechFailed(alert: AlertCandidate, elapsedNowMs: Long, retryable: Boolean) {}
 
     var cooldownPeriodMs: Long
 
@@ -434,15 +443,15 @@ class DefaultDecisionEngine(
         }
 
         // 5. Deterministic context-aware ranking:
-        // hazardScore desc -> hazardLevel desc -> centralRegionOverlap desc -> confidence desc
+        // hazardLevel desc -> hazardScore desc -> centralRegionOverlap desc -> confidence desc
         // -> observationCount desc -> trackId asc -> position asc -> className asc
         val sortedCandidates = stabilizedCandidates.sortedWith(
             Comparator { a, b ->
-                val scoreDiff = b.hazardScore.compareTo(a.hazardScore)
-                if (scoreDiff != 0) return@Comparator scoreDiff
-
                 val hazardDiff = b.hazardLevel.rank.compareTo(a.hazardLevel.rank)
                 if (hazardDiff != 0) return@Comparator hazardDiff
+
+                val scoreDiff = b.hazardScore.compareTo(a.hazardScore)
+                if (scoreDiff != 0) return@Comparator scoreDiff
 
                 val roiDiff = b.centralRegionOverlap.compareTo(a.centralRegionOverlap)
                 if (roiDiff != 0) return@Comparator roiDiff
@@ -510,22 +519,37 @@ class DefaultDecisionEngine(
 
         // 7. Authoritative per-track speech trigger:
         // Speak once on initial stabilization, on stabilized direction change, or on hazard escalation.
+        // Reservation prevents duplicate submission while speech is in-flight; lastSpoken* commits upon delivery.
         val newAlerts = mutableListOf<AlertCandidate>()
         for (candidate in selected) {
             val track = candidate.trackId?.let { id -> trackedObjects.find { it.trackId == id } } ?: continue
 
-            val neverSpoken = track.lastSpokenPosition == null
-            val isPositionChange = !neverSpoken && track.lastSpokenPosition != candidate.position
-            val isEscalation = isTrackEscalation(track, candidate.hazardLevel, candidate.proximity)
+            val effectivePos = track.pendingSpokenPosition ?: track.lastSpokenPosition
+            val effectiveHazard = track.pendingSpokenHazardLevel ?: track.lastSpokenHazardLevel
+            val effectiveProx = track.pendingSpokenProximity ?: track.lastSpokenProximity
 
-            if (neverSpoken || isPositionChange || isEscalation) {
+            val neverSpokenOrPending = effectivePos == null
+            val isPositionChange = effectivePos != null && effectivePos != candidate.position
+            val isEscalation = isEscalationBeyond(
+                prevHazard = effectiveHazard,
+                prevProx = effectiveProx,
+                nextHazardLevel = candidate.hazardLevel,
+                nextProximity = candidate.proximity
+            )
+            val stateChanged = isPositionChange || isEscalation
+            val retryAllowed = elapsedNowMs >= track.nextSpeechRetryAfterElapsedMs
+
+            if ((neverSpokenOrPending && retryAllowed) || stateChanged) {
+                if (stateChanged) {
+                    track.speechRetryCount = 0
+                    track.nextSpeechRetryAfterElapsedMs = 0L
+                }
                 newAlerts.add(candidate)
-                track.lastSpokenPosition = candidate.position
-                track.lastSpokenProximity = candidate.proximity
-                track.lastSpokenHazardLevel = candidate.hazardLevel
-                track.lastSpokenElapsedMs = elapsedNowMs
-            } else {
-                // Keep tracking updated state cleanly across silent de-escalations
+                track.pendingSpokenPosition = candidate.position
+                track.pendingSpokenProximity = candidate.proximity
+                track.pendingSpokenHazardLevel = candidate.hazardLevel
+            } else if (track.lastSpokenPosition != null && track.pendingSpokenPosition == null) {
+                // Keep confirmed spoken baseline aligned cleanly across silent de-escalations
                 track.lastSpokenProximity = candidate.proximity
                 track.lastSpokenHazardLevel = candidate.hazardLevel
             }
@@ -770,16 +794,78 @@ class DefaultDecisionEngine(
         track: TrackedObject,
         nextHazardLevel: HazardLevel,
         nextProximity: ProximityLevel
+    ): Boolean = isEscalationBeyond(
+        prevHazard = track.lastSpokenHazardLevel,
+        prevProx = track.lastSpokenProximity,
+        nextHazardLevel = nextHazardLevel,
+        nextProximity = nextProximity
+    )
+
+    private fun isEscalationBeyond(
+        prevHazard: HazardLevel?,
+        prevProx: ProximityLevel?,
+        nextHazardLevel: HazardLevel,
+        nextProximity: ProximityLevel
     ): Boolean {
-        val prevHazard = track.lastSpokenHazardLevel ?: return false
-        val hazardIncreased = nextHazardLevel.rank > prevHazard.rank
-        val prevProx = track.lastSpokenProximity
+        val prev = prevHazard ?: return false
+        val hazardIncreased = nextHazardLevel.rank > prev.rank
         val proxIncreased = when {
             nextProximity == ProximityLevel.NEAR && prevProx != null && prevProx != ProximityLevel.NEAR -> true
             nextProximity == ProximityLevel.MEDIUM && prevProx == ProximityLevel.FAR -> true
             else -> false
         }
         return hazardIncreased || proxIncreased
+    }
+
+    override fun onWarningSpeechDelivered(alert: AlertCandidate, elapsedNowMs: Long) {
+        val id = alert.trackId ?: return
+        synchronized(lock) {
+            val track = trackedObjects.find { it.trackId == id } ?: return
+            track.lastSpokenPosition = alert.position
+            track.lastSpokenProximity = alert.proximity
+            track.lastSpokenHazardLevel = alert.hazardLevel
+            track.lastSpokenElapsedMs = elapsedNowMs
+            if (track.pendingSpokenPosition == alert.position &&
+                track.pendingSpokenProximity == alert.proximity &&
+                track.pendingSpokenHazardLevel == alert.hazardLevel
+            ) {
+                track.pendingSpokenPosition = null
+                track.pendingSpokenProximity = null
+                track.pendingSpokenHazardLevel = null
+            }
+            track.speechRetryCount = 0
+            track.nextSpeechRetryAfterElapsedMs = 0L
+        }
+    }
+
+    override fun onWarningSpeechFailed(
+        alert: AlertCandidate,
+        elapsedNowMs: Long,
+        retryable: Boolean
+    ) {
+        val id = alert.trackId ?: return
+        synchronized(lock) {
+            val track = trackedObjects.find { it.trackId == id } ?: return
+            if (track.pendingSpokenPosition == alert.position &&
+                track.pendingSpokenProximity == alert.proximity &&
+                track.pendingSpokenHazardLevel == alert.hazardLevel
+            ) {
+                track.pendingSpokenPosition = null
+                track.pendingSpokenProximity = null
+                track.pendingSpokenHazardLevel = null
+            }
+            if (!retryable) {
+                // Do not retry cancelled/interrupted/expired obsolete warnings unless state later escalates or shifts
+                track.nextSpeechRetryAfterElapsedMs = Long.MAX_VALUE
+                return
+            }
+            track.speechRetryCount++
+            track.nextSpeechRetryAfterElapsedMs = if (track.speechRetryCount <= config.maxWarningRetries) {
+                elapsedNowMs + config.warningRetryBackoffMs
+            } else {
+                Long.MAX_VALUE
+            }
+        }
     }
 
     override fun shouldEmitAlert(alert: AlertItem): Boolean = synchronized(lock) {

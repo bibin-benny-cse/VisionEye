@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +54,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.ai.PreviewScaleMode
+import com.bibin.visioneye.ai.benchmark.BenchmarkLifecycleState
+import com.bibin.visioneye.ai.benchmark.BenchmarkUiState
+import com.bibin.visioneye.ai.benchmark.LatencyDistributionSnapshot
+import com.bibin.visioneye.ai.benchmark.SchedulerBenchmarkMode
 import com.bibin.visioneye.camera.ActiveCameraSessionInfo
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
@@ -103,6 +108,7 @@ fun CameraTestScreen(
     val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
     val uvcState by cameraController.uvcState.collectAsState()
     val uvcInferenceMetrics by cameraController.uvcPipelineMetrics.collectAsState()
+    val benchmarkState by cameraController.benchmarkState.collectAsState()
 
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
     var selectedExternalId by remember { mutableStateOf<String?>(null) }
@@ -111,6 +117,7 @@ fun CameraTestScreen(
     var enableObjectDetection by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var reportCopied by remember { mutableStateOf(false) }
+    var benchmarkReportCopied by remember { mutableStateOf(false) }
     var hasCameraPermission by remember {
         mutableStateOf(cameraController.checkCameraPermission())
     }
@@ -198,6 +205,7 @@ fun CameraTestScreen(
     }
 
     fun exitScreen() {
+        cameraController.cancelBenchmark()
         enableObjectDetection = false
         cameraController.setDiagnosticObjectDetectionEnabled(false)
         cameraController.stopDiagnosticMonitoring()
@@ -206,16 +214,19 @@ fun CameraTestScreen(
 
     DisposableEffect(lifecycleOwner) {
         cameraController.startDiagnosticMonitoring()
+        cameraController.refreshBenchmarkTelemetry()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
                 cameraController.refreshDiagnosticUvcDevices()
+                cameraController.refreshBenchmarkTelemetry()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            cameraController.cancelBenchmark()
             cameraController.stopDiagnosticMonitoring()
         }
     }
@@ -657,8 +668,322 @@ fun CameraTestScreen(
                 reportCopied = true
             }
         )
+
+        // 12. Developer-Only M1.3A Performance Benchmark Panel
+        PerformanceBenchmarkSection(
+            benchmarkState = benchmarkState,
+            benchmarkReportCopied = benchmarkReportCopied,
+            onToggleThread = { cameraController.toggleBenchmarkThreadOption(it) },
+            onSelectSchedulerMode = { cameraController.setBenchmarkSchedulerMode(it) },
+            onSelectSustainedDuration = { cameraController.setBenchmarkSustainedDurationSeconds(it) },
+            onStartControlled = {
+                benchmarkReportCopied = false
+                cameraController.startControlledBenchmark()
+            },
+            onStartLive = {
+                benchmarkReportCopied = false
+                cameraController.startLiveCameraBenchmark()
+            },
+            onStartSustained = {
+                benchmarkReportCopied = false
+                cameraController.startSustainedThermalBenchmark()
+            },
+            onCancel = { cameraController.cancelBenchmark() },
+            onCopyReport = {
+                clipboardManager.setText(AnnotatedString(cameraController.buildBenchmarkReport()))
+                benchmarkReportCopied = true
+            }
+        )
     }
 }
+
+@Composable
+private fun PerformanceBenchmarkSection(
+    benchmarkState: BenchmarkUiState,
+    benchmarkReportCopied: Boolean,
+    onToggleThread: (Int) -> Unit,
+    onSelectSchedulerMode: (SchedulerBenchmarkMode) -> Unit,
+    onSelectSustainedDuration: (Int) -> Unit,
+    onStartControlled: () -> Unit,
+    onStartLive: () -> Unit,
+    onStartSustained: () -> Unit,
+    onCancel: () -> Unit,
+    onCopyReport: () -> Unit
+) {
+    val colors = VisionEyeTheme.colors
+    val meta = benchmarkState.detectorMetadata
+    val thermal = benchmarkState.latestThermalSnapshot
+    val isRunning = benchmarkState.isRunning
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
+        color = colors.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VisionEyeTokens.CardPaddingHorizontal),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Performance benchmarks (developer)",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            MetricLine(
+                "Model",
+                meta?.let {
+                    val sizeKb = it.modelAssetSizeBytes?.let { b -> "${b / 1024} KB" } ?: "N/A"
+                    "YOLOv8n · ${it.modelInputLayout} ${it.modelInputShape} ${it.inputDataType} · $sizeKb"
+                } ?: "Initializing",
+                forceVertical = true
+            )
+            MetricLine(
+                "Runtime & threads",
+                meta?.let {
+                    "${it.activeThreadCount} active threads (${it.availableProcessors} cores)"
+                } ?: "N/A",
+                forceVertical = true
+            )
+            MetricLine(
+                "Execution backend",
+                meta?.runtimeExecutionNote ?: "TFLite CPU interpreter",
+                forceVertical = true
+            )
+            MetricLine(
+                "Device & thermal",
+                if (thermal != null) {
+                    val tempStr = thermal.batteryTempCelsius?.let { String.format(Locale.US, "%.1f C", it) } ?: "N/A"
+                    val batStr = thermal.batteryLevelPercent?.let { "$it%" } ?: "N/A"
+                    "Thermal=${thermal.thermalStatusLabel} · Battery=$batStr (${thermal.batteryStatusLabel}, Battery temp=$tempStr)"
+                } else {
+                    "Unavailable"
+                },
+                forceVertical = true
+            )
+            MetricLine(
+                "Benchmark state",
+                "${benchmarkState.lifecycleState.name}: ${benchmarkState.statusMessage}",
+                forceVertical = true
+            )
+
+            if (isRunning) {
+                LinearProgressIndicator(
+                    progress = { benchmarkState.progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.primaryAction,
+                    trackColor = colors.background
+                )
+                Text(
+                    text = benchmarkState.progressLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryAction
+                )
+                VisionSecondaryButton(
+                    text = "Cancel active benchmark",
+                    iconType = VisionIconType.STOP,
+                    onClick = onCancel
+                )
+            } else {
+                Text(
+                    text = "Controlled benchmark candidate CPU threads",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    benchmarkState.availableThreadOptions.forEach { count ->
+                        val selected = count in benchmarkState.selectedCandidateThreads
+                        Surface(
+                            onClick = { onToggleThread(count) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) colors.primaryAction else colors.background,
+                            border = BorderStroke(1.dp, if (selected) colors.primaryAction else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    role = Role.Checkbox
+                                    stateDescription = if (selected) "Selected" else "Not selected"
+                                    contentDescription = "$count CPU threads"
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(
+                                    text = "${count}T",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.onPrimaryAction else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Live / sustained scheduler mode",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SchedulerBenchmarkMode.entries.forEach { mode ->
+                        val isSelected = benchmarkState.schedulerMode == mode
+                        SourceOptionButton(
+                            label = mode.displayName,
+                            selected = isSelected,
+                            enabled = true,
+                            onClick = { onSelectSchedulerMode(mode) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Sustained run duration",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(60 to "1 min quick", 300 to "5 min standard").forEach { (sec, label) ->
+                        val isSelected = benchmarkState.sustainedDurationSeconds == sec
+                        Surface(
+                            onClick = { onSelectSustainedDuration(sec) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) colors.primaryAction else colors.background,
+                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    role = Role.RadioButton
+                                    stateDescription = if (isSelected) "Selected" else "Not selected"
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                VisionPrimaryButton(
+                    text = "Run controlled benchmark (10w / 50m)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartControlled
+                )
+                VisionSecondaryButton(
+                    text = "Run live phone benchmark (10s / 60s)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartLive
+                )
+                VisionSecondaryButton(
+                    text = "Run sustained thermal (${benchmarkState.sustainedDurationSeconds}s)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartSustained
+                )
+            }
+
+            if (benchmarkState.errorMessage != null) {
+                Text(
+                    text = benchmarkState.errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.emergencyAccent
+                )
+            }
+
+            if (benchmarkState.controlledResults.isNotEmpty()) {
+                Text(
+                    text = "Controlled synthetic results (latency/stability only)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                benchmarkState.controlledResults.forEach { res ->
+                    val tot = res.stageLatencies.detectorTotal
+                    val interp = res.stageLatencies.interpreter
+                    val cons = res.consistencyAgainstBaseline
+                    val consText = if (cons != null) {
+                        "overlap=${String.format(Locale.US, "%.0f%%", cons.classOverlapRatio * 100)} IoU=${String.format(Locale.US, "%.2f", cons.meanMatchedIoU)}"
+                    } else {
+                        "baseline"
+                    }
+                    MetricLine(
+                        label = "${res.threadCount}T (n=${tot.sampleCount}, init=${res.initializationDurationMs?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"}ms)",
+                        value = "det mean=${fmtDistMs(tot)} p50=${String.format(Locale.US, "%.1f", tot.p50Ms)} p95=${String.format(Locale.US, "%.1f", tot.p95Ms)} · interp mean=${fmtDistMs(interp)} · $consText",
+                        forceVertical = true
+                    )
+                }
+            }
+
+            benchmarkState.liveSummary?.let { live ->
+                Text(
+                    text = "Live camera benchmark summary (${live.schedulerTargetFpsConfigured.let { if (it > 0) "$it FPS" else "Unthrottled" }})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine("Regime", live.bottleneckClassification, forceVertical = true)
+                MetricLine(
+                    "Throughput",
+                    "cam=${String.format(Locale.US, "%.1f", live.receivedFps)} FPS · admitted=${String.format(Locale.US, "%.1f", live.admittedFps)} FPS · completed=${String.format(Locale.US, "%.1f", live.completedFps)} FPS (drops=${live.droppedFrames}, fails=${live.failedFrames})",
+                    forceVertical = true
+                )
+                MetricLine(
+                    "Stage means / p95 (ms)",
+                    "conv=${fmtMeanP95(live.stageLatencies.conversion)} | rot=${fmtMeanP95(live.stageLatencies.rotationPreprocess)} | tensor=${fmtMeanP95(live.stageLatencies.tensorPrep)} | interp=${fmtMeanP95(live.stageLatencies.interpreter)} | decode=${fmtMeanP95(live.stageLatencies.decode)} | nms=${fmtMeanP95(live.stageLatencies.nms)} | dec=${fmtMeanP95(live.stageLatencies.decisionEngine)} | total=${fmtMeanP95(live.stageLatencies.totalFrameProcessing)}",
+                    forceVertical = true
+                )
+                MetricLine(
+                    "Host freshness mean / p95 (ms)",
+                    "arrival->start=${fmtMeanP95(live.freshnessLatencies.arrivalToAdmissionMs)} | start->done=${fmtMeanP95(live.freshnessLatencies.analysisStartToCompletionMs)} | arrival->pub=${fmtMeanP95(live.freshnessLatencies.arrivalToPublicationMs)}",
+                    forceVertical = true
+                )
+            }
+
+            val early = benchmarkState.sustainedEarlyWindow
+            val late = benchmarkState.sustainedLateWindow
+            if (early != null && late != null) {
+                Text(
+                    text = "Sustained thermal drift comparison",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine(
+                    early.windowLabel,
+                    "FPS=${String.format(Locale.US, "%.1f", early.completedFps)} · det=${fmtMeanP95(early.detectorTotal)} · interp=${fmtMeanP95(early.interpreter)} · thermal=${early.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
+                    forceVertical = true
+                )
+                MetricLine(
+                    late.windowLabel,
+                    "FPS=${String.format(Locale.US, "%.1f", late.completedFps)} · det=${fmtMeanP95(late.detectorTotal)} · interp=${fmtMeanP95(late.interpreter)} · thermal=${late.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
+                    forceVertical = true
+                )
+            }
+
+            if (benchmarkState.lastCompletedReportText != null || benchmarkState.lifecycleState != BenchmarkLifecycleState.IDLE) {
+                VisionSecondaryButton(
+                    text = if (benchmarkReportCopied) "Benchmark report copied" else "Copy benchmark report",
+                    iconType = if (benchmarkReportCopied) VisionIconType.CHECK else VisionIconType.READ_TEXT,
+                    onClick = onCopyReport
+                )
+            }
+        }
+    }
+}
+
+private fun fmtDistMs(d: LatencyDistributionSnapshot): String =
+    if (d.sampleCount == 0) "N/A" else "${String.format(Locale.US, "%.1f", d.meanMs)}ms"
+
+private fun fmtMeanP95(d: LatencyDistributionSnapshot): String =
+    if (d.sampleCount == 0) "N/A" else "${String.format(Locale.US, "%.1f", d.meanMs)}/${String.format(Locale.US, "%.1f", d.p95Ms)}"
 
 @Composable
 private fun FeasibilityStatusSection(

@@ -1,6 +1,8 @@
 package com.bibin.visioneye.camera.frame
 
 import android.os.SystemClock
+import com.bibin.visioneye.ai.benchmark.FrameFreshnessMetrics
+import com.bibin.visioneye.ai.benchmark.InferenceStageTimings
 import com.bibin.visioneye.camera.FrameScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,7 +17,9 @@ data class FrameProcessingTimings(
     val conversionDurationMs: Long = 0L,
     val inferenceDurationMs: Long = 0L,
     val totalProcessingDurationMs: Long = 0L,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val stageTimings: InferenceStageTimings? = null,
+    val freshnessMetrics: FrameFreshnessMetrics? = null
 )
 
 /**
@@ -152,6 +156,22 @@ class LatestFrameAnalysisRunner(
             onSessionReset(newGeneration)
         }
         return newGeneration
+    }
+
+    /**
+     * Advances the runner's [currentAnalysisGeneration] without resetting pipeline health/FPS
+     * counters (used when clearing obsolete hazards during live recovery).
+     */
+    fun updateAnalysisGeneration(newGeneration: Long) {
+        val frameToRelease: CameraFrame?
+        synchronized(lock) {
+            currentAnalysisGeneration = newGeneration
+            frameToRelease = pendingFrame
+            pendingFrame = null
+            pendingFrameGeneration = 0L
+            emitMetricsLocked()
+        }
+        frameToRelease?.release()
     }
 
     /**

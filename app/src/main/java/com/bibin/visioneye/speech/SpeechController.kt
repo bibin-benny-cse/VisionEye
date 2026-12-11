@@ -9,15 +9,17 @@ import kotlinx.coroutines.flow.StateFlow
  * 1. [BACKGROUND_INFO] — Nonessential environmental information
  * 2. [NORMAL] — Mode and command feedback
  * 3. [USER_REQUESTED] — User-requested content (e.g. OCR reading, repeat commands)
- * 4. [HIGH] — High-priority navigation maneuvers and safety cues
- * 5. [IMMEDIATE_SAFETY] — Immediate safety warnings and urgent SOS feedback
+ * 4. [HIGH] — High-priority navigation maneuvers and standard obstacles
+ * 5. [URGENT_OBSTACLE] — Urgent close central obstacle warnings (supersedes [HIGH], never interrupts [IMMEDIATE_SAFETY])
+ * 6. [IMMEDIATE_SAFETY] — Immediate safety warnings and urgent SOS feedback
  */
 enum class SpeechPriority(val rank: Int) {
     BACKGROUND_INFO(1),
     NORMAL(2),
     USER_REQUESTED(3),
     HIGH(4),
-    IMMEDIATE_SAFETY(5)
+    URGENT_OBSTACLE(5),
+    IMMEDIATE_SAFETY(6)
 }
 
 /**
@@ -111,6 +113,12 @@ interface SpeechController {
     ) {
         stopForSource(source)
     }
+
+    /**
+     * Narrowly cancels one specific queued or active non-safety utterance by [utteranceId]
+     * without disturbing unrelated queued speech or [SpeechPriority.IMMEDIATE_SAFETY].
+     */
+    fun cancelUtterance(utteranceId: String): Boolean = false
 
     /**
      * Suspends non-critical speech output (e.g. while microphone voice recognition is active).

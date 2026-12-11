@@ -1,6 +1,7 @@
 package com.bibin.visioneye.ai
 
 import android.graphics.Bitmap
+import com.bibin.visioneye.ai.benchmark.DetectorRuntimeMetadata
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -97,6 +98,19 @@ sealed interface DetectorState {
 }
 
 /**
+ * Output from a single object-detection execution pass along with stage-level monotonic timings.
+ */
+data class DetectorTimedResult(
+    val detections: List<Detection>,
+    val rotationPreprocessNs: Long = 0L,
+    val tensorPrepNs: Long = 0L,
+    val interpreterNs: Long = 0L,
+    val decodeNs: Long = 0L,
+    val nmsNs: Long = 0L,
+    val detectorTotalNs: Long = 0L
+)
+
+/**
  * Architectural contract for on-device object detection in VisionEye.
  *
  * Exposing object detection behind this interface decouples inference models from the
@@ -139,6 +153,47 @@ interface ObjectDetector : AutoCloseable {
      * @return List of detected objects with normalized bounding boxes and confidence scores.
      */
     fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection>
+
+    /**
+     * Executes object detection and returns stage-level monotonic nanosecond timings.
+     */
+    fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int = 0): DetectorTimedResult {
+        val startNs = System.nanoTime()
+        val dets = detect(bitmap, orientationDegrees)
+        val totalNs = (System.nanoTime() - startNs).coerceAtLeast(0L)
+        return DetectorTimedResult(detections = dets, detectorTotalNs = totalNs)
+    }
+
+    /**
+     * Returns actual inspected runtime metadata for benchmarking and diagnostics.
+     */
+    fun runtimeMetadata(): DetectorRuntimeMetadata = DetectorRuntimeMetadata(
+        modelPath = config.modelPath,
+        modelAssetSizeBytes = null,
+        modelInputLayout = config.inputLayout.name,
+        modelInputShape = listOf(1, config.inputChannels, config.inputHeight, config.inputWidth),
+        modelOutputShape = emptyList(),
+        inputDataType = "FLOAT32",
+        outputDataType = "FLOAT32",
+        confidenceThreshold = config.confidenceThreshold,
+        iouThreshold = config.iouThreshold,
+        maxDetections = config.maxDetections,
+        activeThreadCount = activeThreadCount(),
+        availableProcessors = Runtime.getRuntime().availableProcessors(),
+        initializationDurationMs = null,
+        runtimeExecutionNote = "ObjectDetector runtime (${config.numThreads} threads configured)"
+    )
+
+    /**
+     * Returns the currently active CPU thread count used by the detector interpreter.
+     */
+    fun activeThreadCount(): Int = config.numThreads
+
+    /**
+     * Reconfigures interpreter CPU thread count for controlled developer benchmarking.
+     * Always restore production thread count after benchmark completion.
+     */
+    fun reconfigureThreadCount(numThreads: Int): Boolean = false
 
     /**
      * Resets a transient [DetectorState.InferenceError] back to [DetectorState.Ready]

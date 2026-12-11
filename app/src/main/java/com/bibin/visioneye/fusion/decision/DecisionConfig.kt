@@ -35,7 +35,9 @@ data class DecisionConfig(
     val trendRelativeChangeThreshold: Float = 0.18f,
     val urgentFastTrackConfidence: Float = 0.72f,
     val minEscalationIntervalMs: Long = 500L,
-    val hazardEscalationHysteresisMargin: Float = 4.0f
+    val hazardEscalationHysteresisMargin: Float = 4.0f,
+    val maxWarningRetries: Int = 2,
+    val warningRetryBackoffMs: Long = 1200L
 ) {
     /**
      * Resolves canonical class-specific potential hazard severity in `[2f, 12f]`.
