@@ -3,13 +3,24 @@ package com.bibin.visioneye.fusion.decision
 /**
  * Coarse relative proximity tiers for navigational obstacle awareness.
  *
- * Designed for relative voice feedback ("close ahead" vs "ahead") and does NOT
- * represent precise metric distance measurements.
+ * Designed for relative voice feedback ("nearby ahead" vs "ahead") and does NOT
+ * represent precise metric distance measurements. [UNKNOWN] is used when geometry
+ * is degenerate or too severely clipped/unreliable to infer relative closeness.
  */
 enum class ProximityLevel(val spokenText: String) {
+    UNKNOWN(""),
     NEAR("close"),
     MEDIUM("medium"),
     FAR("far")
+}
+
+/**
+ * Qualitative confidence of a heuristic bounding-box proximity estimate.
+ */
+enum class ProximityReliability {
+    LOW,
+    MEDIUM,
+    HIGH
 }
 
 /**

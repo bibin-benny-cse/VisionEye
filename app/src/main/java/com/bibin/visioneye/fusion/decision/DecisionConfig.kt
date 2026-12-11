@@ -1,22 +1,10 @@
 package com.bibin.visioneye.fusion.decision
 
 /**
- * Centralized configuration for the rule-based [DecisionEngine].
+ * Centralized configuration for the rule-based [DecisionEngine] and M1.2A hazard pipeline.
  *
- * Provides a single source of truth for confidence filtering, temporal cooldown
- * suppression, observation persistence, maximum simultaneous alert capacity,
- * spatial zone boundaries, and class priority ordering.
- *
- * @property alertConfidenceThreshold Minimum detection confidence for an alert candidate (default: 0.40f).
- * @property cooldownPeriodMs Milliseconds to suppress duplicate alerts for the same class & position (default: 2500ms).
- * @property minimumStableObservations Number of consecutive frames an object must persist before alerting (default: 2).
- * @property maxSelectedAlerts Maximum number of alert candidates selected per analysis cycle (default: 2).
- * @property leftZoneBoundary Upper normalized X threshold for the LEFT horizontal sector (default: 0.33f).
- * @property rightZoneBoundary Lower normalized X threshold for the RIGHT horizontal sector (default: 0.67f).
- * @property trackingMaxDisplacement Maximum normalized bounding-box center distance to associate consecutive detections (default: 0.25f).
- * @property objectDisappearanceTimeoutMs Inactivity duration in ms after which a tracked object is considered lost (default: 1000ms).
- * @property priorityOrder Ordered list of classes from highest to lowest presentation priority.
- * @property defaultPriority Priority tier assigned to common objects not explicitly prioritized.
+ * All thresholds are heuristic image-space settings (normalized `[0, 1]` coordinates and
+ * monotonic millisecond intervals) tuned conservatively for indoor/outdoor assistive prototyping.
  */
 data class DecisionConfig(
     val alertConfidenceThreshold: Float = 0.40f,
@@ -33,8 +21,48 @@ data class DecisionConfig(
     val defaultProximityThresholds: ProximityThresholds = DEFAULT_FALLBACK_THRESHOLDS,
     val proximitySmoothingAlpha: Float = 0.35f,
     val proximityHysteresisMargin: Float = 0.04f,
-    val proximityPersistenceObservations: Int = 2
+    val proximityPersistenceObservations: Int = 2,
+    // --- M1.2A Spatial ROI, Tracking, Trend & Escalation Parameters ---
+    val spatialRoiConfig: SpatialRoiConfig = SpatialRoiConfig(
+        leftBoundary = leftZoneBoundary,
+        rightBoundary = rightZoneBoundary
+    ),
+    val trackingMinIoU: Float = 0.15f,
+    val trackingMinScaleRatio: Float = 0.35f,
+    val directionPersistenceObservations: Int = 2,
+    val minTrendObservations: Int = 3,
+    val minTrendDurationMs: Long = 400L,
+    val trendRelativeChangeThreshold: Float = 0.18f,
+    val urgentFastTrackConfidence: Float = 0.72f,
+    val minEscalationIntervalMs: Long = 500L,
+    val hazardEscalationHysteresisMargin: Float = 4.0f
 ) {
+    /**
+     * Resolves canonical class-specific potential hazard severity in `[2f, 12f]`.
+     * Bounded deliberately so proximity & central-region occupancy cannot be overwhelmed
+     * by class name alone.
+     */
+    fun getObjectSeverityWeight(className: String): Float {
+        return when (normalizeClassName(className)) {
+            "car", "bus", "truck", "motorcycle", "bicycle" -> 12f
+            "person", "door", "stairs" -> 9f
+            "chair", "table", "couch", "bed", "bench", "refrigerator", "fire hydrant", "stop sign", "dog" -> 6f
+            "bag", "suitcase" -> 4f
+            else -> 2f
+        }
+    }
+
+    /**
+     * Small household objects eligible for peripheral-clutter filtering when far and outside
+     * the forward movement ROI. Still promoted cleanly if nearby or obstructing the center.
+     */
+    fun isLowClutterClass(className: String): Boolean {
+        return when (normalizeClassName(className)) {
+            "cup", "book", "bottle", "bowl", "fork", "knife", "spoon",
+            "cell phone", "remote", "mouse", "keyboard", "toothbrush", "clock" -> true
+            else -> false
+        }
+    }
     /**
      * Computes a granular integer priority score for a class name based on [priorityOrder].
      * Higher score = higher precedence during alert selection.
@@ -124,7 +152,7 @@ data class DecisionConfig(
             "cup"
         )
 
-        private fun normalizeClassName(name: String): String {
+        fun normalizeClassName(name: String): String {
             val lower = name.trim().lowercase()
             return when (lower) {
                 "dining table" -> "table"

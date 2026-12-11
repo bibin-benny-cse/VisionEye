@@ -3,6 +3,17 @@ package com.bibin.visioneye.fusion.decision
 import com.bibin.visioneye.ai.HorizontalPosition
 
 /**
+ * Cautious internal observation of an object's smoothed bounding-box scale trend
+ * over monotonic elapsed time. Never asserted to the user as verified physical velocity.
+ */
+enum class ApparentScaleTrend {
+    INSUFFICIENT_EVIDENCE,
+    INCREASING,
+    STABLE,
+    DECREASING
+}
+
+/**
  * Structured navigational alert types categorized by horizontal spatial orientation.
  */
 enum class NavigationAlertType {
@@ -21,20 +32,6 @@ enum class NavigationAlertType {
 
 /**
  * Immutable contextual alert candidate produced by the [DecisionEngine].
- *
- * Represents an object detection that has been prioritized and formatted
- * for user presentation.
- *
- * @property className Human-readable class or object name (e.g. "chair", "person").
- * @property confidence Detection confidence score [0.0, 1.0].
- * @property position Spatial horizontal direction ([HorizontalPosition.LEFT], [CENTER], [RIGHT]).
- * @property priority Relative presentation priority tier.
- * @property priorityRank Granular numerical priority score used for deterministic arbitration.
- * @property message Concise descriptive message (e.g. "chair on your right", "person ahead").
- * @property timestampMs Epoch timestamp when the alert candidate was evaluated.
- * @property alertType Structured alert categorization ([NavigationAlertType.OBJECT_LEFT], etc.).
- * @property reason Human-readable explanation of why this alert was generated.
- * @property observationCount Number of consecutive frames this object was stably observed.
  */
 data class AlertCandidate(
     val className: String,
@@ -48,57 +45,63 @@ data class AlertCandidate(
     val reason: String = "Stable detection in ${position.name} sector",
     val observationCount: Int = 1,
     val trackId: Int? = null,
-    val proximity: ProximityLevel = ProximityLevel.MEDIUM
+    val proximity: ProximityLevel = ProximityLevel.MEDIUM,
+    val hazardLevel: HazardLevel = HazardLevel.fromAlertPriority(priority),
+    val hazardScore: Float = 0f,
+    val centralRegionOverlap: Float = 0f,
+    val proximityReliability: ProximityReliability = ProximityReliability.MEDIUM,
+    val scaleTrend: ApparentScaleTrend = ApparentScaleTrend.INSUFFICIENT_EVIDENCE,
+    val isEscalation: Boolean = false
 ) {
     /**
-     * Unique semantic key used for cooldown duplicate suppression.
-     * Combines object class name, horizontal position, and proximity level (e.g. "chair_LEFT_NEAR").
+     * Semantic deduplication key used by speech arbitration & cooldown suppression.
+     * Scopes to trackId when available so same-class objects or re-appeared objects remain distinct.
      */
     val deduplicationKey: String
-        get() = "${className}_${position.name}_${proximity.name}"
+        get() = "${trackId ?: className}_${className.lowercase()}_${position.name}_${proximity.name}_${hazardLevel.name}"
 
-    /**
-     * Human-readable alias for [className] representing the detected object.
-     */
     val objectName: String
         get() = className
 }
 
 /**
- * Dedicated utility for generating concise, position-aware contextual alert messages.
- *
- * Position & Proximity Mapping:
- * - NEAR:   "<object> close ahead", "<object> close on your left", "<object> close on your right"
- * - MEDIUM: "<object> ahead", "<object> on your left", "<object> on your right"
- * - FAR:    "<object> ahead", "<object> on your left", "<object> on your right"
+ * Dedicated utility for generating concise, contextual obstacle warnings.
  *
  * Safety Boundary:
- * This generator produces purely descriptive spatial announcements and strictly
- * avoids collision words ("danger", "collision", "stop") and exact metric distance assumptions.
+ * Produces short descriptive alerts grounded in available visual evidence and strictly
+ * avoids unsupported claims ("path clear", "safe", calibrated metric distances, or "collision"/"stop").
  */
 object AlertMessageFormatter {
 
     /**
-     * Formats an alert utterance for an object at a given [position] and coarse [proximity].
-     *
-     * Exact patterns:
-     * - NEAR:   "<object>, close, ahead" / "<object>, close, on your left" / "<object>, close, on your right"
-     * - MEDIUM: "<object>, medium, ahead" / "<object>, medium, on your left" / "<object>, medium, on your right"
-     * - FAR:    "<object>, far, ahead" / "<object>, far, on your left" / "<object>, far, on your right"
+     * Formats a natural contextual alert utterance:
+     * - URGENT & CENTER: `"Caution, <object> ahead."`
+     * - NEAR (any sector): `"<Object> nearby <direction>."`
+     * - MEDIUM / FAR / UNKNOWN: `"<Object> <direction>."`
      */
     fun format(
         className: String,
         position: HorizontalPosition,
-        proximity: ProximityLevel = ProximityLevel.MEDIUM
+        proximity: ProximityLevel = ProximityLevel.MEDIUM,
+        hazardLevel: HazardLevel = HazardLevel.MODERATE
     ): String {
-        val label = className.trim()
-        val proximityWord = proximity.spokenText
-        val positionWord = when (position) {
+        val raw = className.trim().ifEmpty { "object" }
+        val capitalized = raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        val lower = raw.lowercase()
+        val direction = when (position) {
             HorizontalPosition.LEFT -> "on your left"
             HorizontalPosition.CENTER -> "ahead"
             HorizontalPosition.RIGHT -> "on your right"
         }
-        return "$label, $proximityWord, $positionWord"
+
+        return when {
+            hazardLevel == HazardLevel.URGENT && position == HorizontalPosition.CENTER ->
+                "Caution, $lower ahead."
+            proximity == ProximityLevel.NEAR ->
+                "$capitalized nearby $direction."
+            else ->
+                "$capitalized $direction."
+        }
     }
 
     /**
@@ -107,9 +110,8 @@ object AlertMessageFormatter {
     fun formatCapitalized(
         className: String,
         position: HorizontalPosition,
-        proximity: ProximityLevel = ProximityLevel.MEDIUM
-    ): String {
-        val base = format(className, position, proximity)
-        return base.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-    }
+        proximity: ProximityLevel = ProximityLevel.MEDIUM,
+        hazardLevel: HazardLevel = HazardLevel.MODERATE
+    ): String = format(className, position, proximity, hazardLevel)
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }

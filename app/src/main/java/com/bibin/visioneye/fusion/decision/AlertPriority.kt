@@ -1,6 +1,39 @@
 package com.bibin.visioneye.fusion.decision
 
 /**
+ * Context-aware hazard severity tiers for tracked obstacle assessment in M1.2A.
+ *
+ * Unlike class-only precedence, [HazardLevel] reflects combined proximity,
+ * central forward-region overlap, temporal persistence, reliability, and scale trend.
+ */
+enum class HazardLevel(val rank: Int) {
+    LOW(1),
+    MODERATE(2),
+    HIGH(3),
+    URGENT(4);
+
+    fun toAlertPriority(): AlertPriority = when (this) {
+        URGENT -> AlertPriority.URGENT
+        HIGH -> AlertPriority.HIGH
+        MODERATE -> AlertPriority.MEDIUM
+        LOW -> AlertPriority.LOW
+    }
+
+    companion object {
+        fun fromAlertPriority(priority: AlertPriority): HazardLevel = when (priority) {
+            AlertPriority.COLLISION_WARNING,
+            AlertPriority.URGENT -> URGENT
+            AlertPriority.IMMEDIATE_OBSTACLE,
+            AlertPriority.HIGH -> HIGH
+            AlertPriority.NAVIGATION_INSTRUCTION,
+            AlertPriority.MEDIUM -> MODERATE
+            AlertPriority.GENERAL_OBJECT_INFO,
+            AlertPriority.LOW -> LOW
+        }
+    }
+}
+
+/**
  * Priority levels for alert candidates and system-wide perception events.
  *
  * In Milestone 5 (Context-Aware Decision Engine for NAVIGATE mode), priority
