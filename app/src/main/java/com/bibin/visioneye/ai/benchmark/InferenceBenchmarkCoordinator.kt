@@ -5,23 +5,31 @@ import android.os.SystemClock
 import android.util.Log
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.DetectorState
+import com.bibin.visioneye.ai.DetectorTimedResult
 import com.bibin.visioneye.ai.ObjectDetector
+import com.bibin.visioneye.ai.TensorEquivalenceResult
+import com.bibin.visioneye.ai.TensorPackingStrategy
 import com.bibin.visioneye.ai.YoloFrameAnalyzer
+import com.bibin.visioneye.camera.CapturedInMemoryFrame
 import com.bibin.visioneye.camera.FrameAnalysisDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 enum class BenchmarkLifecycleState {
     IDLE,
     PREPARING,
     WARMING_UP,
     MEASURING,
+    RESTORING,
     COMPLETED,
     CANCELLED,
     ERROR
@@ -29,7 +37,10 @@ enum class BenchmarkLifecycleState {
 
 enum class BenchmarkKind(val displayName: String) {
     CONTROLLED_DETECTOR("Controlled Detector Benchmark"),
+    AB_TENSOR_PACKING("A/B Tensor Preparation Benchmark"),
+    SAME_FRAME_AB_VERIFICATION("Same-Frame Live A/B Verification"),
     LIVE_CAMERA("Live Camera Benchmark"),
+    LIVE_THREAD_COMPARISON("Live 2T vs 4T Comparison"),
     SUSTAINED_THERMAL("Sustained Thermal Benchmark")
 }
 
@@ -58,6 +69,7 @@ data class LiveWindowBenchmarkSummary(
     val resolutionLabel: String,
     val schedulerTargetFpsConfigured: Double,
     val bottleneckClassification: String,
+    val physicalCameraCaptureFps: Double? = null,
     val receivedFrames: Long,
     val admittedFrames: Long,
     val completedFrames: Long,
@@ -70,6 +82,56 @@ data class LiveWindowBenchmarkSummary(
     val stageLatencies: StageLatencyReport,
     val freshnessLatencies: FreshnessLatencyReport,
     val sensorFrameAgeSummary: LatencyDistributionSnapshot
+)
+
+data class AbStrategyBenchmarkResult(
+    val strategy: TensorPackingStrategy,
+    val warmupIterations: Int,
+    val measuredIterations: Int,
+    val stageLatencies: StageLatencyReport,
+    val detectionCountObserved: Int
+)
+
+data class AbTensorBenchmarkSummary(
+    val sourceLabel: String,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val threadCount: Int,
+    val referenceResult: AbStrategyBenchmarkResult,
+    val optimizedResult: AbStrategyBenchmarkResult,
+    val tensorEquivalence: TensorEquivalenceResult?,
+    val outputConsistency: OutputConsistencySummary?,
+    val scratchMemoryBytes: Long,
+    val sameFrameComparisonNote: String
+)
+
+data class SameFrameAbVerificationResult(
+    val frameSourceLabel: String,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val rotationDegrees: Int,
+    val tensorEquivalence: TensorEquivalenceResult?,
+    val referenceResult: DetectorTimedResult,
+    val optimizedResult: DetectorTimedResult,
+    val outputConsistency: OutputConsistencySummary,
+    val verificationNote: String
+)
+
+data class LiveThreadLegSummary(
+    val legIndex: Int,
+    val threadCount: Int,
+    val summary: LiveWindowBenchmarkSummary
+)
+
+data class LiveThreadComparisonSummary(
+    val repeatsPerConfig: Int,
+    val executionOrder: List<Int>,
+    val schedulerTargetFpsConfigured: Double,
+    val legs: List<LiveThreadLegSummary>,
+    val twoThreadDetectorMeanMs: Double,
+    val twoThreadCompletedFps: Double,
+    val fourThreadDetectorMeanMs: Double,
+    val fourThreadCompletedFps: Double
 )
 
 data class SustainedWindowSummary(
@@ -92,12 +154,17 @@ data class BenchmarkUiState(
     val detectorMetadata: DetectorRuntimeMetadata? = null,
     val availableThreadOptions: List<Int> = listOf(1, 2, 4),
     val selectedCandidateThreads: Set<Int> = setOf(1, 2, 4),
+    val selectedLiveThreadCount: Int = 4,
+    val liveComparisonRepeats: Int = 2,
     val schedulerMode: SchedulerBenchmarkMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS,
     val sustainedDurationSeconds: Int = 300,
     val startThermalSnapshot: DeviceThermalSnapshot? = null,
     val latestThermalSnapshot: DeviceThermalSnapshot? = null,
     val controlledResults: List<ThreadBenchmarkResult> = emptyList(),
+    val abBenchmarkSummary: AbTensorBenchmarkSummary? = null,
+    val sameFrameAbResult: SameFrameAbVerificationResult? = null,
     val liveSummary: LiveWindowBenchmarkSummary? = null,
+    val liveThreadComparison: LiveThreadComparisonSummary? = null,
     val sustainedEarlyWindow: SustainedWindowSummary? = null,
     val sustainedLateWindow: SustainedWindowSummary? = null,
     val lastCompletedReportText: String? = null
@@ -105,7 +172,8 @@ data class BenchmarkUiState(
     val isRunning: Boolean
         get() = lifecycleState == BenchmarkLifecycleState.PREPARING ||
             lifecycleState == BenchmarkLifecycleState.WARMING_UP ||
-            lifecycleState == BenchmarkLifecycleState.MEASURING
+            lifecycleState == BenchmarkLifecycleState.MEASURING ||
+            lifecycleState == BenchmarkLifecycleState.RESTORING
 }
 
 /**
@@ -126,6 +194,7 @@ class InferenceBenchmarkCoordinator(
     private val liveCameraSourceLabelProvider: () -> String = { "Phone Camera (CameraX)" },
     private val elapsedTimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val bitmapFactory: () -> Bitmap = { ControlledBenchmarkFixture.createSyntheticBitmap() },
+    private val singleFrameCapturer: (((Result<CapturedInMemoryFrame>) -> Unit) -> Unit)? = null,
     private val sleepFn: (Long) -> Unit = { Thread.sleep(it) },
     private val availableProcessorsProvider: () -> Int = { Runtime.getRuntime().availableProcessors() },
     private val benchmarkExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -197,31 +266,54 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
+    fun setLiveThreadCount(threadCount: Int) {
+        val normalized = if (threadCount == 2) 2 else 4
+        synchronized(lock) {
+            val current = _state.value
+            if (current.isRunning) return
+            _state.value = current.copy(selectedLiveThreadCount = normalized)
+        }
+    }
+
+    fun setLiveComparisonRepeats(repeats: Int) {
+        val normalized = repeats.coerceIn(1, 2)
+        synchronized(lock) {
+            val current = _state.value
+            if (current.isRunning) return
+            _state.value = current.copy(liveComparisonRepeats = normalized)
+        }
+    }
+
+    private fun tryBeginBenchmark(mutateState: (BenchmarkUiState) -> BenchmarkUiState): Boolean {
+        synchronized(lock) {
+            if (_state.value.isRunning || !isBenchmarkRunning.compareAndSet(false, true)) {
+                return false
+            }
+            cancelRequested.set(false)
+            _state.value = mutateState(_state.value)
+            return true
+        }
+    }
+
     fun startControlledBenchmark(
         warmupIterations: Int = DEFAULT_CONTROLLED_WARMUP,
         measuredIterations: Int = DEFAULT_CONTROLLED_MEASURED,
         candidateThreads: List<Int>? = null
     ): Boolean {
-        val threadsToRun: List<Int>
-        synchronized(lock) {
-            if (!isBenchmarkRunning.compareAndSet(false, true)) {
-                return false
-            }
-            cancelRequested.set(false)
-            val current = _state.value
+        var threadsToRun: List<Int> = emptyList()
+        val started = tryBeginBenchmark { current ->
             val prodThreads = objectDetector.config.numThreads
             val requested = (candidateThreads ?: current.selectedCandidateThreads.sorted())
                 .filter { it in current.availableThreadOptions }
                 .distinct()
                 .ifEmpty { listOf(prodThreads) }
-            // Ensure production config comes first so we always have a clean baseline
             threadsToRun = buildList {
                 if (prodThreads in requested) add(prodThreads)
                 for (t in requested) {
                     if (t != prodThreads) add(t)
                 }
             }
-            _state.value = current.copy(
+            current.copy(
                 lifecycleState = BenchmarkLifecycleState.PREPARING,
                 activeKind = BenchmarkKind.CONTROLLED_DETECTOR,
                 progressFraction = 0f,
@@ -231,6 +323,7 @@ class InferenceBenchmarkCoordinator(
                 controlledResults = emptyList()
             )
         }
+        if (!started) return false
 
         benchmarkExecutor.execute {
             runControlledInternal(warmupIterations, measuredIterations, threadsToRun)
@@ -238,34 +331,114 @@ class InferenceBenchmarkCoordinator(
         return true
     }
 
+    fun startAbTensorBenchmark(
+        warmupIterations: Int = DEFAULT_CONTROLLED_WARMUP,
+        measuredIterations: Int = DEFAULT_CONTROLLED_MEASURED
+    ): Boolean {
+        val started = tryBeginBenchmark { current ->
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.AB_TENSOR_PACKING,
+                progressFraction = 0f,
+                progressLabel = "Preparing A/B tensor benchmark...",
+                statusMessage = "Comparing original scalar vs optimized tensor preparation",
+                errorMessage = null,
+                abBenchmarkSummary = null
+            )
+        }
+        if (!started) return false
+
+        benchmarkExecutor.execute {
+            runAbTensorInternal(
+                warmupIterations = warmupIterations.coerceAtLeast(0),
+                measuredIterations = measuredIterations.coerceAtLeast(1)
+            )
+        }
+        return true
+    }
+
+    fun startSameFrameCameraAbComparison(): Boolean {
+        val started = tryBeginBenchmark { current ->
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.SAME_FRAME_AB_VERIFICATION,
+                progressFraction = 0f,
+                progressLabel = "Waiting for 1 live camera frame...",
+                statusMessage = "Capturing single in-memory frame for same-frame A/B verification",
+                errorMessage = null,
+                sameFrameAbResult = null
+            )
+        }
+        if (!started) return false
+
+        benchmarkExecutor.execute {
+            runSameFrameAbInternal()
+        }
+        return true
+    }
+
     fun startLiveBenchmark(
         warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
-        measuredSeconds: Int = DEFAULT_LIVE_MEASURED_SECONDS
+        measuredSeconds: Int = DEFAULT_LIVE_MEASURED_SECONDS,
+        threadCount: Int? = null
     ): Boolean {
-        val schedMode: SchedulerBenchmarkMode
-        synchronized(lock) {
-            if (!isBenchmarkRunning.compareAndSet(false, true)) {
-                return false
-            }
-            cancelRequested.set(false)
-            schedMode = _state.value.schedulerMode
-            _state.value = _state.value.copy(
+        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
+        var targetThreads = objectDetector.config.numThreads
+        val started = tryBeginBenchmark { current ->
+            schedMode = current.schedulerMode
+            targetThreads = threadCount ?: current.selectedLiveThreadCount
+            current.copy(
                 lifecycleState = BenchmarkLifecycleState.PREPARING,
                 activeKind = BenchmarkKind.LIVE_CAMERA,
                 progressFraction = 0f,
                 progressLabel = "Checking live camera pipeline...",
-                statusMessage = "Preparing live benchmark (${schedMode.displayName})",
+                statusMessage = "Preparing live benchmark (${targetThreads}T, ${schedMode.displayName})",
                 errorMessage = null,
                 liveSummary = null
             )
         }
+        if (!started) return false
 
         benchmarkExecutor.execute {
             runTimedPipelineBenchmark(
                 kind = BenchmarkKind.LIVE_CAMERA,
                 warmupSeconds = warmupSeconds.coerceAtLeast(0),
                 measuredSeconds = measuredSeconds.coerceAtLeast(1),
-                schedulerMode = schedMode
+                schedulerMode = schedMode,
+                liveThreadCount = targetThreads
+            )
+        }
+        return true
+    }
+
+    fun startLiveThreadComparisonBenchmark(
+        warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
+        measuredSeconds: Int = 30,
+        repeatsPerConfig: Int? = null
+    ): Boolean {
+        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
+        var repeats = 2
+        val started = tryBeginBenchmark { current ->
+            schedMode = current.schedulerMode
+            repeats = (repeatsPerConfig ?: current.liveComparisonRepeats).coerceIn(1, 2)
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.LIVE_THREAD_COMPARISON,
+                progressFraction = 0f,
+                progressLabel = "Preparing 2T vs 4T live comparison...",
+                statusMessage = "Preparing paired 2T/4T live comparison (${repeats}x, ${schedMode.displayName})",
+                errorMessage = null,
+                liveThreadComparison = null
+            )
+        }
+        if (!started) return false
+
+        benchmarkExecutor.execute {
+            runLiveThreadComparisonInternal(
+                warmupSeconds = warmupSeconds.coerceAtLeast(0),
+                measuredSeconds = measuredSeconds.coerceAtLeast(1),
+                schedulerMode = schedMode,
+                repeatsPerConfig = repeats
             )
         }
         return true
@@ -275,16 +448,12 @@ class InferenceBenchmarkCoordinator(
         warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
         measuredSeconds: Int? = null
     ): Boolean {
-        val schedMode: SchedulerBenchmarkMode
-        val durationSec: Int
-        synchronized(lock) {
-            if (!isBenchmarkRunning.compareAndSet(false, true)) {
-                return false
-            }
-            cancelRequested.set(false)
-            schedMode = _state.value.schedulerMode
-            durationSec = (measuredSeconds ?: _state.value.sustainedDurationSeconds).coerceAtLeast(2)
-            _state.value = _state.value.copy(
+        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
+        var durationSec = 300
+        val started = tryBeginBenchmark { current ->
+            schedMode = current.schedulerMode
+            durationSec = (measuredSeconds ?: current.sustainedDurationSeconds).coerceAtLeast(2)
+            current.copy(
                 lifecycleState = BenchmarkLifecycleState.PREPARING,
                 activeKind = BenchmarkKind.SUSTAINED_THERMAL,
                 progressFraction = 0f,
@@ -295,13 +464,15 @@ class InferenceBenchmarkCoordinator(
                 sustainedLateWindow = null
             )
         }
+        if (!started) return false
 
         benchmarkExecutor.execute {
             runTimedPipelineBenchmark(
                 kind = BenchmarkKind.SUSTAINED_THERMAL,
                 warmupSeconds = warmupSeconds.coerceAtLeast(0),
                 measuredSeconds = durationSec,
-                schedulerMode = schedMode
+                schedulerMode = schedMode,
+                liveThreadCount = objectDetector.config.numThreads
             )
         }
         return true
@@ -326,6 +497,12 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
+    private enum class TerminalOutcome {
+        COMPLETED,
+        CANCELLED,
+        ERROR
+    }
+
     private fun runControlledInternal(
         warmupIterations: Int,
         measuredIterations: Int,
@@ -334,15 +511,25 @@ class InferenceBenchmarkCoordinator(
         val productionThreads = objectDetector.config.numThreads
         var fixtureBitmap: Bitmap? = null
         val startThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+        var outcome = TerminalOutcome.ERROR
+        var errorMessage: String? = "Benchmark did not complete"
+        var statusMessage = "Controlled benchmark failed."
+        var progressLabel = "Error"
+        var stateMutator: (BenchmarkUiState) -> BenchmarkUiState = { it }
+        var threadsModified = false
+        var exclusiveGateAcquired = false
 
         try {
             if (!objectDetector.initialize() && objectDetector.state.value !is DetectorState.Ready) {
-                publishError(
-                    BenchmarkKind.CONTROLLED_DETECTOR,
-                    "Object detector failed to initialize (${objectDetector.state.value.userStatusMessage})."
-                )
+                errorMessage = "Object detector failed to initialize (${objectDetector.state.value.userStatusMessage})."
                 return
             }
+
+            if (!yoloAnalyzer.beginExclusiveDetectorBenchmark()) {
+                errorMessage = "Timed out waiting for active live inference to drain before controlled benchmark."
+                return
+            }
+            exclusiveGateAcquired = true
 
             fixtureBitmap = bitmapFactory()
             val results = mutableListOf<ThreadBenchmarkResult>()
@@ -353,7 +540,12 @@ class InferenceBenchmarkCoordinator(
 
             for (threads in threadsToRun) {
                 if (cancelRequested.get()) {
-                    publishCancelled(BenchmarkKind.CONTROLLED_DETECTOR, results)
+                    outcome = TerminalOutcome.CANCELLED
+                    errorMessage = null
+                    statusMessage = "${BenchmarkKind.CONTROLLED_DETECTOR.displayName} cancelled; production configuration restored."
+                    progressLabel = "Cancelled"
+                    val partial = results.toList()
+                    stateMutator = { it.copy(controlledResults = partial) }
                     return
                 }
 
@@ -367,73 +559,43 @@ class InferenceBenchmarkCoordinator(
                     latestThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
                 )
 
+                if (threads != objectDetector.activeThreadCount()) {
+                    threadsModified = true
+                }
                 val configured = objectDetector.reconfigureThreadCount(threads)
                 if (!configured || objectDetector.state.value !is DetectorState.Ready) {
-                    publishError(
-                        BenchmarkKind.CONTROLLED_DETECTOR,
-                        "Failed to configure interpreter for $threads thread(s)."
-                    )
+                    errorMessage = "Failed to configure interpreter for $threads thread(s)."
                     return
                 }
                 val runtimeMeta = objectDetector.runtimeMetadata()
-                var sampleDetections: List<Detection> = emptyList()
-
-                // Warm-up loop (excluded from measurement statistics)
-                for (w in 1..warmupIterations) {
-                    if (cancelRequested.get()) {
-                        publishCancelled(BenchmarkKind.CONTROLLED_DETECTOR, results)
-                        return
-                    }
-                    val res = yoloAnalyzer.runControlledInferenceIteration(fixtureBitmap, 0)
-                    if (w == 1) sampleDetections = res.detections
-                    completedSteps++
-                    updateProgress(
-                        state = BenchmarkLifecycleState.WARMING_UP,
-                        kind = BenchmarkKind.CONTROLLED_DETECTOR,
-                        fraction = completedSteps.toFloat() / grandTotalSteps.toFloat(),
-                        label = "$threads threads · warm-up $w/$warmupIterations",
-                        message = "Warming up $threads thread(s) (excluded from stats)"
-                    )
+                val loopOutcome = executeControlledLoop(
+                    kind = BenchmarkKind.CONTROLLED_DETECTOR,
+                    bitmap = fixtureBitmap,
+                    orientationDegrees = 0,
+                    strategy = TensorPackingStrategy.OPTIMIZED_BULK,
+                    warmupIterations = warmupIterations,
+                    measuredIterations = measuredIterations,
+                    labelPrefix = "$threads threads",
+                    messagePrefix = "$threads thread(s)",
+                    completedStepsStart = completedSteps,
+                    grandTotalSteps = grandTotalSteps
+                )
+                completedSteps = loopOutcome.completedStepsEnd
+                if (loopOutcome.cancelled) {
+                    outcome = TerminalOutcome.CANCELLED
+                    errorMessage = null
+                    statusMessage = "${BenchmarkKind.CONTROLLED_DETECTOR.displayName} cancelled; production configuration restored."
+                    progressLabel = "Cancelled"
+                    val partial = results.toList()
+                    stateMutator = { it.copy(controlledResults = partial) }
+                    return
+                }
+                if (loopOutcome.errorMessage != null) {
+                    errorMessage = loopOutcome.errorMessage
+                    return
                 }
 
-                // Measured steady-state loop
-                val accumulator = StageBenchmarkAccumulator()
-                for (m in 1..measuredIterations) {
-                    if (cancelRequested.get()) {
-                        publishCancelled(BenchmarkKind.CONTROLLED_DETECTOR, results)
-                        return
-                    }
-                    val timed = yoloAnalyzer.runControlledInferenceIteration(fixtureBitmap, 0)
-                    if (m == 1) sampleDetections = timed.detections
-                    if (objectDetector.state.value is DetectorState.InferenceError) {
-                        publishError(
-                            BenchmarkKind.CONTROLLED_DETECTOR,
-                            "Detector entered InferenceError during $threads-thread run."
-                        )
-                        return
-                    }
-                    accumulator.recordStages(
-                        InferenceStageTimings(
-                            rotationPreprocessNs = timed.rotationPreprocessNs,
-                            tensorPrepNs = timed.tensorPrepNs,
-                            interpreterNs = timed.interpreterNs,
-                            decodeNs = timed.decodeNs,
-                            nmsNs = timed.nmsNs,
-                            detectorTotalNs = timed.detectorTotalNs
-                        )
-                    )
-                    completedSteps++
-                    if (m == 1 || m % 5 == 0 || m == measuredIterations) {
-                        updateProgress(
-                            state = BenchmarkLifecycleState.MEASURING,
-                            kind = BenchmarkKind.CONTROLLED_DETECTOR,
-                            fraction = completedSteps.toFloat() / grandTotalSteps.toFloat(),
-                            label = "$threads threads · measured $m/$measuredIterations",
-                            message = "Measuring steady-state $threads thread(s)"
-                        )
-                    }
-                }
-
+                val sampleDetections = loopOutcome.sampleDetections
                 if (baselineDetections == null) {
                     baselineDetections = sampleDetections
                 }
@@ -448,7 +610,7 @@ class InferenceBenchmarkCoordinator(
                         warmupIterations = warmupIterations,
                         measuredIterations = measuredIterations,
                         initializationDurationMs = runtimeMeta.initializationDurationMs,
-                        stageLatencies = accumulator.toStageSnapshots(),
+                        stageLatencies = loopOutcome.stageLatencies,
                         detectionCountObserved = sampleDetections.size,
                         consistencyAgainstBaseline = consistency
                     )
@@ -457,135 +619,746 @@ class InferenceBenchmarkCoordinator(
 
             val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
             val sortedResults = results.sortedBy { it.threadCount }
-            synchronized(lock) {
-                val next = _state.value.copy(
-                    lifecycleState = BenchmarkLifecycleState.COMPLETED,
-                    activeKind = BenchmarkKind.CONTROLLED_DETECTOR,
-                    progressFraction = 1f,
-                    progressLabel = "Completed (${sortedResults.size} thread configs)",
-                    statusMessage = "Controlled benchmark complete; production $productionThreads threads restored.",
-                    errorMessage = null,
+            outcome = TerminalOutcome.COMPLETED
+            errorMessage = null
+            progressLabel = "Completed (${sortedResults.size} thread configs)"
+            statusMessage = "Controlled benchmark complete; production $productionThreads threads restored."
+            stateMutator = { cur ->
+                cur.copy(
                     controlledResults = sortedResults,
-                    latestThermalSnapshot = endThermal ?: _state.value.latestThermalSnapshot
+                    latestThermalSnapshot = endThermal ?: cur.latestThermalSnapshot
                 )
-                val report = buildStructuredReport(next)
-                _state.value = next.copy(lastCompletedReportText = report)
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Controlled benchmark failed", t)
-            publishError(BenchmarkKind.CONTROLLED_DETECTOR, t.localizedMessage ?: "Benchmark failed")
+            outcome = TerminalOutcome.ERROR
+            errorMessage = t.localizedMessage ?: "Benchmark failed"
         } finally {
-            runCatching {
-                objectDetector.reconfigureThreadCount(productionThreads)
-            }
-            val restoredMeta = runCatching { objectDetector.runtimeMetadata() }.getOrNull()
-            synchronized(lock) {
-                if (restoredMeta != null) {
-                    _state.value = _state.value.copy(detectorMetadata = restoredMeta)
-                }
-            }
-            runCatching {
-                if (fixtureBitmap != null && !fixtureBitmap.isRecycled) {
-                    fixtureBitmap.recycle()
-                }
-            }
-            isBenchmarkRunning.set(false)
+            finalizeBenchmarkRun(
+                kind = BenchmarkKind.CONTROLLED_DETECTOR,
+                outcome = outcome,
+                errorMessage = errorMessage,
+                statusMessage = statusMessage,
+                progressLabel = progressLabel,
+                progressFraction = if (outcome == TerminalOutcome.COMPLETED) 1f else _state.value.progressFraction,
+                stateMutator = stateMutator,
+                restoreThreads = threadsModified || (exclusiveGateAcquired && objectDetector.activeThreadCount() != productionThreads),
+                productionThreads = productionThreads,
+                restoreScheduler = false,
+                originalTargetFps = frameDispatcher.scheduler.targetFps,
+                releaseExclusiveGate = exclusiveGateAcquired,
+                ownedBitmap = fixtureBitmap
+            )
         }
+    }
+
+    private fun runAbTensorInternal(
+        warmupIterations: Int,
+        measuredIterations: Int
+    ) {
+        val productionThreads = objectDetector.config.numThreads
+        var fixtureBitmap: Bitmap? = null
+        val startThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+        var outcome = TerminalOutcome.ERROR
+        var errorMessage: String? = "A/B tensor benchmark did not complete"
+        var statusMessage = "A/B tensor benchmark failed."
+        var progressLabel = "Error"
+        var stateMutator: (BenchmarkUiState) -> BenchmarkUiState = { it }
+        var exclusiveGateAcquired = false
+
+        try {
+            if (!objectDetector.initialize() && objectDetector.state.value !is DetectorState.Ready) {
+                errorMessage = "Object detector failed to initialize (${objectDetector.state.value.userStatusMessage})."
+                return
+            }
+            if (!yoloAnalyzer.beginExclusiveDetectorBenchmark()) {
+                errorMessage = "Timed out waiting for active live inference to drain before A/B benchmark."
+                return
+            }
+            exclusiveGateAcquired = true
+
+            if (objectDetector.activeThreadCount() != productionThreads) {
+                if (!objectDetector.reconfigureThreadCount(productionThreads)) {
+                    errorMessage = "Failed to align detector to production $productionThreads threads for A/B benchmark."
+                    return
+                }
+            }
+
+            fixtureBitmap = bitmapFactory()
+            val tensorEquivalence = yoloAnalyzer.compareTensorPreparation(fixtureBitmap, 0)
+            val totalStepsPerStrategy = warmupIterations + measuredIterations
+            val grandTotalSteps = (2 * totalStepsPerStrategy).coerceAtLeast(1)
+
+            // Candidate A: Original scalar ByteBuffer.putFloat
+            val refLoop = executeControlledLoop(
+                kind = BenchmarkKind.AB_TENSOR_PACKING,
+                bitmap = fixtureBitmap,
+                orientationDegrees = 0,
+                strategy = TensorPackingStrategy.REFERENCE_SCALAR,
+                warmupIterations = warmupIterations,
+                measuredIterations = measuredIterations,
+                labelPrefix = "A (Original scalar)",
+                messagePrefix = "Original scalar tensor prep ($productionThreads threads)",
+                completedStepsStart = 0,
+                grandTotalSteps = grandTotalSteps
+            )
+            if (refLoop.cancelled) {
+                outcome = TerminalOutcome.CANCELLED
+                errorMessage = null
+                statusMessage = "${BenchmarkKind.AB_TENSOR_PACKING.displayName} cancelled."
+                progressLabel = "Cancelled"
+                return
+            }
+            if (refLoop.errorMessage != null) {
+                errorMessage = refLoop.errorMessage
+                return
+            }
+
+            // Candidate B: Optimized 1-pass LUT + FloatArray + bulk FloatBuffer
+            val optLoop = executeControlledLoop(
+                kind = BenchmarkKind.AB_TENSOR_PACKING,
+                bitmap = fixtureBitmap,
+                orientationDegrees = 0,
+                strategy = TensorPackingStrategy.OPTIMIZED_BULK,
+                warmupIterations = warmupIterations,
+                measuredIterations = measuredIterations,
+                labelPrefix = "B (Optimized bulk)",
+                messagePrefix = "Optimized bulk tensor prep ($productionThreads threads)",
+                completedStepsStart = refLoop.completedStepsEnd,
+                grandTotalSteps = grandTotalSteps
+            )
+            if (optLoop.cancelled) {
+                outcome = TerminalOutcome.CANCELLED
+                errorMessage = null
+                statusMessage = "${BenchmarkKind.AB_TENSOR_PACKING.displayName} cancelled."
+                progressLabel = "Cancelled"
+                return
+            }
+            if (optLoop.errorMessage != null) {
+                errorMessage = optLoop.errorMessage
+                return
+            }
+
+            val consistency = OutputConsistencyComparator.compare(
+                baseline = refLoop.sampleDetections,
+                candidate = optLoop.sampleDetections
+            )
+            val note = if (!consistency.hasNonEmptyDetections) {
+                "Synthetic fixture produced 0 detections; tensor equivalence is verified bit-for-bit, " +
+                    "but zero-detection output comparison is insufficient evidence of detection correctness. " +
+                    "Use Same-Frame Live A/B Verification on a recognizable object."
+            } else {
+                "Controlled A/B compared identical frame, model, dimensions, and $productionThreads threads " +
+                    "(single-fixture consistency only; does not validate overall model accuracy)."
+            }
+
+            val summary = AbTensorBenchmarkSummary(
+                sourceLabel = "Controlled Synthetic Fixture",
+                frameWidth = fixtureBitmap.width,
+                frameHeight = fixtureBitmap.height,
+                threadCount = productionThreads,
+                referenceResult = AbStrategyBenchmarkResult(
+                    strategy = TensorPackingStrategy.REFERENCE_SCALAR,
+                    warmupIterations = warmupIterations,
+                    measuredIterations = measuredIterations,
+                    stageLatencies = refLoop.stageLatencies,
+                    detectionCountObserved = refLoop.sampleDetections.size
+                ),
+                optimizedResult = AbStrategyBenchmarkResult(
+                    strategy = TensorPackingStrategy.OPTIMIZED_BULK,
+                    warmupIterations = warmupIterations,
+                    measuredIterations = measuredIterations,
+                    stageLatencies = optLoop.stageLatencies,
+                    detectionCountObserved = optLoop.sampleDetections.size
+                ),
+                tensorEquivalence = tensorEquivalence,
+                outputConsistency = consistency,
+                scratchMemoryBytes = objectDetector.estimatedScratchMemoryBytes(),
+                sameFrameComparisonNote = note
+            )
+
+            val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+            outcome = TerminalOutcome.COMPLETED
+            errorMessage = null
+            progressLabel = "A/B comparison complete"
+            statusMessage = "A/B tensor benchmark complete (${productionThreads}T)."
+            stateMutator = { cur ->
+                cur.copy(
+                    startThermalSnapshot = startThermal,
+                    latestThermalSnapshot = endThermal ?: cur.latestThermalSnapshot,
+                    abBenchmarkSummary = summary
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "A/B tensor benchmark failed", t)
+            outcome = TerminalOutcome.ERROR
+            errorMessage = t.localizedMessage ?: "A/B tensor benchmark failed"
+        } finally {
+            finalizeBenchmarkRun(
+                kind = BenchmarkKind.AB_TENSOR_PACKING,
+                outcome = outcome,
+                errorMessage = errorMessage,
+                statusMessage = statusMessage,
+                progressLabel = progressLabel,
+                progressFraction = if (outcome == TerminalOutcome.COMPLETED) 1f else _state.value.progressFraction,
+                stateMutator = stateMutator,
+                restoreThreads = objectDetector.activeThreadCount() != productionThreads,
+                productionThreads = productionThreads,
+                restoreScheduler = false,
+                originalTargetFps = frameDispatcher.scheduler.targetFps,
+                releaseExclusiveGate = exclusiveGateAcquired,
+                ownedBitmap = fixtureBitmap
+            )
+        }
+    }
+
+    private fun runSameFrameAbInternal() {
+        val productionThreads = objectDetector.config.numThreads
+        var capturedBitmap: Bitmap? = null
+        var outcome = TerminalOutcome.ERROR
+        var errorMessage: String? = "Same-frame A/B verification did not complete"
+        var statusMessage = "Same-frame A/B verification failed."
+        var progressLabel = "Error"
+        var stateMutator: (BenchmarkUiState) -> BenchmarkUiState = { it }
+        var exclusiveGateAcquired = false
+
+        try {
+            if (!isLiveCameraReady()) {
+                errorMessage = "Start live Phone Camera preview before running same-frame A/B verification."
+                return
+            }
+            if (!objectDetector.initialize() && objectDetector.state.value !is DetectorState.Ready) {
+                errorMessage = "Object detector failed to initialize (${objectDetector.state.value.userStatusMessage})."
+                return
+            }
+
+            val latch = CountDownLatch(1)
+            val captureResultRef = AtomicReference<Result<CapturedInMemoryFrame>?>(null)
+            val capturer = singleFrameCapturer ?: { cb -> frameDispatcher.requestSingleFrameCapture(cb) }
+            capturer { res ->
+                captureResultRef.set(res)
+                latch.countDown()
+            }
+
+            val waitStart = elapsedTimeProvider()
+            while (latch.count > 0L) {
+                if (cancelRequested.get()) {
+                    outcome = TerminalOutcome.CANCELLED
+                    errorMessage = null
+                    statusMessage = "Same-frame A/B verification cancelled."
+                    progressLabel = "Cancelled"
+                    return
+                }
+                if ((elapsedTimeProvider() - waitStart) >= SAME_FRAME_CAPTURE_TIMEOUT_MS) {
+                    errorMessage = "Timed out waiting for a live camera frame."
+                    return
+                }
+                latch.await(100L, TimeUnit.MILLISECONDS)
+            }
+
+            val captureResult = captureResultRef.get()
+            if (captureResult == null || captureResult.isFailure) {
+                errorMessage = "Failed to capture live frame: ${captureResult?.exceptionOrNull()?.localizedMessage ?: "unknown"}"
+                return
+            }
+            val capturedFrame = captureResult.getOrThrow()
+            capturedBitmap = capturedFrame.bitmap
+
+            if (!yoloAnalyzer.beginExclusiveDetectorBenchmark()) {
+                errorMessage = "Timed out waiting for active live inference before same-frame A/B comparison."
+                return
+            }
+            exclusiveGateAcquired = true
+
+            updateProgress(
+                state = BenchmarkLifecycleState.MEASURING,
+                kind = BenchmarkKind.SAME_FRAME_AB_VERIFICATION,
+                fraction = 0.5f,
+                label = "Comparing reference vs optimized on captured frame...",
+                message = "Running both tensor strategies on exact same ${capturedFrame.width}x${capturedFrame.height} frame"
+            )
+
+            val tensorEquiv = yoloAnalyzer.compareTensorPreparation(capturedBitmap, capturedFrame.rotationDegrees)
+            val refRes = yoloAnalyzer.runControlledInferenceIteration(
+                bitmap = capturedBitmap,
+                orientationDegrees = capturedFrame.rotationDegrees,
+                strategy = TensorPackingStrategy.REFERENCE_SCALAR
+            )
+            val optRes = yoloAnalyzer.runControlledInferenceIteration(
+                bitmap = capturedBitmap,
+                orientationDegrees = capturedFrame.rotationDegrees,
+                strategy = TensorPackingStrategy.OPTIMIZED_BULK
+            )
+            val consistency = OutputConsistencyComparator.compare(
+                baseline = refRes.detections,
+                candidate = optRes.detections
+            )
+            val note = if (!consistency.hasNonEmptyDetections) {
+                "Captured live frame yielded 0 detections for both strategies; point camera at a recognizable object (e.g. chair, bottle, person) to verify non-empty detection consistency."
+            } else {
+                "Verified on one exact in-memory camera frame (never saved or uploaded). Confirms single-frame numeric & detection consistency; does not validate overall real-world model accuracy."
+            }
+
+            val result = SameFrameAbVerificationResult(
+                frameSourceLabel = liveCameraSourceLabelProvider(),
+                frameWidth = capturedFrame.width,
+                frameHeight = capturedFrame.height,
+                rotationDegrees = capturedFrame.rotationDegrees,
+                tensorEquivalence = tensorEquiv,
+                referenceResult = refRes,
+                optimizedResult = optRes,
+                outputConsistency = consistency,
+                verificationNote = note
+            )
+
+            outcome = TerminalOutcome.COMPLETED
+            errorMessage = null
+            progressLabel = "Same-frame A/B verified (${consistency.baselineCount} vs ${consistency.candidateCount} dets)"
+            statusMessage = "Same-frame A/B verification complete; in-memory frame released."
+            stateMutator = { it.copy(sameFrameAbResult = result) }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Same-frame A/B verification failed", t)
+            outcome = TerminalOutcome.ERROR
+            errorMessage = t.localizedMessage ?: "Same-frame A/B verification failed"
+        } finally {
+            finalizeBenchmarkRun(
+                kind = BenchmarkKind.SAME_FRAME_AB_VERIFICATION,
+                outcome = outcome,
+                errorMessage = errorMessage,
+                statusMessage = statusMessage,
+                progressLabel = progressLabel,
+                progressFraction = if (outcome == TerminalOutcome.COMPLETED) 1f else _state.value.progressFraction,
+                stateMutator = stateMutator,
+                restoreThreads = objectDetector.activeThreadCount() != productionThreads,
+                productionThreads = productionThreads,
+                restoreScheduler = false,
+                originalTargetFps = frameDispatcher.scheduler.targetFps,
+                releaseExclusiveGate = exclusiveGateAcquired,
+                ownedBitmap = capturedBitmap
+            )
+        }
+    }
+
+    private data class ControlledLoopOutcome(
+        val stageLatencies: StageLatencyReport,
+        val sampleDetections: List<Detection>,
+        val completedStepsEnd: Int,
+        val cancelled: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private fun executeControlledLoop(
+        kind: BenchmarkKind,
+        bitmap: Bitmap,
+        orientationDegrees: Int,
+        strategy: TensorPackingStrategy,
+        warmupIterations: Int,
+        measuredIterations: Int,
+        labelPrefix: String,
+        messagePrefix: String,
+        completedStepsStart: Int,
+        grandTotalSteps: Int
+    ): ControlledLoopOutcome {
+        var completedSteps = completedStepsStart
+        var sampleDetections: List<Detection> = emptyList()
+
+        for (w in 1..warmupIterations) {
+            if (cancelRequested.get()) {
+                return ControlledLoopOutcome(StageLatencyReport(), sampleDetections, completedSteps, cancelled = true)
+            }
+            val res = yoloAnalyzer.runControlledInferenceIteration(bitmap, orientationDegrees, strategy)
+            if (w == 1) sampleDetections = res.detections
+            completedSteps++
+            updateProgress(
+                state = BenchmarkLifecycleState.WARMING_UP,
+                kind = kind,
+                fraction = completedSteps.toFloat() / grandTotalSteps.toFloat(),
+                label = "$labelPrefix · warm-up $w/$warmupIterations",
+                message = "Warming up $messagePrefix (excluded from stats)"
+            )
+        }
+
+        val accumulator = StageBenchmarkAccumulator()
+        for (m in 1..measuredIterations) {
+            if (cancelRequested.get()) {
+                return ControlledLoopOutcome(accumulator.toStageSnapshots(), sampleDetections, completedSteps, cancelled = true)
+            }
+            val timed = yoloAnalyzer.runControlledInferenceIteration(bitmap, orientationDegrees, strategy)
+            if (m == 1) sampleDetections = timed.detections
+            if (objectDetector.state.value is DetectorState.InferenceError) {
+                return ControlledLoopOutcome(
+                    stageLatencies = accumulator.toStageSnapshots(),
+                    sampleDetections = sampleDetections,
+                    completedStepsEnd = completedSteps,
+                    errorMessage = "Detector entered InferenceError during $labelPrefix run."
+                )
+            }
+            accumulator.recordStages(
+                InferenceStageTimings(
+                    rotationPreprocessNs = timed.rotationPreprocessNs,
+                    tensorPrepNs = timed.tensorPrepNs,
+                    pixelExtractionNs = timed.pixelExtractionNs,
+                    rgbNormalizeAndPackNs = timed.rgbNormalizeAndPackNs,
+                    bulkBufferTransferNs = timed.bulkBufferTransferNs,
+                    outputBufferPrepNs = timed.outputBufferPrepNs,
+                    interpreterNs = timed.interpreterNs,
+                    decodeNs = timed.decodeNs,
+                    nmsNs = timed.nmsNs,
+                    detectorTotalNs = timed.detectorTotalNs
+                )
+            )
+            completedSteps++
+            if (m == 1 || m % 5 == 0 || m == measuredIterations) {
+                updateProgress(
+                    state = BenchmarkLifecycleState.MEASURING,
+                    kind = kind,
+                    fraction = completedSteps.toFloat() / grandTotalSteps.toFloat(),
+                    label = "$labelPrefix · measured $m/$measuredIterations",
+                    message = "Measuring steady-state $messagePrefix"
+                )
+            }
+        }
+
+        return ControlledLoopOutcome(
+            stageLatencies = accumulator.toStageSnapshots(),
+            sampleDetections = sampleDetections,
+            completedStepsEnd = completedSteps
+        )
     }
 
     private fun runTimedPipelineBenchmark(
         kind: BenchmarkKind,
         warmupSeconds: Int,
         measuredSeconds: Int,
-        schedulerMode: SchedulerBenchmarkMode
+        schedulerMode: SchedulerBenchmarkMode,
+        liveThreadCount: Int
     ) {
         val originalTargetFps = frameDispatcher.scheduler.targetFps
+        val productionThreads = objectDetector.config.numThreads
         val startThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+        var outcome = TerminalOutcome.ERROR
+        var errorMessage: String? = "${kind.displayName} did not complete"
+        var statusMessage = "${kind.displayName} failed."
+        var progressLabel = "Error"
+        var stateMutator: (BenchmarkUiState) -> BenchmarkUiState = { it }
+        var threadsModified = false
+        var schedulerModified = false
 
         try {
             if (!isLiveCameraReady() || !yoloAnalyzer.isGenerationActive()) {
-                publishError(
-                    kind,
-                    "Start live Phone Camera preview and enable Object Detection before running ${kind.displayName}."
-                )
+                errorMessage = "Start live Phone Camera preview and enable Object Detection before running ${kind.displayName}."
                 return
             }
 
-            val metadata = objectDetector.runtimeMetadata()
+            if (liveThreadCount != objectDetector.activeThreadCount()) {
+                threadsModified = true
+                if (!objectDetector.reconfigureThreadCount(liveThreadCount) ||
+                    objectDetector.state.value !is DetectorState.Ready
+                ) {
+                    errorMessage = "Failed to configure live detector for $liveThreadCount thread(s)."
+                    return
+                }
+            }
+
+            schedulerModified = true
             frameDispatcher.scheduler.targetFps = schedulerMode.targetFps
 
-            val warmupMs = warmupSeconds * 1000L
-            val measureMs = measuredSeconds * 1000L
-            val earlyWindowDurationMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
-                minOf(60_000L, measureMs / 2L).coerceAtLeast(1_000L)
-            } else {
-                0L
+            val windowResult = executeLiveWindowMeasurement(
+                kind = kind,
+                warmupSeconds = warmupSeconds,
+                measuredSeconds = measuredSeconds,
+                schedulerMode = schedulerMode,
+                startThermal = startThermal,
+                progressOffset = 0f,
+                progressScale = 1f,
+                labelPrefix = "${liveThreadCount}T"
+            )
+            if (windowResult.cancelled) {
+                outcome = TerminalOutcome.CANCELLED
+                errorMessage = null
+                statusMessage = "${kind.displayName} cancelled; production configuration restored."
+                progressLabel = "Cancelled"
+                return
             }
-            val lateWindowStartOffsetMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
-                (measureMs - earlyWindowDurationMs).coerceAtLeast(earlyWindowDurationMs)
-            } else {
-                measureMs
+
+            val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+            outcome = TerminalOutcome.COMPLETED
+            errorMessage = null
+            progressLabel = "Completed (${windowResult.liveSummary.completedFrames} frames measured)"
+            statusMessage = "${kind.displayName} complete; production ${originalTargetFps} FPS / ${productionThreads}T restored."
+            stateMutator = { cur ->
+                cur.copy(
+                    startThermalSnapshot = startThermal,
+                    latestThermalSnapshot = endThermal ?: cur.latestThermalSnapshot,
+                    liveSummary = windowResult.liveSummary,
+                    sustainedEarlyWindow = windowResult.earlySummary ?: cur.sustainedEarlyWindow,
+                    sustainedLateWindow = windowResult.lateSummary ?: cur.sustainedLateWindow
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "${kind.displayName} failed", t)
+            outcome = TerminalOutcome.ERROR
+            errorMessage = t.localizedMessage ?: "${kind.displayName} failed"
+        } finally {
+            finalizeBenchmarkRun(
+                kind = kind,
+                outcome = outcome,
+                errorMessage = errorMessage,
+                statusMessage = statusMessage,
+                progressLabel = progressLabel,
+                progressFraction = if (outcome == TerminalOutcome.COMPLETED) 1f else _state.value.progressFraction,
+                stateMutator = stateMutator,
+                restoreThreads = threadsModified || objectDetector.activeThreadCount() != productionThreads,
+                productionThreads = productionThreads,
+                restoreScheduler = schedulerModified,
+                originalTargetFps = originalTargetFps,
+                releaseExclusiveGate = false,
+                ownedBitmap = null
+            )
+        }
+    }
+
+    private fun runLiveThreadComparisonInternal(
+        warmupSeconds: Int,
+        measuredSeconds: Int,
+        schedulerMode: SchedulerBenchmarkMode,
+        repeatsPerConfig: Int
+    ) {
+        val originalTargetFps = frameDispatcher.scheduler.targetFps
+        val productionThreads = objectDetector.config.numThreads
+        val startThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+        var outcome = TerminalOutcome.ERROR
+        var errorMessage: String? = "Live 2T vs 4T comparison did not complete"
+        var statusMessage = "Live 2T vs 4T comparison failed."
+        var progressLabel = "Error"
+        var stateMutator: (BenchmarkUiState) -> BenchmarkUiState = { it }
+        var threadsModified = false
+        var schedulerModified = false
+
+        try {
+            if (!isLiveCameraReady() || !yoloAnalyzer.isGenerationActive()) {
+                errorMessage = "Start live Phone Camera preview and enable Object Detection before running live 2T vs 4T comparison."
+                return
             }
 
-            val mainAccumulator = StageBenchmarkAccumulator()
-            val earlyAccumulator = StageBenchmarkAccumulator()
-            val lateAccumulator = StageBenchmarkAccumulator()
-            val sensorAgeRecorder = BoundedLatencyRecorder()
+            // Balanced alternating order (AB or ABBA) to reduce ordering and CPU frequency drift bias
+            val executionOrder = if (repeatsPerConfig >= 2) {
+                listOf(4, 2, 2, 4)
+            } else {
+                listOf(4, 2)
+            }
 
-            val windowLock = Any()
-            var isWarmup = warmupMs > 0L
-            var isMeasuring = !isWarmup
-            var measureStartElapsed = 0L
-            var warmupDiscarded = 0
-            var completedCount = 0L
-            var failedCount = 0L
-            var earlyCount = 0L
-            var lateCount = 0L
+            schedulerModified = true
+            frameDispatcher.scheduler.targetFps = schedulerMode.targetFps
 
-            val listener: (LiveInferenceSample) -> Unit = { sample ->
-                synchronized(windowLock) {
-                    if (isWarmup) {
-                        warmupDiscarded++
-                    } else if (isMeasuring) {
-                        if (sample.failed || !sample.published) {
-                            failedCount++
-                        } else {
-                            completedCount++
-                            mainAccumulator.recordStages(sample.stageTimings)
-                            mainAccumulator.recordFreshness(sample.freshnessMetrics)
-                            if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
-                                val offsetMs = (sample.completedElapsedMs - measureStartElapsed).coerceAtLeast(0L)
-                                if (offsetMs < earlyWindowDurationMs) {
-                                    earlyCount++
-                                    earlyAccumulator.recordStages(sample.stageTimings)
-                                }
-                                if (offsetMs >= lateWindowStartOffsetMs) {
-                                    lateCount++
-                                    lateAccumulator.recordStages(sample.stageTimings)
-                                }
+            val legs = mutableListOf<LiveThreadLegSummary>()
+            val totalLegs = executionOrder.size.coerceAtLeast(1)
+
+            for ((idx, threads) in executionOrder.withIndex()) {
+                if (cancelRequested.get()) {
+                    outcome = TerminalOutcome.CANCELLED
+                    errorMessage = null
+                    statusMessage = "${BenchmarkKind.LIVE_THREAD_COMPARISON.displayName} cancelled."
+                    progressLabel = "Cancelled"
+                    return
+                }
+
+                if (threads != objectDetector.activeThreadCount()) {
+                    threadsModified = true
+                }
+                if (!objectDetector.reconfigureThreadCount(threads) ||
+                    objectDetector.state.value !is DetectorState.Ready
+                ) {
+                    errorMessage = "Failed to configure live detector for $threads thread(s) on leg ${idx + 1}."
+                    return
+                }
+
+                val legResult = executeLiveWindowMeasurement(
+                    kind = BenchmarkKind.LIVE_THREAD_COMPARISON,
+                    warmupSeconds = warmupSeconds,
+                    measuredSeconds = measuredSeconds,
+                    schedulerMode = schedulerMode,
+                    startThermal = startThermal,
+                    progressOffset = idx.toFloat() / totalLegs.toFloat(),
+                    progressScale = 1f / totalLegs.toFloat(),
+                    labelPrefix = "Leg ${idx + 1}/$totalLegs (${threads}T)"
+                )
+                if (legResult.cancelled) {
+                    outcome = TerminalOutcome.CANCELLED
+                    errorMessage = null
+                    statusMessage = "${BenchmarkKind.LIVE_THREAD_COMPARISON.displayName} cancelled."
+                    progressLabel = "Cancelled"
+                    return
+                }
+                legs.add(
+                    LiveThreadLegSummary(
+                        legIndex = idx + 1,
+                        threadCount = threads,
+                        summary = legResult.liveSummary
+                    )
+                )
+            }
+
+            val twoLegs = legs.filter { it.threadCount == 2 }
+            val fourLegs = legs.filter { it.threadCount == 4 }
+            val comparison = LiveThreadComparisonSummary(
+                repeatsPerConfig = repeatsPerConfig,
+                executionOrder = executionOrder,
+                schedulerTargetFpsConfigured = schedulerMode.targetFps,
+                legs = legs,
+                twoThreadDetectorMeanMs = twoLegs.map { it.summary.stageLatencies.detectorTotal.meanMs }.average().takeIf { !it.isNaN() } ?: 0.0,
+                twoThreadCompletedFps = twoLegs.map { it.summary.completedFps }.average().takeIf { !it.isNaN() } ?: 0.0,
+                fourThreadDetectorMeanMs = fourLegs.map { it.summary.stageLatencies.detectorTotal.meanMs }.average().takeIf { !it.isNaN() } ?: 0.0,
+                fourThreadCompletedFps = fourLegs.map { it.summary.completedFps }.average().takeIf { !it.isNaN() } ?: 0.0
+            )
+
+            val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+            outcome = TerminalOutcome.COMPLETED
+            errorMessage = null
+            progressLabel = "Completed (${legs.size} live legs)"
+            statusMessage = "Live 2T vs 4T comparison complete; production ${originalTargetFps} FPS / ${productionThreads}T restored."
+            stateMutator = { cur ->
+                cur.copy(
+                    startThermalSnapshot = startThermal,
+                    latestThermalSnapshot = endThermal ?: cur.latestThermalSnapshot,
+                    liveThreadComparison = comparison
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Live 2T vs 4T comparison failed", t)
+            outcome = TerminalOutcome.ERROR
+            errorMessage = t.localizedMessage ?: "Live 2T vs 4T comparison failed"
+        } finally {
+            finalizeBenchmarkRun(
+                kind = BenchmarkKind.LIVE_THREAD_COMPARISON,
+                outcome = outcome,
+                errorMessage = errorMessage,
+                statusMessage = statusMessage,
+                progressLabel = progressLabel,
+                progressFraction = if (outcome == TerminalOutcome.COMPLETED) 1f else _state.value.progressFraction,
+                stateMutator = stateMutator,
+                restoreThreads = threadsModified || objectDetector.activeThreadCount() != productionThreads,
+                productionThreads = productionThreads,
+                restoreScheduler = schedulerModified,
+                originalTargetFps = originalTargetFps,
+                releaseExclusiveGate = false,
+                ownedBitmap = null
+            )
+        }
+    }
+
+    private data class LiveWindowResult(
+        val liveSummary: LiveWindowBenchmarkSummary,
+        val earlySummary: SustainedWindowSummary? = null,
+        val lateSummary: SustainedWindowSummary? = null,
+        val cancelled: Boolean = false
+    )
+
+    private fun executeLiveWindowMeasurement(
+        kind: BenchmarkKind,
+        warmupSeconds: Int,
+        measuredSeconds: Int,
+        schedulerMode: SchedulerBenchmarkMode,
+        startThermal: DeviceThermalSnapshot?,
+        progressOffset: Float,
+        progressScale: Float,
+        labelPrefix: String
+    ): LiveWindowResult {
+        val warmupMs = warmupSeconds * 1000L
+        val measureMs = measuredSeconds * 1000L
+        val earlyWindowDurationMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+            minOf(60_000L, measureMs / 2L).coerceAtLeast(1_000L)
+        } else {
+            0L
+        }
+        val lateWindowStartOffsetMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+            (measureMs - earlyWindowDurationMs).coerceAtLeast(earlyWindowDurationMs)
+        } else {
+            measureMs
+        }
+
+        val mainAccumulator = StageBenchmarkAccumulator()
+        val earlyAccumulator = StageBenchmarkAccumulator()
+        val lateAccumulator = StageBenchmarkAccumulator()
+        val sensorAgeRecorder = BoundedLatencyRecorder()
+
+        val windowLock = Any()
+        var isWarmup = warmupMs > 0L
+        var isMeasuring = !isWarmup
+        var measureStartElapsed = 0L
+        var warmupDiscarded = 0
+        var completedCount = 0L
+        var failedCount = 0L
+        var earlyCount = 0L
+        var lateCount = 0L
+
+        val listener: (LiveInferenceSample) -> Unit = { sample ->
+            synchronized(windowLock) {
+                if (isWarmup) {
+                    warmupDiscarded++
+                } else if (isMeasuring) {
+                    if (sample.failed || !sample.published) {
+                        failedCount++
+                    } else {
+                        completedCount++
+                        mainAccumulator.recordStages(sample.stageTimings)
+                        mainAccumulator.recordFreshness(sample.freshnessMetrics)
+                        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+                            val offsetMs = (sample.completedElapsedMs - measureStartElapsed).coerceAtLeast(0L)
+                            if (offsetMs < earlyWindowDurationMs) {
+                                earlyCount++
+                                earlyAccumulator.recordStages(sample.stageTimings)
+                            }
+                            if (offsetMs >= lateWindowStartOffsetMs) {
+                                lateCount++
+                                lateAccumulator.recordStages(sample.stageTimings)
                             }
                         }
                     }
                 }
             }
-            activeSampleListener.set(listener)
-            yoloAnalyzer.onBenchmarkSample = listener
+        }
+        activeSampleListener.set(listener)
+        yoloAnalyzer.onBenchmarkSample = listener
 
-            val totalMs = warmupMs + measureMs
-            val startElapsed = elapsedTimeProvider()
-            var lastThermalPollElapsed = startElapsed
-            var earlyEndThermal: DeviceThermalSnapshot? = null
-            var measureStartDiag = if (!isWarmup) frameDispatcher.diagnostics.value else null
-            if (!isWarmup) {
-                measureStartElapsed = startElapsed
-            }
+        val totalMs = warmupMs + measureMs
+        val startElapsed = elapsedTimeProvider()
+        var lastThermalPollElapsed = startElapsed
+        var earlyEndThermal: DeviceThermalSnapshot? = null
+        var measureStartDiag = if (!isWarmup) frameDispatcher.diagnostics.value else null
+        if (!isWarmup) {
+            measureStartElapsed = startElapsed
+        }
 
+        try {
             while (true) {
                 if (cancelRequested.get()) {
                     synchronized(windowLock) { isMeasuring = false }
-                    publishCancelled(kind)
-                    return
+                    return LiveWindowResult(
+                        liveSummary = LiveWindowBenchmarkSummary(
+                            durationSeconds = 0.0,
+                            warmupSeconds = warmupSeconds.toDouble(),
+                            cameraSourceLabel = liveCameraSourceLabelProvider(),
+                            resolutionLabel = "Cancelled",
+                            schedulerTargetFpsConfigured = schedulerMode.targetFps,
+                            bottleneckClassification = "CANCELLED",
+                            receivedFrames = 0L,
+                            admittedFrames = 0L,
+                            completedFrames = 0L,
+                            droppedFrames = 0L,
+                            failedFrames = 0L,
+                            receivedFps = 0.0,
+                            admittedFps = 0.0,
+                            completedFps = 0.0,
+                            warmupExcludedSamples = warmupDiscarded,
+                            stageLatencies = StageLatencyReport(),
+                            freshnessLatencies = FreshnessLatencyReport(),
+                            sensorFrameAgeSummary = LatencyDistributionSnapshot()
+                        ),
+                        cancelled = true
+                    )
                 }
+
                 val now = elapsedTimeProvider()
                 val elapsed = (now - startElapsed).coerceAtLeast(0L)
 
@@ -602,7 +1375,6 @@ class InferenceBenchmarkCoordinator(
                     break
                 }
 
-                // Sample sensor age & thermal telemetry periodically without spamming binder calls every frame
                 if (now - lastThermalPollElapsed >= THERMAL_POLL_INTERVAL_MS) {
                     lastThermalPollElapsed = now
                     val thermalNow = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
@@ -625,14 +1397,15 @@ class InferenceBenchmarkCoordinator(
                 }
 
                 val inWarmupNow = synchronized(windowLock) { isWarmup }
-                val progress = if (totalMs > 0L) (elapsed.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 1f
+                val localProgress = if (totalMs > 0L) (elapsed.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 1f
+                val overallProgress = (progressOffset + localProgress * progressScale).coerceIn(0f, 1f)
                 if (inWarmupNow) {
                     val remSec = ((warmupMs - elapsed) / 1000L).coerceAtLeast(0L)
                     updateProgress(
                         state = BenchmarkLifecycleState.WARMING_UP,
                         kind = kind,
-                        fraction = progress,
-                        label = "Warming up (${remSec}s left, excluded)",
+                        fraction = overallProgress,
+                        label = "$labelPrefix · warm-up (${remSec}s left, excluded)",
                         message = "Stabilizing live camera & detector before measurement",
                         startThermal = startThermal
                     )
@@ -642,8 +1415,8 @@ class InferenceBenchmarkCoordinator(
                     updateProgress(
                         state = BenchmarkLifecycleState.MEASURING,
                         kind = kind,
-                        fraction = progress,
-                        label = "Measuring (${remSec}s left) · $curCompleted frames",
+                        fraction = overallProgress,
+                        label = "$labelPrefix · measuring (${remSec}s left) · $curCompleted frames",
                         message = "Recording live inference latencies & throughput",
                         startThermal = startThermal
                     )
@@ -651,122 +1424,214 @@ class InferenceBenchmarkCoordinator(
 
                 sleepFn(POLL_STEP_MS)
             }
-
-            val measureEndDiag = frameDispatcher.diagnostics.value
-            val endElapsed = elapsedTimeProvider()
-            val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
-
-            val snapCompleted: Long
-            val snapFailed: Long
-            val snapWarmupDiscarded: Int
-            val snapEarlyCount: Long
-            val snapLateCount: Long
-            val actualMeasureSec: Double
-            synchronized(windowLock) {
-                isMeasuring = false
-                snapCompleted = completedCount
-                snapFailed = failedCount
-                snapWarmupDiscarded = warmupDiscarded
-                snapEarlyCount = earlyCount
-                snapLateCount = lateCount
-                actualMeasureSec = ((endElapsed - measureStartElapsed).coerceAtLeast(1L)) / 1000.0
-            }
-
-            val startDiag = measureStartDiag ?: measureEndDiag
-            val receivedFrames = (measureEndDiag.receivedFrameCount - startDiag.receivedFrameCount).coerceAtLeast(0L)
-            val analyzedFrames = (measureEndDiag.analyzedFrameCount - startDiag.analyzedFrameCount).coerceAtLeast(0L)
-            val droppedFrames = (measureEndDiag.droppedOrSkippedFrameCount - startDiag.droppedOrSkippedFrameCount).coerceAtLeast(0L)
-            val admittedFrames = maxOf(analyzedFrames, snapCompleted + snapFailed)
-
-            val receivedFps = receivedFrames.toDouble() / actualMeasureSec
-            val admittedFps = admittedFrames.toDouble() / actualMeasureSec
-            val completedFps = snapCompleted.toDouble() / actualMeasureSec
-
-            val stages = mainAccumulator.toStageSnapshots()
-            val freshness = mainAccumulator.toFreshnessSnapshots()
-            val bottleneck = classifyBottleneck(
-                schedulerMode = schedulerMode,
-                completedCount = snapCompleted,
-                meanTotalMs = stages.totalFrameProcessing.meanMs
-            )
-            val resLabel = if (measureEndDiag.imageWidth > 0 && measureEndDiag.imageHeight > 0) {
-                "${measureEndDiag.imageWidth}x${measureEndDiag.imageHeight}"
-            } else {
-                "Unavailable"
-            }
-
-            val liveSummary = LiveWindowBenchmarkSummary(
-                durationSeconds = actualMeasureSec,
-                warmupSeconds = warmupSeconds.toDouble(),
-                cameraSourceLabel = liveCameraSourceLabelProvider(),
-                resolutionLabel = resLabel,
-                schedulerTargetFpsConfigured = schedulerMode.targetFps,
-                bottleneckClassification = bottleneck,
-                receivedFrames = receivedFrames,
-                admittedFrames = admittedFrames,
-                completedFrames = snapCompleted,
-                droppedFrames = droppedFrames,
-                failedFrames = snapFailed,
-                receivedFps = receivedFps,
-                admittedFps = admittedFps,
-                completedFps = completedFps,
-                warmupExcludedSamples = snapWarmupDiscarded,
-                stageLatencies = stages,
-                freshnessLatencies = freshness,
-                sensorFrameAgeSummary = sensorAgeRecorder.snapshot()
-            )
-
-            var earlySummary: SustainedWindowSummary? = null
-            var lateSummary: SustainedWindowSummary? = null
-            if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
-                val earlySec = (earlyWindowDurationMs / 1000.0).coerceAtLeast(1.0)
-                val earlyStages = earlyAccumulator.toStageSnapshots()
-                val lateStages = lateAccumulator.toStageSnapshots()
-                earlySummary = SustainedWindowSummary(
-                    windowLabel = "Early window (first ${earlySec.toInt()}s)",
-                    durationSeconds = earlySec,
-                    sampleCount = snapEarlyCount.toInt(),
-                    completedFps = snapEarlyCount.toDouble() / earlySec,
-                    detectorTotal = earlyStages.detectorTotal,
-                    interpreter = earlyStages.interpreter,
-                    thermalSnapshot = earlyEndThermal ?: startThermal
-                )
-                lateSummary = SustainedWindowSummary(
-                    windowLabel = "Late window (last ${earlySec.toInt()}s)",
-                    durationSeconds = earlySec,
-                    sampleCount = snapLateCount.toInt(),
-                    completedFps = snapLateCount.toDouble() / earlySec,
-                    detectorTotal = lateStages.detectorTotal,
-                    interpreter = lateStages.interpreter,
-                    thermalSnapshot = endThermal
-                )
-            }
-
-            synchronized(lock) {
-                val next = _state.value.copy(
-                    lifecycleState = BenchmarkLifecycleState.COMPLETED,
-                    activeKind = kind,
-                    progressFraction = 1f,
-                    progressLabel = "Completed (${snapCompleted} frames measured)",
-                    statusMessage = "${kind.displayName} complete; production ${originalTargetFps} FPS scheduler restored.",
-                    errorMessage = null,
-                    detectorMetadata = metadata,
-                    startThermalSnapshot = startThermal,
-                    latestThermalSnapshot = endThermal ?: _state.value.latestThermalSnapshot,
-                    liveSummary = liveSummary,
-                    sustainedEarlyWindow = earlySummary ?: _state.value.sustainedEarlyWindow,
-                    sustainedLateWindow = lateSummary ?: _state.value.sustainedLateWindow
-                )
-                val report = buildStructuredReport(next)
-                _state.value = next.copy(lastCompletedReportText = report)
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "${kind.displayName} failed", t)
-            publishError(kind, t.localizedMessage ?: "${kind.displayName} failed")
         } finally {
             yoloAnalyzer.onBenchmarkSample = null
             activeSampleListener.set(null)
-            frameDispatcher.scheduler.targetFps = originalTargetFps
+        }
+
+        val measureEndDiag = frameDispatcher.diagnostics.value
+        val endElapsed = elapsedTimeProvider()
+        val endThermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+
+        val snapCompleted: Long
+        val snapFailed: Long
+        val snapWarmupDiscarded: Int
+        val snapEarlyCount: Long
+        val snapLateCount: Long
+        val actualMeasureSec: Double
+        synchronized(windowLock) {
+            isMeasuring = false
+            snapCompleted = completedCount
+            snapFailed = failedCount
+            snapWarmupDiscarded = warmupDiscarded
+            snapEarlyCount = earlyCount
+            snapLateCount = lateCount
+            actualMeasureSec = ((endElapsed - measureStartElapsed).coerceAtLeast(1L)) / 1000.0
+        }
+
+        val startDiag = measureStartDiag ?: measureEndDiag
+        val analyzerDeliveredFrames = (measureEndDiag.receivedFrameCount - startDiag.receivedFrameCount).coerceAtLeast(0L)
+        val analyzedFrames = (measureEndDiag.analyzedFrameCount - startDiag.analyzedFrameCount).coerceAtLeast(0L)
+        val appSkippedFrames = (measureEndDiag.droppedOrSkippedFrameCount - startDiag.droppedOrSkippedFrameCount).coerceAtLeast(0L)
+        val admittedFrames = maxOf(analyzedFrames, snapCompleted + snapFailed)
+
+        val stages = mainAccumulator.toStageSnapshots()
+        val freshness = mainAccumulator.toFreshnessSnapshots()
+        val bottleneck = classifyBottleneck(
+            schedulerMode = schedulerMode,
+            completedCount = snapCompleted,
+            meanTotalMs = stages.totalFrameProcessing.meanMs
+        )
+        val resLabel = if (measureEndDiag.imageWidth > 0 && measureEndDiag.imageHeight > 0) {
+            "${measureEndDiag.imageWidth}x${measureEndDiag.imageHeight}"
+        } else {
+            "Unavailable"
+        }
+
+        val liveSummary = LiveWindowBenchmarkSummary(
+            durationSeconds = actualMeasureSec,
+            warmupSeconds = warmupSeconds.toDouble(),
+            cameraSourceLabel = liveCameraSourceLabelProvider(),
+            resolutionLabel = resLabel,
+            schedulerTargetFpsConfigured = schedulerMode.targetFps,
+            bottleneckClassification = bottleneck,
+            physicalCameraCaptureFps = null,
+            receivedFrames = analyzerDeliveredFrames,
+            admittedFrames = admittedFrames,
+            completedFrames = snapCompleted,
+            droppedFrames = appSkippedFrames,
+            failedFrames = snapFailed,
+            receivedFps = analyzerDeliveredFrames.toDouble() / actualMeasureSec,
+            admittedFps = admittedFrames.toDouble() / actualMeasureSec,
+            completedFps = snapCompleted.toDouble() / actualMeasureSec,
+            warmupExcludedSamples = snapWarmupDiscarded,
+            stageLatencies = stages,
+            freshnessLatencies = freshness,
+            sensorFrameAgeSummary = sensorAgeRecorder.snapshot()
+        )
+
+        var earlySummary: SustainedWindowSummary? = null
+        var lateSummary: SustainedWindowSummary? = null
+        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+            val earlySec = (earlyWindowDurationMs / 1000.0).coerceAtLeast(1.0)
+            val earlyStages = earlyAccumulator.toStageSnapshots()
+            val lateStages = lateAccumulator.toStageSnapshots()
+            earlySummary = SustainedWindowSummary(
+                windowLabel = "Early window (first ${earlySec.toInt()}s)",
+                durationSeconds = earlySec,
+                sampleCount = snapEarlyCount.toInt(),
+                completedFps = snapEarlyCount.toDouble() / earlySec,
+                detectorTotal = earlyStages.detectorTotal,
+                interpreter = earlyStages.interpreter,
+                thermalSnapshot = earlyEndThermal ?: startThermal
+            )
+            lateSummary = SustainedWindowSummary(
+                windowLabel = "Late window (last ${earlySec.toInt()}s)",
+                durationSeconds = earlySec,
+                sampleCount = snapLateCount.toInt(),
+                completedFps = snapLateCount.toDouble() / earlySec,
+                detectorTotal = lateStages.detectorTotal,
+                interpreter = lateStages.interpreter,
+                thermalSnapshot = endThermal
+            )
+        }
+
+        return LiveWindowResult(
+            liveSummary = liveSummary,
+            earlySummary = earlySummary,
+            lateSummary = lateSummary
+        )
+    }
+
+    private fun finalizeBenchmarkRun(
+        kind: BenchmarkKind,
+        outcome: TerminalOutcome,
+        errorMessage: String?,
+        statusMessage: String,
+        progressLabel: String,
+        progressFraction: Float,
+        stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
+        restoreThreads: Boolean,
+        productionThreads: Int,
+        restoreScheduler: Boolean,
+        originalTargetFps: Double,
+        releaseExclusiveGate: Boolean,
+        ownedBitmap: Bitmap?
+    ) {
+        synchronized(lock) {
+            _state.value = _state.value.copy(
+                lifecycleState = BenchmarkLifecycleState.RESTORING,
+                activeKind = kind,
+                progressLabel = "Restoring production configuration...",
+                statusMessage = "Cleaning up and verifying production settings..."
+            )
+        }
+
+        yoloAnalyzer.onBenchmarkSample = null
+        activeSampleListener.set(null)
+        frameDispatcher.cancelSingleFrameCapture()
+
+        val restorationFailures = mutableListOf<String>()
+
+        if (restoreScheduler) {
+            val schedAttempt = runCatching {
+                frameDispatcher.scheduler.targetFps = originalTargetFps
+            }
+            if (schedAttempt.isFailure) {
+                restorationFailures += "Scheduler targetFps restoration threw: ${schedAttempt.exceptionOrNull()?.localizedMessage ?: "error"}"
+            } else if (abs(frameDispatcher.scheduler.targetFps - originalTargetFps) > 1e-6) {
+                restorationFailures += "Scheduler targetFps verification failed (expected=$originalTargetFps, actual=${frameDispatcher.scheduler.targetFps})"
+            }
+        }
+
+        if (restoreThreads) {
+            val threadAttempt = runCatching {
+                objectDetector.reconfigureThreadCount(productionThreads)
+            }
+            if (threadAttempt.isFailure) {
+                restorationFailures += "Interpreter thread restoration threw: ${threadAttempt.exceptionOrNull()?.localizedMessage ?: "error"}"
+            } else if (threadAttempt.getOrNull() != true) {
+                restorationFailures += "Interpreter thread restoration returned false for $productionThreads threads"
+            } else if (objectDetector.activeThreadCount() != productionThreads) {
+                restorationFailures += "Interpreter thread verification failed (expected=$productionThreads, actual=${objectDetector.activeThreadCount()})"
+            } else if (objectDetector.state.value !is DetectorState.Ready) {
+                restorationFailures += "Detector not Ready after thread restoration (state=${objectDetector.state.value.userStatusMessage})"
+            }
+        }
+
+        if (releaseExclusiveGate) {
+            runCatching { yoloAnalyzer.endExclusiveDetectorBenchmark() }
+        }
+        if (ownedBitmap != null) {
+            runCatching {
+                if (!ownedBitmap.isRecycled) {
+                    ownedBitmap.recycle()
+                }
+            }
+        }
+
+        val restoredMeta = runCatching { objectDetector.runtimeMetadata() }.getOrNull()
+
+        synchronized(lock) {
+            val base = stateMutator(_state.value).copy(
+                activeKind = kind,
+                detectorMetadata = restoredMeta ?: _state.value.detectorMetadata
+            )
+            val finalState = if (restorationFailures.isNotEmpty()) {
+                val combinedErr = listOfNotNull(
+                    errorMessage,
+                    "Configuration restoration failed: ${restorationFailures.joinToString("; ")}"
+                ).joinToString(" | ")
+                base.copy(
+                    lifecycleState = BenchmarkLifecycleState.ERROR,
+                    progressLabel = "Restoration failed",
+                    statusMessage = "${kind.displayName} restoration failed.",
+                    errorMessage = combinedErr
+                )
+            } else {
+                when (outcome) {
+                    TerminalOutcome.COMPLETED -> base.copy(
+                        lifecycleState = BenchmarkLifecycleState.COMPLETED,
+                        progressFraction = progressFraction.coerceIn(0f, 1f),
+                        progressLabel = progressLabel,
+                        statusMessage = statusMessage,
+                        errorMessage = null
+                    )
+                    TerminalOutcome.CANCELLED -> base.copy(
+                        lifecycleState = BenchmarkLifecycleState.CANCELLED,
+                        progressLabel = progressLabel,
+                        statusMessage = statusMessage
+                    )
+                    TerminalOutcome.ERROR -> base.copy(
+                        lifecycleState = BenchmarkLifecycleState.ERROR,
+                        progressLabel = progressLabel,
+                        statusMessage = statusMessage,
+                        errorMessage = errorMessage
+                    )
+                }
+            }
+            val report = buildStructuredReport(finalState)
+            _state.value = finalState.copy(lastCompletedReportText = report)
             isBenchmarkRunning.set(false)
         }
     }
@@ -811,39 +1676,10 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
-    private fun publishCancelled(
-        kind: BenchmarkKind,
-        partialControlled: List<ThreadBenchmarkResult>? = null
-    ) {
-        synchronized(lock) {
-            val cur = _state.value
-            _state.value = cur.copy(
-                lifecycleState = BenchmarkLifecycleState.CANCELLED,
-                activeKind = kind,
-                progressLabel = "Cancelled",
-                statusMessage = "${kind.displayName} cancelled; production configuration restored.",
-                controlledResults = partialControlled ?: cur.controlledResults
-            )
-        }
-    }
-
-    private fun publishError(kind: BenchmarkKind, error: String) {
-        synchronized(lock) {
-            val cur = _state.value
-            _state.value = cur.copy(
-                lifecycleState = BenchmarkLifecycleState.ERROR,
-                activeKind = kind,
-                progressLabel = "Error",
-                statusMessage = "${kind.displayName} failed.",
-                errorMessage = error
-            )
-        }
-    }
-
     fun buildStructuredReport(snapshot: BenchmarkUiState = _state.value): String = buildString {
         val meta = snapshot.detectorMetadata ?: objectDetector.runtimeMetadata()
         val thermal = snapshot.latestThermalSnapshot ?: snapshot.startThermalSnapshot
-        appendLine("=== VisionEye M1.3A Performance Benchmark Report ===")
+        appendLine("=== VisionEye M1.3B Performance Benchmark Report ===")
         appendLine("Status: ${snapshot.lifecycleState.name} (${snapshot.activeKind?.displayName ?: "No run yet"})")
         if (snapshot.errorMessage != null) {
             appendLine("Error: ${snapshot.errorMessage}")
@@ -863,10 +1699,74 @@ class InferenceBenchmarkCoordinator(
         appendLine("Model Asset Size: ${meta.modelAssetSizeBytes?.let { "$it bytes" } ?: "Unavailable"}")
         appendLine("Input Layout / Shape / Type: ${meta.modelInputLayout} / ${meta.modelInputShape} / ${meta.inputDataType}")
         appendLine("Output Shape / Type: ${meta.modelOutputShape} / ${meta.outputDataType}")
+        appendLine("Tensor Packing Strategy: ${meta.tensorPackingStrategy}")
+        appendLine("Detector Scratch Memory: ${meta.scratchMemoryBytes} bytes (${fmt(meta.scratchMemoryBytes / (1024.0 * 1024.0))} MiB)")
         appendLine("Thresholds: confidence=${meta.confidenceThreshold}, nmsIoU=${meta.iouThreshold}, maxDetections=${meta.maxDetections}")
         appendLine("Active Production Thread Count: ${objectDetector.config.numThreads} (current=${meta.activeThreadCount})")
         appendLine("Runtime Execution Note: ${meta.runtimeExecutionNote}")
         appendLine("Last Init Duration: ${meta.initializationDurationMs?.let { "${fmt(it)} ms" } ?: "Unavailable"}")
+        appendLine()
+
+        appendLine("[A/B Tensor Preparation Benchmark]")
+        val ab = snapshot.abBenchmarkSummary
+        if (ab == null) {
+            appendLine("Not run.")
+        } else {
+            appendLine("Source: ${ab.sourceLabel} (${ab.frameWidth}x${ab.frameHeight}) | Threads=${ab.threadCount}")
+            appendLine("Scratch Memory Requirement: ${ab.scratchMemoryBytes} bytes (${fmt(ab.scratchMemoryBytes / (1024.0 * 1024.0))} MiB total detector scratch)")
+            ab.tensorEquivalence?.let { eq ->
+                appendLine(
+                    "Raw Tensor Equivalence: elements=${eq.elementCount}, bitwiseEqual=${eq.isBitwiseEqual}, " +
+                        "maxAbsDiff=${eq.maxAbsDiff}, mismatched=${eq.mismatchedElements}"
+                )
+            }
+            appendLine("- Candidate A (${ab.referenceResult.strategy.name}): warmup=${ab.referenceResult.warmupIterations}, measured=${ab.referenceResult.measuredIterations}")
+            appendLine("  tensorPrep: ${formatDist(ab.referenceResult.stageLatencies.tensorPrep)}")
+            appendLine("  detectorTotal: ${formatDist(ab.referenceResult.stageLatencies.detectorTotal)}")
+            appendLine("- Candidate B (${ab.optimizedResult.strategy.name}): warmup=${ab.optimizedResult.warmupIterations}, measured=${ab.optimizedResult.measuredIterations}")
+            appendLine("  tensorPrep: ${formatDist(ab.optimizedResult.stageLatencies.tensorPrep)}")
+            appendLine("    pixelExtraction: ${formatDist(ab.optimizedResult.stageLatencies.pixelExtraction)}")
+            appendLine("    rgbNormalizeAndPack: ${formatDist(ab.optimizedResult.stageLatencies.rgbNormalizeAndPack)}")
+            appendLine("    bulkBufferTransfer: ${formatDist(ab.optimizedResult.stageLatencies.bulkBufferTransfer)}")
+            appendLine("    outputBufferPrep: ${formatDist(ab.optimizedResult.stageLatencies.outputBufferPrep)}")
+            appendLine("  detectorTotal: ${formatDist(ab.optimizedResult.stageLatencies.detectorTotal)}")
+            ab.outputConsistency?.let { cons ->
+                appendLine(
+                    "Detection Consistency: baseCount=${cons.baselineCount}, candCount=${cons.candidateCount}, " +
+                        "classOverlap=${fmt(cons.classOverlapRatio * 100)}%, meanIoU=${fmt(cons.meanMatchedIoU)}, " +
+                        "maxConfDiff=${fmt(cons.maxConfidenceDiff.toDouble())}, withinTol=${cons.withinTolerance}"
+                )
+                appendLine("Consistency Note: ${cons.evidenceNote}")
+            }
+            appendLine("Note: ${ab.sameFrameComparisonNote}")
+        }
+        appendLine()
+
+        appendLine("[Same-Frame Live Camera A/B Verification]")
+        val sameFrame = snapshot.sameFrameAbResult
+        if (sameFrame == null) {
+            appendLine("Not run.")
+        } else {
+            appendLine("Source: ${sameFrame.frameSourceLabel} (${sameFrame.frameWidth}x${sameFrame.frameHeight}, rot=${sameFrame.rotationDegrees})")
+            sameFrame.tensorEquivalence?.let { eq ->
+                appendLine(
+                    "Raw Input Tensor: elements=${eq.elementCount}, bitwiseEqual=${eq.isBitwiseEqual}, " +
+                        "maxAbsDiff=${eq.maxAbsDiff}, mismatched=${eq.mismatchedElements}"
+                )
+            }
+            appendLine(
+                "Detection Outputs: refCount=${sameFrame.outputConsistency.baselineCount} (classes=${sameFrame.outputConsistency.baselineClassIds}), " +
+                    "optCount=${sameFrame.outputConsistency.candidateCount} (classes=${sameFrame.outputConsistency.candidateClassIds})"
+            )
+            appendLine(
+                "Consistency: classOverlap=${fmt(sameFrame.outputConsistency.classOverlapRatio * 100)}%, " +
+                    "meanIoU=${fmt(sameFrame.outputConsistency.meanMatchedIoU)}, " +
+                    "maxConfDiff=${fmt(sameFrame.outputConsistency.maxConfidenceDiff.toDouble())}, " +
+                    "withinTol=${sameFrame.outputConsistency.withinTolerance}"
+            )
+            appendLine("Reference tensorPrep=${fmt(sameFrame.referenceResult.tensorPrepNs / 1_000_000.0)}ms | Optimized tensorPrep=${fmt(sameFrame.optimizedResult.tensorPrepNs / 1_000_000.0)}ms")
+            appendLine("Note: ${sameFrame.verificationNote}")
+        }
         appendLine()
 
         appendLine("[Controlled Synthetic-Fixture Thread Comparison]")
@@ -889,6 +1789,9 @@ class InferenceBenchmarkCoordinator(
                             "classOverlap=${fmt(cons.classOverlapRatio * 100)}%, meanIoU=${fmt(cons.meanMatchedIoU)}, " +
                             "maxConfDiff=${fmt(cons.maxConfidenceDiff.toDouble())}, withinTol=${cons.withinTolerance}"
                     )
+                    if (!cons.hasNonEmptyDetections) {
+                        appendLine("  consistencyWarning: ${cons.evidenceNote}")
+                    }
                 }
             }
         }
@@ -899,37 +1802,20 @@ class InferenceBenchmarkCoordinator(
         if (live == null) {
             appendLine("Not run.")
         } else {
-            appendLine("Source: ${live.cameraSourceLabel} | Resolution: ${live.resolutionLabel}")
-            appendLine("Warm-up: ${fmt1(live.warmupSeconds)}s (${live.warmupExcludedSamples} samples excluded) | Measured: ${fmt1(live.durationSeconds)}s")
-            appendLine("Scheduler Target: ${if (live.schedulerTargetFpsConfigured > 0.0) "${live.schedulerTargetFpsConfigured} FPS" else "Unthrottled"}")
-            appendLine("Regime: ${live.bottleneckClassification}")
-            appendLine(
-                "Counts: received=${live.receivedFrames}, admitted=${live.admittedFrames}, " +
-                    "completed=${live.completedFrames}, dropped=${live.droppedFrames}, failed=${live.failedFrames}"
-            )
-            appendLine(
-                "Rates: receivedFps=${fmt1(live.receivedFps)}, admittedFps=${fmt1(live.admittedFps)}, " +
-                    "completedFps=${fmt1(live.completedFps)}"
-            )
-            appendLine("Stage Latencies (ms):")
-            appendLine("  imageConversion: ${formatDist(live.stageLatencies.conversion)}")
-            appendLine("  rotationPreprocess: ${formatDist(live.stageLatencies.rotationPreprocess)}")
-            appendLine("  tensorPrep: ${formatDist(live.stageLatencies.tensorPrep)}")
-            appendLine("  interpreter: ${formatDist(live.stageLatencies.interpreter)}")
-            appendLine("  decode: ${formatDist(live.stageLatencies.decode)}")
-            appendLine("  nms: ${formatDist(live.stageLatencies.nms)}")
-            appendLine("  detectorTotal: ${formatDist(live.stageLatencies.detectorTotal)}")
-            appendLine("  decisionEngine: ${formatDist(live.stageLatencies.decisionEngine)}")
-            appendLine("  speechSubmission: ${formatDist(live.stageLatencies.speechSubmission)}")
-            appendLine("  totalFrameProcessing: ${formatDist(live.stageLatencies.totalFrameProcessing)}")
-            appendLine("Host-Monotonic Freshness (ms):")
-            appendLine("  arrivalToAdmission: ${formatDist(live.freshnessLatencies.arrivalToAdmissionMs)}")
-            appendLine("  analysisStartToCompletion: ${formatDist(live.freshnessLatencies.analysisStartToCompletionMs)}")
-            appendLine("  arrivalToInferenceCompletion: ${formatDist(live.freshnessLatencies.arrivalToInferenceCompletionMs)}")
-            appendLine("  arrivalToPublication: ${formatDist(live.freshnessLatencies.arrivalToPublicationMs)}")
-            appendLine(
-                "  sensorFrameAge: ${if (live.sensorFrameAgeSummary.sampleCount > 0) formatDist(live.sensorFrameAgeSummary) else "Unavailable"}"
-            )
+            appendLiveSummaryLines(live)
+        }
+        appendLine()
+
+        appendLine("[Live 2T vs 4T Thread Comparison]")
+        val liveCmp = snapshot.liveThreadComparison
+        if (liveCmp == null) {
+            appendLine("Not run.")
+        } else {
+            appendLine("Order: ${liveCmp.executionOrder.joinToString(" -> ")} (repeats=${liveCmp.repeatsPerConfig}, scheduler=${if (liveCmp.schedulerTargetFpsConfigured > 0.0) "${liveCmp.schedulerTargetFpsConfigured} FPS" else "Unthrottled"})")
+            appendLine("Summary: 2T meanDetector=${fmt(liveCmp.twoThreadDetectorMeanMs)}ms (${fmt1(liveCmp.twoThreadCompletedFps)} FPS) | 4T meanDetector=${fmt(liveCmp.fourThreadDetectorMeanMs)}ms (${fmt1(liveCmp.fourThreadCompletedFps)} FPS)")
+            for (leg in liveCmp.legs) {
+                appendLine("- Leg #${leg.legIndex} (${leg.threadCount}T): completed=${leg.summary.completedFrames} (${fmt1(leg.summary.completedFps)} FPS), detectorTotal=${formatDist(leg.summary.stageLatencies.detectorTotal)}, interpreter=${formatDist(leg.summary.stageLatencies.interpreter)}")
+            }
         }
         appendLine()
 
@@ -958,9 +1844,51 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
+    private fun StringBuilder.appendLiveSummaryLines(live: LiveWindowBenchmarkSummary) {
+        appendLine("Source: ${live.cameraSourceLabel} | Resolution: ${live.resolutionLabel}")
+        appendLine("Warm-up: ${fmt1(live.warmupSeconds)}s (${live.warmupExcludedSamples} samples excluded) | Measured: ${fmt1(live.durationSeconds)}s")
+        appendLine("Scheduler Target: ${if (live.schedulerTargetFpsConfigured > 0.0) "${live.schedulerTargetFpsConfigured} FPS" else "Unthrottled"}")
+        appendLine("Regime: ${live.bottleneckClassification}")
+        appendLine("Physical-camera capture FPS: Unavailable (CameraX STRATEGY_KEEP_ONLY_LATEST delivers only 1 latest frame per completed analyzer pass)")
+        appendLine(
+            "Counts: analyzerDelivered=${live.receivedFrames}, schedulerAdmitted=${live.admittedFrames}, " +
+                "completedInference=${live.completedFrames}, appSkipped=${live.droppedFrames}, failed=${live.failedFrames}"
+        )
+        appendLine(
+            "Rates: analyzerDeliveredFps=${fmt1(live.receivedFps)}, schedulerAdmittedFps=${fmt1(live.admittedFps)}, " +
+                "completedInferenceFps=${fmt1(live.completedFps)}"
+        )
+        appendLine("Note: appSkipped excludes frames overwritten upstream by CameraX STRATEGY_KEEP_ONLY_LATEST.")
+        appendLine("Stage Latencies (ms; p50/p90/p95 computed over bounded rolling window):")
+        appendLine("  imageConversion: ${formatDist(live.stageLatencies.conversion)}")
+        appendLine("  rotationPreprocess: ${formatDist(live.stageLatencies.rotationPreprocess)}")
+        appendLine("  tensorPrep: ${formatDist(live.stageLatencies.tensorPrep)}")
+        if (live.stageLatencies.pixelExtraction.sampleCount > 0) {
+            appendLine("    pixelExtraction: ${formatDist(live.stageLatencies.pixelExtraction)}")
+            appendLine("    rgbNormalizeAndPack: ${formatDist(live.stageLatencies.rgbNormalizeAndPack)}")
+            appendLine("    bulkBufferTransfer: ${formatDist(live.stageLatencies.bulkBufferTransfer)}")
+            appendLine("    outputBufferPrep: ${formatDist(live.stageLatencies.outputBufferPrep)}")
+        }
+        appendLine("  interpreter: ${formatDist(live.stageLatencies.interpreter)}")
+        appendLine("  decode: ${formatDist(live.stageLatencies.decode)}")
+        appendLine("  nms: ${formatDist(live.stageLatencies.nms)}")
+        appendLine("  detectorTotal: ${formatDist(live.stageLatencies.detectorTotal)}")
+        appendLine("  decisionEngine: ${formatDist(live.stageLatencies.decisionEngine)}")
+        appendLine("  speechSubmission (queue/arbitrator overhead only; excludes TTS audio playback): ${formatDist(live.stageLatencies.speechSubmission)}")
+        appendLine("  totalFrameProcessing: ${formatDist(live.stageLatencies.totalFrameProcessing)}")
+        appendLine("Host-Monotonic Freshness (ms, from analyzer arrival; distinct from sensor acquisition age and TTS playback):")
+        appendLine("  arrivalToAdmission: ${formatDist(live.freshnessLatencies.arrivalToAdmissionMs)}")
+        appendLine("  analysisStartToCompletion: ${formatDist(live.freshnessLatencies.analysisStartToCompletionMs)}")
+        appendLine("  arrivalToInferenceCompletion: ${formatDist(live.freshnessLatencies.arrivalToInferenceCompletionMs)}")
+        appendLine("  arrivalToPublication: ${formatDist(live.freshnessLatencies.arrivalToPublicationMs)}")
+        appendLine(
+            "  sensorFrameAge: ${if (live.sensorFrameAgeSummary.sampleCount > 0) formatDist(live.sensorFrameAgeSummary) else "Unavailable"}"
+        )
+    }
+
     private fun formatDist(dist: LatencyDistributionSnapshot): String {
         if (dist.sampleCount == 0) return "Unavailable (n=0)"
-        return "n=${dist.sampleCount} min=${fmt(dist.minMs)} mean=${fmt(dist.meanMs)} " +
+        return "n=${dist.sampleCount} (rollingWindow=${dist.windowSampleCount}) min=${fmt(dist.minMs)} mean=${fmt(dist.meanMs)} " +
             "p50=${fmt(dist.p50Ms)} p90=${fmt(dist.p90Ms)} p95=${fmt(dist.p95Ms)} max=${fmt(dist.maxMs)}"
     }
 
@@ -975,6 +1903,7 @@ class InferenceBenchmarkCoordinator(
         private const val DEFAULT_LIVE_MEASURED_SECONDS = 60
         private const val POLL_STEP_MS = 200L
         private const val THERMAL_POLL_INTERVAL_MS = 15_000L
+        private const val SAME_FRAME_CAPTURE_TIMEOUT_MS = 5_000L
 
         fun computeAvailableThreadOptions(availableProcessors: Int): List<Int> {
             val maxCores = availableProcessors.coerceAtLeast(1)

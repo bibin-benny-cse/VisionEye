@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Diagnostic and development output state for YOLO object detection and alert selection.
@@ -109,8 +111,13 @@ class YoloFrameAnalyzer(
 
     private val transitionLock = Any()
     private val commitLock = Any()
+    private val liveAnalysisGateLock = ReentrantLock()
+    private val liveAnalysisDrainedCondition = liveAnalysisGateLock.newCondition()
     private val analysisGeneration = AtomicLong(1L)
     private val generationActive = AtomicBoolean(true)
+    @Volatile
+    private var exclusiveControlledBenchmarkActive: Boolean = false
+    private var inFlightLiveAnalysisCount: Int = 0
     private var lastFrameRotationDegrees: Int? = null
     private val _yoloState = MutableStateFlow(YoloDebugState(analysisGeneration = 1L))
     val yoloState: StateFlow<YoloDebugState> = _yoloState.asStateFlow()
@@ -128,8 +135,53 @@ class YoloFrameAnalyzer(
 
     fun reconfigureDetectorThreads(numThreads: Int): Boolean = detector.reconfigureThreadCount(numThreads)
 
-    fun runControlledInferenceIteration(bitmap: Bitmap, orientationDegrees: Int = 0): DetectorTimedResult =
-        detector.detectWithTimings(bitmap, orientationDegrees)
+    fun runControlledInferenceIteration(
+        bitmap: Bitmap,
+        orientationDegrees: Int = 0,
+        strategy: TensorPackingStrategy = TensorPackingStrategy.OPTIMIZED_BULK
+    ): DetectorTimedResult =
+        detector.detectWithTensorStrategy(bitmap, orientationDegrees, strategy)
+
+    fun compareTensorPreparation(
+        bitmap: Bitmap,
+        orientationDegrees: Int = 0
+    ): TensorEquivalenceResult? =
+        detector.compareTensorPreparationStrategies(bitmap, orientationDegrees)
+
+    /**
+     * Prevents live camera frames from entering [detector] while a controlled benchmark
+     * reconfigures interpreter threads or executes offline/A-B iterations, and waits for
+     * any single in-flight live inference pass to finish before returning.
+     */
+    fun beginExclusiveDetectorBenchmark(timeoutMs: Long = 5_000L): Boolean {
+        return liveAnalysisGateLock.withLock {
+            exclusiveControlledBenchmarkActive = true
+            var remainingNs = timeoutMs.coerceAtLeast(0L) * 1_000_000L
+            while (inFlightLiveAnalysisCount > 0) {
+                if (remainingNs <= 0L) {
+                    exclusiveControlledBenchmarkActive = false
+                    liveAnalysisDrainedCondition.signalAll()
+                    return@withLock false
+                }
+                try {
+                    remainingNs = liveAnalysisDrainedCondition.awaitNanos(remainingNs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    exclusiveControlledBenchmarkActive = false
+                    liveAnalysisDrainedCondition.signalAll()
+                    return@withLock false
+                }
+            }
+            true
+        }
+    }
+
+    fun endExclusiveDetectorBenchmark() {
+        liveAnalysisGateLock.withLock {
+            exclusiveControlledBenchmarkActive = false
+            liveAnalysisDrainedCondition.signalAll()
+        }
+    }
 
     init {
         // Initialize detector and align speech arbitrator generation from the very first frame.
@@ -198,6 +250,35 @@ class YoloFrameAnalyzer(
         if (!isGenerationValid(capturedGeneration, shouldPublishResult)) {
             return FrameProcessingTimings(published = false)
         }
+
+        val admittedLivePass = liveAnalysisGateLock.withLock {
+            if (exclusiveControlledBenchmarkActive) {
+                false
+            } else {
+                inFlightLiveAnalysisCount++
+                true
+            }
+        }
+        if (!admittedLivePass) {
+            return FrameProcessingTimings(published = false)
+        }
+        try {
+            return analyzeFrameInternal(frame, capturedGeneration, shouldPublishResult)
+        } finally {
+            liveAnalysisGateLock.withLock {
+                inFlightLiveAnalysisCount = (inFlightLiveAnalysisCount - 1).coerceAtLeast(0)
+                if (inFlightLiveAnalysisCount == 0) {
+                    liveAnalysisDrainedCondition.signalAll()
+                }
+            }
+        }
+    }
+
+    private fun analyzeFrameInternal(
+        frame: CameraFrame,
+        capturedGeneration: Long,
+        shouldPublishResult: () -> Boolean
+    ): FrameProcessingTimings {
 
         val initialDetectorState = detector.state.value
         if (initialDetectorState !is DetectorState.Ready) {
@@ -274,6 +355,10 @@ class YoloFrameAnalyzer(
                         conversionNs = conversionNs,
                         rotationPreprocessNs = timedResult.rotationPreprocessNs,
                         tensorPrepNs = timedResult.tensorPrepNs,
+                        pixelExtractionNs = timedResult.pixelExtractionNs,
+                        rgbNormalizeAndPackNs = timedResult.rgbNormalizeAndPackNs,
+                        bulkBufferTransferNs = timedResult.bulkBufferTransferNs,
+                        outputBufferPrepNs = timedResult.outputBufferPrepNs,
                         interpreterNs = timedResult.interpreterNs,
                         decodeNs = timedResult.decodeNs,
                         nmsNs = timedResult.nmsNs,
@@ -423,6 +508,10 @@ class YoloFrameAnalyzer(
                         conversionNs = conversionNs,
                         rotationPreprocessNs = timedResult.rotationPreprocessNs,
                         tensorPrepNs = timedResult.tensorPrepNs,
+                        pixelExtractionNs = timedResult.pixelExtractionNs,
+                        rgbNormalizeAndPackNs = timedResult.rgbNormalizeAndPackNs,
+                        bulkBufferTransferNs = timedResult.bulkBufferTransferNs,
+                        outputBufferPrepNs = timedResult.outputBufferPrepNs,
                         interpreterNs = timedResult.interpreterNs,
                         decodeNs = timedResult.decodeNs,
                         nmsNs = timedResult.nmsNs,

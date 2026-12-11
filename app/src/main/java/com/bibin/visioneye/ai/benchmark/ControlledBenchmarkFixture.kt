@@ -63,7 +63,15 @@ data class OutputConsistencySummary(
     val classOverlapRatio: Double,
     val meanMatchedIoU: Double,
     val maxConfidenceDiff: Float,
-    val withinTolerance: Boolean
+    val withinTolerance: Boolean,
+    val hasNonEmptyDetections: Boolean = baselineCount > 0 || candidateCount > 0,
+    val baselineClassIds: List<Int> = emptyList(),
+    val candidateClassIds: List<Int> = emptyList(),
+    val evidenceNote: String = if (baselineCount == 0 && candidateCount == 0) {
+        "ZERO_DETECTIONS: Both runs returned 0 detections; insufficient evidence of detection correctness."
+    } else {
+        "NON_EMPTY_DETECTIONS: $baselineCount vs $candidateCount detections compared (run consistency only, not overall model accuracy)."
+    }
 )
 
 /**
@@ -86,7 +94,11 @@ object OutputConsistencyComparator {
                 classOverlapRatio = 1.0,
                 meanMatchedIoU = 1.0,
                 maxConfidenceDiff = 0f,
-                withinTolerance = true
+                withinTolerance = true,
+                hasNonEmptyDetections = false,
+                baselineClassIds = emptyList(),
+                candidateClassIds = emptyList(),
+                evidenceNote = "ZERO_DETECTIONS: Both runs returned 0 detections; insufficient evidence of detection correctness."
             )
         }
 
@@ -147,7 +159,11 @@ object OutputConsistencyComparator {
             classOverlapRatio = classOverlap,
             meanMatchedIoU = meanIoU,
             maxConfidenceDiff = maxConfDiff,
-            withinTolerance = withinTol
+            withinTolerance = withinTol,
+            hasNonEmptyDetections = true,
+            baselineClassIds = baseline.map { it.classId },
+            candidateClassIds = candidate.map { it.classId },
+            evidenceNote = "NON_EMPTY_DETECTIONS: ${baseline.size} vs ${candidate.size} detections compared (run consistency only, not overall model accuracy)."
         )
     }
 

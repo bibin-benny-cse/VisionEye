@@ -457,7 +457,10 @@ class CameraManager(
 
     override fun stopCameraSession() {
         val activeKind = benchmarkCoordinator.state.value.activeKind
-        if (benchmarkCoordinator.state.value.isRunning && activeKind != BenchmarkKind.CONTROLLED_DETECTOR) {
+        if (benchmarkCoordinator.state.value.isRunning &&
+            activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
+            activeKind != BenchmarkKind.AB_TENSOR_PACKING
+        ) {
             benchmarkCoordinator.cancelBenchmark("Camera session stopped")
         }
         sessionCoordinator.stopConsumer()
@@ -749,7 +752,10 @@ class CameraManager(
 
     override fun stopDiagnosticPreview() {
         val activeKind = benchmarkCoordinator.state.value.activeKind
-        if (benchmarkCoordinator.state.value.isRunning && activeKind != BenchmarkKind.CONTROLLED_DETECTOR) {
+        if (benchmarkCoordinator.state.value.isRunning &&
+            activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
+            activeKind != BenchmarkKind.AB_TENSOR_PACKING
+        ) {
             benchmarkCoordinator.cancelBenchmark("Diagnostic preview stopped")
         }
         val preserveUvcSource = isDirectUvcSelectedInDiagnostics && directUvcBridge.uvcState.value.sessionState.isConnectingOrActive
@@ -1614,6 +1620,14 @@ class CameraManager(
         benchmarkCoordinator.toggleCandidateThread(threadCount)
     }
 
+    override fun setBenchmarkLiveThreadCount(threadCount: Int) {
+        benchmarkCoordinator.setLiveThreadCount(threadCount)
+    }
+
+    override fun setBenchmarkLiveComparisonRepeats(repeats: Int) {
+        benchmarkCoordinator.setLiveComparisonRepeats(repeats)
+    }
+
     override fun setBenchmarkSchedulerMode(mode: SchedulerBenchmarkMode) {
         benchmarkCoordinator.setSchedulerMode(mode)
     }
@@ -1629,8 +1643,26 @@ class CameraManager(
         )
     }
 
+    override fun startAbTensorBenchmark(warmupIterations: Int, measuredIterations: Int): Boolean {
+        return benchmarkCoordinator.startAbTensorBenchmark(
+            warmupIterations = warmupIterations,
+            measuredIterations = measuredIterations
+        )
+    }
+
+    override fun startSameFrameCameraAbComparison(): Boolean {
+        return benchmarkCoordinator.startSameFrameCameraAbComparison()
+    }
+
     override fun startLiveCameraBenchmark(warmupSeconds: Int, measuredSeconds: Int): Boolean {
         return benchmarkCoordinator.startLiveBenchmark(
+            warmupSeconds = warmupSeconds,
+            measuredSeconds = measuredSeconds
+        )
+    }
+
+    override fun startLiveThreadComparisonBenchmark(warmupSeconds: Int, measuredSeconds: Int): Boolean {
+        return benchmarkCoordinator.startLiveThreadComparisonBenchmark(
             warmupSeconds = warmupSeconds,
             measuredSeconds = measuredSeconds
         )

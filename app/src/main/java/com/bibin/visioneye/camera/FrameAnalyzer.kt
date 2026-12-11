@@ -1,5 +1,6 @@
 package com.bibin.visioneye.camera
 
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
@@ -10,12 +11,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * In-memory single-frame snapshot captured on explicit developer request for same-frame A/B
+ * tensor verification. Callers must recycle [bitmap] immediately after comparison and never
+ * persist or upload it.
+ */
+data class CapturedInMemoryFrame(
+    val bitmap: Bitmap,
+    val rotationDegrees: Int,
+    val width: Int,
+    val height: Int,
+    val capturedAtElapsedMs: Long
+)
 
 /**
  * Diagnostic metrics captured for the camera frame pipeline.
  *
- * Separates camera frame delivery rate ([receivedFps], [receivedFrameCount]) from
- * downstream throttled inference execution ([processedInferenceFps], [analyzedFrameCount]).
+ * Note on CameraX backpressure (`STRATEGY_KEEP_ONLY_LATEST`):
+ * - [receivedFrameCount] and [receivedFps] measure **analyzer-delivered** frames reaching
+ *   [FrameAnalysisDispatcher.analyze] after CameraX drops/overwrites intermediate frames while
+ *   the analysis executor is busy; they do NOT measure raw physical sensor capture FPS.
+ * - [droppedOrSkippedFrameCount] counts **application-observed** frames skipped by
+ *   [FrameScheduler] (`receivedFrameCount - analyzedFrameCount`), not upstream CameraX drops.
  */
 data class FrameAnalysisDiagnostics(
     val timestampMs: Long = 0L,
@@ -99,6 +118,20 @@ class FrameAnalysisDispatcher(
     @Volatile
     var onFirstFrameReceivedListener: (() -> Unit)? = null
 
+    private val pendingSingleFrameCapture = AtomicReference<((Result<CapturedInMemoryFrame>) -> Unit)?>(null)
+
+    /**
+     * Requests an in-memory copy of the next analyzer-delivered frame for developer-only
+     * same-frame A/B verification. Never saves or uploads the frame.
+     */
+    fun requestSingleFrameCapture(onCaptured: (Result<CapturedInMemoryFrame>) -> Unit) {
+        pendingSingleFrameCapture.set(onCaptured)
+    }
+
+    fun cancelSingleFrameCapture() {
+        pendingSingleFrameCapture.set(null)
+    }
+
     fun addAnalyzer(analyzer: FrameAnalyzer) {
         analyzers.addIfAbsent(analyzer)
     }
@@ -137,6 +170,25 @@ class FrameAnalysisDispatcher(
                     onFirstFrameReceivedListener?.invoke()
                 } catch (t: Throwable) {
                     Log.w(TAG, "onFirstFrameReceivedListener failed", t)
+                }
+            }
+
+            pendingSingleFrameCapture.getAndSet(null)?.let { captureCallback ->
+                try {
+                    val bitmap = imageProxy.toBitmap()
+                    captureCallback(
+                        Result.success(
+                            CapturedInMemoryFrame(
+                                bitmap = bitmap,
+                                rotationDegrees = imageProxy.imageInfo.rotationDegrees,
+                                width = width,
+                                height = height,
+                                capturedAtElapsedMs = arrivalElapsedMs
+                            )
+                        )
+                    )
+                } catch (t: Throwable) {
+                    captureCallback(Result.failure(t))
                 }
             }
 

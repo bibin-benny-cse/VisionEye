@@ -669,20 +669,34 @@ fun CameraTestScreen(
             }
         )
 
-        // 12. Developer-Only M1.3A Performance Benchmark Panel
+        // 12. Developer-Only M1.3A / M1.3B Performance Benchmark Panel
         PerformanceBenchmarkSection(
             benchmarkState = benchmarkState,
             benchmarkReportCopied = benchmarkReportCopied,
             onToggleThread = { cameraController.toggleBenchmarkThreadOption(it) },
+            onSelectLiveThread = { cameraController.setBenchmarkLiveThreadCount(it) },
+            onSelectLiveRepeats = { cameraController.setBenchmarkLiveComparisonRepeats(it) },
             onSelectSchedulerMode = { cameraController.setBenchmarkSchedulerMode(it) },
             onSelectSustainedDuration = { cameraController.setBenchmarkSustainedDurationSeconds(it) },
             onStartControlled = {
                 benchmarkReportCopied = false
                 cameraController.startControlledBenchmark()
             },
+            onStartAbTensor = {
+                benchmarkReportCopied = false
+                cameraController.startAbTensorBenchmark()
+            },
+            onStartSameFrameAb = {
+                benchmarkReportCopied = false
+                cameraController.startSameFrameCameraAbComparison()
+            },
             onStartLive = {
                 benchmarkReportCopied = false
                 cameraController.startLiveCameraBenchmark()
+            },
+            onStartLiveThreadCompare = {
+                benchmarkReportCopied = false
+                cameraController.startLiveThreadComparisonBenchmark()
             },
             onStartSustained = {
                 benchmarkReportCopied = false
@@ -702,10 +716,15 @@ private fun PerformanceBenchmarkSection(
     benchmarkState: BenchmarkUiState,
     benchmarkReportCopied: Boolean,
     onToggleThread: (Int) -> Unit,
+    onSelectLiveThread: (Int) -> Unit,
+    onSelectLiveRepeats: (Int) -> Unit,
     onSelectSchedulerMode: (SchedulerBenchmarkMode) -> Unit,
     onSelectSustainedDuration: (Int) -> Unit,
     onStartControlled: () -> Unit,
+    onStartAbTensor: () -> Unit,
+    onStartSameFrameAb: () -> Unit,
     onStartLive: () -> Unit,
+    onStartLiveThreadCompare: () -> Unit,
     onStartSustained: () -> Unit,
     onCancel: () -> Unit,
     onCopyReport: () -> Unit
@@ -876,15 +895,101 @@ private fun PerformanceBenchmarkSection(
                     }
                 }
 
+                Text(
+                    text = "Live single-run CPU threads (2T vs 4T)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(2, 4).forEach { count ->
+                        val isSelected = benchmarkState.selectedLiveThreadCount == count
+                        Surface(
+                            onClick = { onSelectLiveThread(count) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) colors.primaryAction else colors.background,
+                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    role = Role.RadioButton
+                                    stateDescription = if (isSelected) "Selected" else "Not selected"
+                                    contentDescription = "$count live CPU threads"
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = "${count}T live",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Paired 2T vs 4T live repeats (alternating order)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.supportingText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(1 to "1x (4T→2T)", 2 to "2x (4→2→2→4)").forEach { (rep, label) ->
+                        val isSelected = benchmarkState.liveComparisonRepeats == rep
+                        Surface(
+                            onClick = { onSelectLiveRepeats(rep) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) colors.primaryAction else colors.background,
+                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    role = Role.RadioButton
+                                    stateDescription = if (isSelected) "Selected" else "Not selected"
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                }
+
                 VisionPrimaryButton(
-                    text = "Run controlled benchmark (10w / 50m)",
+                    text = "Run A/B tensor benchmark (10w / 50m)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartAbTensor
+                )
+                VisionSecondaryButton(
+                    text = "Verify A/B on 1 live camera frame",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartSameFrameAb
+                )
+                VisionSecondaryButton(
+                    text = "Run controlled thread sweep (10w / 50m)",
                     iconType = VisionIconType.OBSTACLE_DETECTION,
                     onClick = onStartControlled
                 )
                 VisionSecondaryButton(
-                    text = "Run live phone benchmark (10s / 60s)",
+                    text = "Run live phone benchmark (${benchmarkState.selectedLiveThreadCount}T · 10s / 60s)",
                     iconType = VisionIconType.OBSTACLE_DETECTION,
                     onClick = onStartLive
+                )
+                VisionSecondaryButton(
+                    text = "Run paired 2T vs 4T live comparison (${benchmarkState.liveComparisonRepeats}x · 10s / 30s)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    onClick = onStartLiveThreadCompare
                 )
                 VisionSecondaryButton(
                     text = "Run sustained thermal (${benchmarkState.sustainedDurationSeconds}s)",
@@ -924,6 +1029,52 @@ private fun PerformanceBenchmarkSection(
                 }
             }
 
+            benchmarkState.abBenchmarkSummary?.let { ab ->
+                val refTensor = ab.referenceResult.stageLatencies.tensorPrep
+                val optTensor = ab.optimizedResult.stageLatencies.tensorPrep
+                val refDet = ab.referenceResult.stageLatencies.detectorTotal
+                val optDet = ab.optimizedResult.stageLatencies.detectorTotal
+                Text(
+                    text = "A/B tensor prep (${ab.threadCount}T, ${ab.frameWidth}x${ab.frameHeight})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine(
+                    "Original scalar tensorPrep / total",
+                    "tensor=${fmtDistMs(refTensor)} (p50=${String.format(Locale.US, "%.1f", refTensor.p50Ms)} p95=${String.format(Locale.US, "%.1f", refTensor.p95Ms)}) · det=${fmtDistMs(refDet)}",
+                    forceVertical = true
+                )
+                MetricLine(
+                    "Optimized bulk tensorPrep / total",
+                    "tensor=${fmtDistMs(optTensor)} (p50=${String.format(Locale.US, "%.1f", optTensor.p50Ms)} p95=${String.format(Locale.US, "%.1f", optTensor.p95Ms)}) · det=${fmtDistMs(optDet)}",
+                    forceVertical = true
+                )
+                ab.tensorEquivalence?.let { eq ->
+                    MetricLine(
+                        "Raw tensor & scratch",
+                        "bitwiseEqual=${eq.isBitwiseEqual} (maxDiff=${eq.maxAbsDiff}) · scratch=${String.format(Locale.US, "%.2f", ab.scratchMemoryBytes / (1024.0 * 1024.0))} MiB",
+                        forceVertical = true
+                    )
+                }
+                ab.outputConsistency?.let { cons ->
+                    MetricLine("Output check", cons.evidenceNote, forceVertical = true)
+                }
+            }
+
+            benchmarkState.sameFrameAbResult?.let { sf ->
+                Text(
+                    text = "Same-frame live A/B verification (${sf.frameWidth}x${sf.frameHeight})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine(
+                    "Tensor & detections",
+                    "bitwiseEqual=${sf.tensorEquivalence?.isBitwiseEqual} · ref=${sf.outputConsistency.baselineCount} ${sf.outputConsistency.baselineClassIds} vs opt=${sf.outputConsistency.candidateCount} ${sf.outputConsistency.candidateClassIds} · IoU=${String.format(Locale.US, "%.2f", sf.outputConsistency.meanMatchedIoU)}",
+                    forceVertical = true
+                )
+                MetricLine("Note", sf.verificationNote, forceVertical = true)
+            }
+
             benchmarkState.liveSummary?.let { live ->
                 Text(
                     text = "Live camera benchmark summary (${live.schedulerTargetFpsConfigured.let { if (it > 0) "$it FPS" else "Unthrottled" }})",
@@ -932,18 +1083,31 @@ private fun PerformanceBenchmarkSection(
                 )
                 MetricLine("Regime", live.bottleneckClassification, forceVertical = true)
                 MetricLine(
-                    "Throughput",
-                    "cam=${String.format(Locale.US, "%.1f", live.receivedFps)} FPS · admitted=${String.format(Locale.US, "%.1f", live.admittedFps)} FPS · completed=${String.format(Locale.US, "%.1f", live.completedFps)} FPS (drops=${live.droppedFrames}, fails=${live.failedFrames})",
+                    "Throughput (physical cam FPS unavailable)",
+                    "analyzerDelivered=${String.format(Locale.US, "%.1f", live.receivedFps)} FPS · admitted=${String.format(Locale.US, "%.1f", live.admittedFps)} FPS · completed=${String.format(Locale.US, "%.1f", live.completedFps)} FPS (appSkipped=${live.droppedFrames}, fails=${live.failedFrames})",
                     forceVertical = true
                 )
                 MetricLine(
-                    "Stage means / p95 (ms)",
+                    "Stage means / rolling p95 (ms)",
                     "conv=${fmtMeanP95(live.stageLatencies.conversion)} | rot=${fmtMeanP95(live.stageLatencies.rotationPreprocess)} | tensor=${fmtMeanP95(live.stageLatencies.tensorPrep)} | interp=${fmtMeanP95(live.stageLatencies.interpreter)} | decode=${fmtMeanP95(live.stageLatencies.decode)} | nms=${fmtMeanP95(live.stageLatencies.nms)} | dec=${fmtMeanP95(live.stageLatencies.decisionEngine)} | total=${fmtMeanP95(live.stageLatencies.totalFrameProcessing)}",
                     forceVertical = true
                 )
                 MetricLine(
-                    "Host freshness mean / p95 (ms)",
+                    "Host arrival freshness mean / p95 (ms)",
                     "arrival->start=${fmtMeanP95(live.freshnessLatencies.arrivalToAdmissionMs)} | start->done=${fmtMeanP95(live.freshnessLatencies.analysisStartToCompletionMs)} | arrival->pub=${fmtMeanP95(live.freshnessLatencies.arrivalToPublicationMs)}",
+                    forceVertical = true
+                )
+            }
+
+            benchmarkState.liveThreadComparison?.let { cmp ->
+                Text(
+                    text = "Live 2T vs 4T comparison (${cmp.executionOrder.joinToString("→")})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine(
+                    "Paired summary",
+                    "2T meanDet=${String.format(Locale.US, "%.1f", cmp.twoThreadDetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", cmp.twoThreadCompletedFps)} FPS) vs 4T meanDet=${String.format(Locale.US, "%.1f", cmp.fourThreadDetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", cmp.fourThreadCompletedFps)} FPS)",
                     forceVertical = true
                 )
             }
