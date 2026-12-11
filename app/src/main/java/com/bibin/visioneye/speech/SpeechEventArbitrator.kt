@@ -3,6 +3,8 @@ package com.bibin.visioneye.speech
 import android.util.Log
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
+import com.bibin.visioneye.fusion.decision.ExpiredTrackInfo
+import com.bibin.visioneye.fusion.decision.HazardLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,6 +71,10 @@ interface SpeechEventArbitrator {
     fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean = true) {
         clear(stopActiveSpeech)
     }
+
+    fun onTracksExpired(expiredTracks: List<ExpiredTrackInfo>) {}
+
+    fun resetSessionSpeechState(stopActiveSpeech: Boolean = false) {}
 }
 
 /**
@@ -141,12 +147,24 @@ class DefaultSpeechEventArbitrator(
             return false
         }
 
-        // If an object moves to a new position, clear earlier spoken positions of this class
-        // only if they are not currently active or pending in the queue
-        val otherPositions = spokenSemanticKeys.filter {
-            it.startsWith("${alert.className}|", ignoreCase = true) && !it.equals(key, ignoreCase = true)
+        // Remove stale pending lower-hazard alerts for the same track when escalating to URGENT
+        if (alert.isEscalation && alert.hazardLevel == HazardLevel.URGENT && alert.trackId != null) {
+            val iter = pendingQueue.iterator()
+            while (iter.hasNext()) {
+                val queuedItem = iter.next()
+                if (queuedItem.alert.trackId == alert.trackId && queuedItem.alert.hazardLevel.rank < alert.hazardLevel.rank) {
+                    iter.remove()
+                    activeOrPendingKeys.remove(queuedItem.semanticKey)
+                }
+            }
         }
-        for (otherKey in otherPositions) {
+
+        // If an object transitions to a new position/proximity/hazard, clear earlier spoken keys for that track/class
+        val prefix = trackKeyPrefix(alert)
+        val otherStates = spokenSemanticKeys.filter {
+            it.startsWith(prefix, ignoreCase = true) && !it.equals(key, ignoreCase = true)
+        }
+        for (otherKey in otherStates) {
             if (!activeOrPendingKeys.contains(otherKey)) {
                 spokenSemanticKeys.remove(otherKey)
             }
@@ -160,7 +178,10 @@ class DefaultSpeechEventArbitrator(
 
         activeOrPendingKeys.add(key)
 
-        if (_activeAlert == null) {
+        if (_activeAlert == null ||
+            (alert.isEscalation && alert.hazardLevel == HazardLevel.URGENT && (_activeAlert?.hazardLevel?.rank ?: 0) < HazardLevel.URGENT.rank)
+        ) {
+            // Escalate urgent hazard immediately; DefaultSpeechController arbitrates priority preemption safely.
             startSpeakingLocked(queued, now)
         } else {
             pendingQueue.addLast(queued)
@@ -206,7 +227,8 @@ class DefaultSpeechEventArbitrator(
             ttlMs = pendingAlertMaxAgeMs,
             deduplicationKey = item.semanticKey,
             mode = VisionMode.NAVIGATE,
-            sessionId = "obstacle_gen_$activeGeneration"
+            sessionId = "obstacle_gen_$activeGeneration",
+            isIntentionalRepeat = item.alert.isEscalation
         )
 
         Log.d(TAG, "Speaking obstacle alert id=$utteranceId priority=$priority")
@@ -332,9 +354,41 @@ class DefaultSpeechEventArbitrator(
         }
     }
 
+    override fun resetSessionSpeechState(stopActiveSpeech: Boolean) {
+        var shouldStop = false
+        val preservedSessionId: String
+        synchronized(lock) {
+            preservedSessionId = "obstacle_gen_$activeGeneration"
+            shouldStop = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
+            pendingQueue.clear()
+            activeOrPendingKeys.clear()
+            spokenSemanticKeys.clear()
+            _activeAlert = null
+            activeUtteranceId = null
+            activeUtteranceStartedAtMs = 0L
+            updateStateLocked()
+        }
+        if (shouldStop) {
+            speechController.stopForSourceExcludingSession(SpeechSource.OBSTACLE, preservedSessionId)
+        }
+    }
+
+    override fun onTracksExpired(expiredTracks: List<ExpiredTrackInfo>) {
+        if (expiredTracks.isEmpty()) return
+        synchronized(lock) {
+            for (exp in expiredTracks) {
+                val trackPrefix = "t${exp.trackId}|"
+                spokenSemanticKeys.removeAll { it.startsWith(trackPrefix, ignoreCase = true) }
+            }
+        }
+    }
+
     fun onObjectDisappeared(className: String) {
         synchronized(lock) {
-            spokenSemanticKeys.removeAll { it.startsWith("$className|", ignoreCase = true) }
+            spokenSemanticKeys.removeAll {
+                it.startsWith("${className.lowercase()}|", ignoreCase = true) ||
+                    it.contains("|${className}|", ignoreCase = true)
+            }
         }
     }
 
@@ -347,8 +401,11 @@ class DefaultSpeechEventArbitrator(
         )
     }
 
+    private fun trackKeyPrefix(alert: AlertCandidate): String =
+        alert.trackId?.let { "t$it|" } ?: "${alert.className.lowercase()}|"
+
     private fun getSemanticKey(alert: AlertCandidate): String =
-        "${alert.className}|${alert.position.name}|${alert.proximity.name}"
+        "${trackKeyPrefix(alert)}${alert.className}|${alert.position.name}|${alert.proximity.name}|${alert.hazardLevel.name}"
 
     companion object {
         private const val TAG = "SpeechEventArbitrator"

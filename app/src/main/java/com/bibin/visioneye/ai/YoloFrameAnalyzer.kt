@@ -11,8 +11,10 @@ import com.bibin.visioneye.camera.frame.CameraXFrameAdapter
 import com.bibin.visioneye.camera.frame.FrameProcessingTimings
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
+import com.bibin.visioneye.fusion.decision.DecisionDiagnostics
 import com.bibin.visioneye.fusion.decision.DecisionEngine
 import com.bibin.visioneye.fusion.decision.DefaultDecisionEngine
+import com.bibin.visioneye.fusion.decision.PerceptionContext
 import com.bibin.visioneye.speech.SpeechEventArbitrator
 import com.bibin.visioneye.speech.DefaultSpeechEventArbitrator
 import com.bibin.visioneye.speech.SpeechController
@@ -67,7 +69,9 @@ data class YoloDebugState(
     val ttsActiveMessage: String? = null,
     val analysisGeneration: Long = 0L,
     val consecutiveErrors: Int = 0,
-    val lastValidInferenceElapsedMs: Long = 0L
+    val lastValidInferenceElapsedMs: Long = 0L,
+    val activeHazards: List<AlertCandidate> = selectedAlerts,
+    val decisionDiagnostics: DecisionDiagnostics = DecisionDiagnostics()
 )
 
 /**
@@ -100,6 +104,7 @@ class YoloFrameAnalyzer(
     private val commitLock = Any()
     private val analysisGeneration = AtomicLong(1L)
     private val generationActive = AtomicBoolean(true)
+    private var lastFrameRotationDegrees: Int? = null
     private val _yoloState = MutableStateFlow(YoloDebugState(analysisGeneration = 1L))
     val yoloState: StateFlow<YoloDebugState> = _yoloState.asStateFlow()
 
@@ -240,18 +245,32 @@ class YoloFrameAnalyzer(
                     val wallNowMs = wallTimeProvider()
                     val elapsedNowMs = elapsedTimeProvider()
 
+                    // Reset tracker cleanly if camera rotation / coordinate system changed mid-session
+                    val prevRotation = lastFrameRotationDegrees
+                    if (prevRotation != null && prevRotation != rotationDegrees) {
+                        decisionEngine.onCoordinateSystemChanged()
+                        speechEventArbitrator?.resetSessionSpeechState(stopActiveSpeech = false)
+                    }
+                    lastFrameRotationDegrees = rotationDegrees
+
                     // Execute rule-based context-aware decision engine with temporal stabilization
                     val decisionResult = if (decisionEngine is DefaultDecisionEngine) {
                         decisionEngine.process(
                             detections = detections,
                             timestampMs = wallNowMs,
-                            elapsedNowMs = elapsedNowMs
+                            elapsedNowMs = elapsedNowMs,
+                            perceptionContext = PerceptionContext()
                         )
                     } else {
                         decisionEngine.process(
                             detections = detections,
                             timestampMs = wallNowMs
                         )
+                    }
+
+                    // Notify speech arbitrator of expired tracks so reappearing objects remain announceable
+                    if (decisionResult.expiredTracks.isNotEmpty()) {
+                        speechEventArbitrator?.onTracksExpired(decisionResult.expiredTracks)
                     }
 
                     // Authoritative Single-Channel Speech Arbitrator scoped to capturedGeneration
@@ -273,7 +292,8 @@ class YoloFrameAnalyzer(
                                     priority = newAlert.priority.toSpeechPriority(),
                                     mode = VisionMode.NAVIGATE,
                                     deduplicationKey = newAlert.deduplicationKey,
-                                    sessionId = "obstacle_gen_$capturedGeneration"
+                                    sessionId = "obstacle_gen_$capturedGeneration",
+                                    isIntentionalRepeat = newAlert.isEscalation
                                 )
                             )
                         }
@@ -300,13 +320,16 @@ class YoloFrameAnalyzer(
                         lastInferenceTimestamp = wallNowMs,
                         selectedAlerts = decisionResult.selectedAlerts,
                         suppressedAlertCount = decisionResult.suppressedCount,
+                        primaryAlert = decisionResult.activeHazards.firstOrNull() ?: decisionResult.selectedAlerts.firstOrNull(),
                         newAlertEvent = decisionResult.newAlertEvent,
                         ttsStatus = currentTtsStatus,
                         ttsQueuedCount = arbitratorQueued,
                         ttsActiveMessage = arbitratorActiveMsg,
                         analysisGeneration = capturedGeneration,
                         consecutiveErrors = 0,
-                        lastValidInferenceElapsedMs = elapsedNowMs
+                        lastValidInferenceElapsedMs = elapsedNowMs,
+                        activeHazards = decisionResult.activeHazards,
+                        decisionDiagnostics = decisionResult.diagnostics
                     )
                     FrameProcessingTimings(
                         published = true,
@@ -331,7 +354,10 @@ class YoloFrameAnalyzer(
                         diagnosticDetails = errMsg,
                         detections = emptyList(),
                         selectedAlerts = emptyList(),
+                        activeHazards = emptyList(),
+                        primaryAlert = null,
                         newAlertEvent = null,
+                        decisionDiagnostics = DecisionDiagnostics(),
                         analysisGeneration = capturedGeneration,
                         consecutiveErrors = _yoloState.value.consecutiveErrors + 1
                     )
@@ -382,6 +408,7 @@ class YoloFrameAnalyzer(
             synchronized(commitLock) {
                 newGeneration = analysisGeneration.incrementAndGet()
                 generationActive.set(false)
+                lastFrameRotationDegrees = null
                 decisionEngine.resetCooldowns()
                 val state = detector.state.value
                 _yoloState.value = YoloDebugState(
@@ -415,6 +442,37 @@ class YoloFrameAnalyzer(
         }
         onEvaluationUpdated?.invoke()
         return newGeneration
+    }
+
+    /**
+     * Clears obsolete detections, hazards, and pending obstacle speech when perception
+     * becomes stale without disrupting camera/health stale-age timestamps.
+     */
+    fun clearObsoleteHazards(reason: String? = null) {
+        synchronized(transitionLock) {
+            synchronized(commitLock) {
+                decisionEngine.resetCooldowns()
+                val cur = _yoloState.value
+                _yoloState.value = cur.copy(
+                    diagnosticDetails = reason ?: cur.diagnosticDetails,
+                    detections = emptyList(),
+                    selectedAlerts = emptyList(),
+                    activeHazards = emptyList(),
+                    primaryAlert = null,
+                    newAlertEvent = null,
+                    suppressedAlertCount = 0,
+                    ttsStatus = "IDLE",
+                    ttsQueuedCount = 0,
+                    ttsActiveMessage = null,
+                    decisionDiagnostics = DecisionDiagnostics()
+                )
+            }
+            if (speechEventArbitrator != null) {
+                speechEventArbitrator.resetSessionSpeechState(stopActiveSpeech = true)
+            } else {
+                speechController?.stopForSource(SpeechSource.OBSTACLE)
+            }
+        }
     }
 
     /**

@@ -208,15 +208,15 @@ object ScreenVoiceActions {
                             val health = cameraController.perceptionHealth.value
                             val globalCam = cameraController.globalCameraState.value
                             val yolo = cameraController.yoloState.value
+                            val primaryMsg = yolo.activeHazards.firstOrNull()?.message
                             val msg = when {
-                                globalCam.isPausedByUser -> "Obstacle detection is paused."
+                                globalCam.isPausedByUser -> "Assistance paused."
                                 health.state == PerceptionHealthState.UNAVAILABLE ||
                                     health.state == PerceptionHealthState.ERROR ||
                                     health.state == PerceptionHealthState.STALE ->
-                                    "Obstacle detection unavailable. ${health.reason}"
-                                yolo.detections.isNotEmpty() ->
-                                    "${yolo.detections.size} object(s) currently detected."
-                                else -> "Obstacle detection active using ${globalCam.selectedSource.displayLabel}."
+                                    "Obstacle detection unavailable."
+                                primaryMsg != null -> primaryMsg
+                                else -> "Monitoring active."
                             }
                             VoiceActionResult.Success(msg)
                         }

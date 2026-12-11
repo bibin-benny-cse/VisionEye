@@ -296,7 +296,7 @@ fun CameraAssistanceScreen(
                             detections = yoloState.detections,
                             streamWidth = uvcStreamW,
                             streamHeight = uvcStreamH,
-                            selectedAlerts = yoloState.selectedAlerts,
+                            selectedAlerts = yoloState.activeHazards,
                             scaleMode = PreviewScaleMode.FIT_CENTER,
                             preserveSourceAspect = true,
                             isMirrored = false
@@ -377,7 +377,7 @@ fun CameraAssistanceScreen(
                             detections = yoloState.detections,
                             streamWidth = diagnostics.imageWidth,
                             streamHeight = diagnostics.imageHeight,
-                            selectedAlerts = yoloState.selectedAlerts
+                            selectedAlerts = yoloState.activeHazards
                         )
                     } else if (currentMode == VisionMode.CURRENCY && currencyState.isReady && currencyState.detections.isNotEmpty()) {
                         DetectionOverlay(
@@ -568,13 +568,16 @@ private fun ModeResultAndActionPanel(
                     val relevantObservation = when {
                         globalCameraState.isPausedByUser -> "Assistance paused"
                         globalCameraState.lifecycleState == CameraSessionLifecycleState.ACTIVE ->
-                            yoloState.selectedAlerts.firstOrNull()?.message ?: "Obstacle scanning active"
+                            yoloState.activeHazards.firstOrNull()?.message ?: "Monitoring active"
                         globalCameraState.lifecycleState == CameraSessionLifecycleState.INITIALIZING ||
                             globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_FRAMES ->
-                            "Starting obstacle detection"
+                            "Starting assistance"
                         globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_PERMISSION ->
                             "Waiting for permission"
-                        else -> globalCameraState.userStatusMessage
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.ERROR &&
+                            globalCameraState.userStatusMessage.contains("image", ignoreCase = true) ->
+                            "Unable to process images"
+                        else -> "Camera unavailable"
                     }
                     Text(
                         text = relevantObservation,
@@ -583,10 +586,15 @@ private fun ModeResultAndActionPanel(
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
 
-                    val statusDetail = if (globalCameraState.isPausedByUser) {
-                        "Camera and obstacle alerts are paused."
-                    } else {
-                        globalCameraState.userStatusMessage
+                    val statusDetail = when {
+                        globalCameraState.isPausedByUser -> "Camera and obstacle alerts are paused."
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.ACTIVE -> "Monitoring active"
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.INITIALIZING ||
+                            globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_FRAMES ->
+                            "Starting assistance"
+                        globalCameraState.lifecycleState == CameraSessionLifecycleState.WAITING_FOR_PERMISSION ->
+                            "Waiting for permission"
+                        else -> relevantObservation
                     }
                     Text(
                         text = statusDetail,

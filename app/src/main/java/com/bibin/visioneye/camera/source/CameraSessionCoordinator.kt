@@ -594,7 +594,14 @@ class CameraSessionCoordinator(
                 nowElapsedMs = elapsedTimeProvider()
             )
         }
-        _perceptionHealth.value = PerceptionHealthEvaluator.evaluate(input, healthConfig)
+        val previousHealth = _perceptionHealth.value
+        val nextHealth = PerceptionHealthEvaluator.evaluate(input, healthConfig)
+        _perceptionHealth.value = nextHealth
+        if (nextHealth.state == PerceptionHealthState.STALE &&
+            previousHealth.state != PerceptionHealthState.STALE
+        ) {
+            yoloAnalyzer.clearObsoleteHazards(nextHealth.reason)
+        }
     }
 
     private fun activateCurrentConsumerLocked() {

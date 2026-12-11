@@ -1541,9 +1541,17 @@ class CameraManager(
                 "  health=${health.state.label} reason=\"${health.reason}\" " +
                     "analysisGen=${yolo.analysisGeneration} consecutiveErrors=${yolo.consecutiveErrors}"
             )
+            appendLine("  yoloStatus=${yolo.statusMessage} detections=${yolo.detections.size} " +
+                "lastInferenceMs=${yolo.inferenceTimeMs}")
+            val decDiag = yolo.decisionDiagnostics
             appendLine(
-                "  yoloStatus=${yolo.statusMessage} detections=${yolo.detections.size} " +
-                    "lastInferenceMs=${yolo.inferenceTimeMs}"
+                "  tracksActive=${decDiag.activeTrackCount} relevantObstacles=${decDiag.relevantObstacleCount} " +
+                    "selectedHazard=${decDiag.selectedHazardSummary ?: "None"}"
+            )
+            appendLine(
+                "  proximity=${decDiag.selectedProximity.name} roiOverlap=${String.format(Locale.US, "%.2f", decDiag.selectedCentralOverlap)} " +
+                    "trend=${decDiag.selectedScaleTrend.name} expiredTracks=${decDiag.expiredTrackIds} " +
+                    "suppressed=${decDiag.suppressionReasons}"
             )
             if (isUvcActiveSource) {
                 val frame = uvc.frameMetadata
