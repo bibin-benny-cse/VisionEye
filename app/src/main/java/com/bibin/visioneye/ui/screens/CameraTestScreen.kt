@@ -702,6 +702,27 @@ fun CameraTestScreen(
                 benchmarkReportCopied = false
                 cameraController.startSustainedThermalBenchmark()
             },
+            onSelectBackendRepeats = { cameraController.setBackendComparisonRepeats(it) },
+            onCheckGpuCompatibility = {
+                benchmarkReportCopied = false
+                cameraController.checkGpuCompatibility()
+            },
+            onStartControlledBackend = {
+                benchmarkReportCopied = false
+                cameraController.startControlledBackendComparison()
+            },
+            onStartSameFrameBackend = {
+                benchmarkReportCopied = false
+                cameraController.startSameFrameBackendVerification()
+            },
+            onStartLiveBackend = {
+                benchmarkReportCopied = false
+                cameraController.startLiveBackendComparison()
+            },
+            onStartSustainedGpu = {
+                benchmarkReportCopied = false
+                cameraController.startSustainedGpuBenchmark()
+            },
             onCancel = { cameraController.cancelBenchmark() },
             onCopyReport = {
                 clipboardManager.setText(AnnotatedString(cameraController.buildBenchmarkReport()))
@@ -726,6 +747,12 @@ private fun PerformanceBenchmarkSection(
     onStartLive: () -> Unit,
     onStartLiveThreadCompare: () -> Unit,
     onStartSustained: () -> Unit,
+    onSelectBackendRepeats: (Int) -> Unit,
+    onCheckGpuCompatibility: () -> Unit,
+    onStartControlledBackend: () -> Unit,
+    onStartSameFrameBackend: () -> Unit,
+    onStartLiveBackend: () -> Unit,
+    onStartSustainedGpu: () -> Unit,
     onCancel: () -> Unit,
     onCopyReport: () -> Unit
 ) {
@@ -772,6 +799,26 @@ private fun PerformanceBenchmarkSection(
                 meta?.runtimeExecutionNote ?: "TFLite CPU interpreter",
                 forceVertical = true
             )
+            val bStatus = benchmarkState.backendStatus
+            MetricLine(
+                "Requested / active backend",
+                "requested=${bStatus.requestedBackend.name} · active=${bStatus.activeBackend.name} · state=${bStatus.initState.name}",
+                forceVertical = true
+            )
+            bStatus.compatibilityResult?.let { compat ->
+                MetricLine(
+                    "GPU compatibility",
+                    "supported=${compat.isSupported} (${compat.checkedOnThread}) · ${compat.details}",
+                    forceVertical = true
+                )
+            }
+            if (bStatus.failureReason != null) {
+                MetricLine(
+                    "GPU backend status note",
+                    "[${bStatus.failureCategory.name}] ${bStatus.failureReason}",
+                    forceVertical = true
+                )
+            }
             MetricLine(
                 "Device & thermal",
                 if (thermal != null) {
@@ -996,6 +1043,77 @@ private fun PerformanceBenchmarkSection(
                     iconType = VisionIconType.OBSTACLE_DETECTION,
                     onClick = onStartSustained
                 )
+
+                Text(
+                    text = "Experimental GPU backend evaluation (developer only)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryAction,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Text(
+                    text = "CPU 4T remains production default. GPU controls isolate delegate execution on a dedicated thread and restore CPU afterward.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.supportingText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(1 to "1x (CPU→GPU)", 2 to "2x (CPU→GPU→GPU→CPU)").forEach { (rep, label) ->
+                        val isSelected = benchmarkState.backendComparisonRepeats == rep
+                        Surface(
+                            onClick = { onSelectBackendRepeats(rep) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) colors.primaryAction else colors.background,
+                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    role = Role.RadioButton
+                                    stateDescription = if (isSelected) "Selected" else "Not selected"
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
+                                )
+                            }
+                        }
+                    }
+                }
+                VisionSecondaryButton(
+                    text = "Check GPU compatibility",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    enabled = !isRunning,
+                    onClick = onCheckGpuCompatibility
+                )
+                VisionSecondaryButton(
+                    text = "Run CPU vs GPU controlled (${benchmarkState.backendComparisonRepeats}x · 10w / 50m)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    enabled = !isRunning,
+                    onClick = onStartControlledBackend
+                )
+                VisionSecondaryButton(
+                    text = "Verify CPU vs GPU on 1 camera frame",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    enabled = !isRunning,
+                    onClick = onStartSameFrameBackend
+                )
+                VisionSecondaryButton(
+                    text = "Run live CPU vs GPU comparison (${benchmarkState.backendComparisonRepeats}x · 10s / 60s)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    enabled = !isRunning,
+                    onClick = onStartLiveBackend
+                )
+                VisionSecondaryButton(
+                    text = "Run sustained GPU benchmark (${benchmarkState.sustainedDurationSeconds}s)",
+                    iconType = VisionIconType.OBSTACLE_DETECTION,
+                    enabled = !isRunning,
+                    onClick = onStartSustainedGpu
+                )
             }
 
             if (benchmarkState.errorMessage != null) {
@@ -1128,6 +1246,72 @@ private fun PerformanceBenchmarkSection(
                 MetricLine(
                     late.windowLabel,
                     "FPS=${String.format(Locale.US, "%.1f", late.completedFps)} · det=${fmtMeanP95(late.detectorTotal)} · interp=${fmtMeanP95(late.interpreter)} · thermal=${late.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
+                    forceVertical = true
+                )
+            }
+
+            benchmarkState.controlledBackendComparison?.let { ctrl ->
+                Text(
+                    text = "Controlled CPU vs GPU (${ctrl.executionOrder.joinToString("→") { it.name }})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                val gpuInterpStr = ctrl.gpuInterpreterMeanMs?.let { "${String.format(Locale.US, "%.1f", it)}ms" } ?: "Unavailable"
+                val gpuDetStr = ctrl.gpuDetectorMeanMs?.let { "${String.format(Locale.US, "%.1f", it)}ms" } ?: "Unavailable"
+                MetricLine(
+                    "Controlled means",
+                    "CPU interp=${String.format(Locale.US, "%.1f", ctrl.cpuInterpreterMeanMs)}ms det=${String.format(Locale.US, "%.1f", ctrl.cpuDetectorMeanMs)}ms | GPU interp=$gpuInterpStr det=$gpuDetStr (fails=${ctrl.gpuFailedCount})",
+                    forceVertical = true
+                )
+                MetricLine("Note", ctrl.comparisonNote, forceVertical = true)
+            }
+
+            benchmarkState.sameFrameBackendVerification?.let { sf ->
+                Text(
+                    text = "Same-frame CPU vs GPU (${sf.frameWidth}x${sf.frameHeight})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                val detStr = sf.detectionConsistency?.let {
+                    "cpu=${it.cpuCount} ${it.cpuClassIds} vs gpu=${it.gpuCount} ${it.gpuClassIds} · meanIoU=${String.format(Locale.US, "%.2f", it.meanMatchedIoU)} · meetsCriteria=${it.meetsEquivalenceCriteria}"
+                } ?: "GPU failed/unsupported (${sf.gpuFailureCategory.name})"
+                MetricLine("Verification", detStr, forceVertical = true)
+                sf.rawOutputComparison?.let { raw ->
+                    MetricLine(
+                        "Raw output diff",
+                        "shapesMatch=${raw.shapesMatch} · nonFinite=${raw.cpuNonFiniteCount}/${raw.gpuNonFiniteCount} · maxDiff=${String.format(Locale.US, "%.4f", raw.maxAbsDiff)} · rmse=${String.format(Locale.US, "%.5f", raw.rmse)}",
+                        forceVertical = true
+                    )
+                }
+                MetricLine("Note", sf.verificationNote, forceVertical = true)
+            }
+
+            benchmarkState.liveBackendComparison?.let { liveCmp ->
+                Text(
+                    text = "Live CPU vs GPU (${liveCmp.executionOrder.joinToString("→") { it.name }})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                val gpuStr = liveCmp.gpuDetectorMeanMs?.let {
+                    "${String.format(Locale.US, "%.1f", it)}ms (${String.format(Locale.US, "%.1f", liveCmp.gpuCompletedFps ?: 0.0)} FPS)"
+                } ?: "Unavailable"
+                MetricLine(
+                    "Live comparison summary",
+                    "CPU=${String.format(Locale.US, "%.1f", liveCmp.cpuDetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", liveCmp.cpuCompletedFps)} FPS) vs GPU=$gpuStr (fails=${liveCmp.gpuTotalFailedFrames})",
+                    forceVertical = true
+                )
+                MetricLine("Note", liveCmp.comparisonNote, forceVertical = true)
+            }
+
+            benchmarkState.sustainedGpuSummary?.let { sus ->
+                Text(
+                    text = "Sustained experimental GPU summary",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                MetricLine(
+                    "Thermal & failures",
+                    "state=${sus.backendStatus.initState.name} · thermal=${sus.thermalProgression} · failed=${sus.totalFailedInferences}${sus.stoppedEarlyReason?.let { " · $it" } ?: ""}",
                     forceVertical = true
                 )
             }

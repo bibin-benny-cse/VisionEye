@@ -3,9 +3,13 @@ package com.bibin.visioneye.ai.benchmark
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.bibin.visioneye.ai.BackendExecutionStatus
+import com.bibin.visioneye.ai.BackendInitializationState
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.DetectorState
 import com.bibin.visioneye.ai.DetectorTimedResult
+import com.bibin.visioneye.ai.ExperimentalGpuDetectorSession
+import com.bibin.visioneye.ai.InferenceBackend
 import com.bibin.visioneye.ai.ObjectDetector
 import com.bibin.visioneye.ai.TensorEquivalenceResult
 import com.bibin.visioneye.ai.TensorPackingStrategy
@@ -41,7 +45,12 @@ enum class BenchmarkKind(val displayName: String) {
     SAME_FRAME_AB_VERIFICATION("Same-Frame Live A/B Verification"),
     LIVE_CAMERA("Live Camera Benchmark"),
     LIVE_THREAD_COMPARISON("Live 2T vs 4T Comparison"),
-    SUSTAINED_THERMAL("Sustained Thermal Benchmark")
+    SUSTAINED_THERMAL("Sustained Thermal Benchmark"),
+    GPU_COMPATIBILITY_CHECK("GPU Compatibility Check"),
+    CONTROLLED_CPU_VS_GPU("Controlled CPU vs GPU Comparison"),
+    SAME_FRAME_CPU_VS_GPU("Same-Frame CPU vs GPU Verification"),
+    LIVE_CPU_VS_GPU("Live Phone-Camera CPU vs GPU Comparison"),
+    SUSTAINED_GPU_THERMAL("Sustained Experimental GPU Benchmark")
 }
 
 enum class SchedulerBenchmarkMode(
@@ -167,6 +176,12 @@ data class BenchmarkUiState(
     val liveThreadComparison: LiveThreadComparisonSummary? = null,
     val sustainedEarlyWindow: SustainedWindowSummary? = null,
     val sustainedLateWindow: SustainedWindowSummary? = null,
+    val backendStatus: BackendExecutionStatus = BackendExecutionStatus(),
+    val backendComparisonRepeats: Int = 1,
+    val controlledBackendComparison: ControlledBackendComparisonSummary? = null,
+    val sameFrameBackendVerification: SameFrameBackendVerificationResult? = null,
+    val liveBackendComparison: LiveBackendComparisonSummary? = null,
+    val sustainedGpuSummary: SustainedGpuBenchmarkSummary? = null,
     val lastCompletedReportText: String? = null
 ) {
     val isRunning: Boolean
@@ -202,22 +217,175 @@ class InferenceBenchmarkCoordinator(
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
         }
-    }
+    },
+    private val gpuSessionFactory: (() -> ExperimentalGpuDetectorSession)? = null
 ) {
     private val lock = Any()
     private val cancelRequested = AtomicBoolean(false)
     private val isBenchmarkRunning = AtomicBoolean(false)
     private val activeSampleListener = AtomicReference<((LiveInferenceSample) -> Unit)?>(null)
+    private val gpuSessionRef = AtomicReference<ExperimentalGpuDetectorSession?>(null)
 
     private val defaultThreadOptions = computeAvailableThreadOptions(availableProcessorsProvider())
     private val _state = MutableStateFlow(
         BenchmarkUiState(
             detectorMetadata = objectDetector.runtimeMetadata(),
             availableThreadOptions = defaultThreadOptions,
-            selectedCandidateThreads = defaultThreadOptions.toSet()
+            selectedCandidateThreads = defaultThreadOptions.toSet(),
+            backendStatus = BackendExecutionStatus(
+                requestedBackend = InferenceBackend.CPU,
+                activeBackend = InferenceBackend.CPU,
+                initState = BackendInitializationState.READY,
+                cpuThreadCount = objectDetector.config.numThreads
+            )
         )
     )
     val state: StateFlow<BenchmarkUiState> = _state.asStateFlow()
+
+    internal interface HostBridge {
+        val objectDetector: ObjectDetector
+        val yoloAnalyzer: YoloFrameAnalyzer
+        val frameDispatcher: FrameAnalysisDispatcher
+        fun obtainGpuSession(): ExperimentalGpuDetectorSession?
+        fun isLiveCameraReady(): Boolean
+        fun liveCameraSourceLabel(): String
+        fun elapsedMs(): Long
+        fun isCancelled(): Boolean
+        fun captureThermal(): DeviceThermalSnapshot?
+        fun createFixtureBitmap(): Bitmap
+        fun requestSingleFrame(callback: (Result<CapturedInMemoryFrame>) -> Unit)
+        fun updateProgress(
+            state: BenchmarkLifecycleState,
+            kind: BenchmarkKind,
+            fraction: Float,
+            label: String,
+            message: String,
+            startThermal: DeviceThermalSnapshot? = null
+        )
+        fun executeLiveWindow(
+            kind: BenchmarkKind,
+            warmupSeconds: Int,
+            measuredSeconds: Int,
+            schedulerMode: SchedulerBenchmarkMode,
+            startThermal: DeviceThermalSnapshot?,
+            progressOffset: Float,
+            progressScale: Float,
+            labelPrefix: String,
+            earlyStopReasonProvider: ((Long, DeviceThermalSnapshot?) -> String?)? = null
+        ): LiveWindowResult
+        fun finalizeRun(
+            kind: BenchmarkKind,
+            outcome: TerminalOutcome,
+            errorMessage: String?,
+            statusMessage: String,
+            progressLabel: String,
+            progressFraction: Float,
+            stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
+            restoreThreads: Boolean,
+            productionThreads: Int,
+            restoreScheduler: Boolean,
+            originalTargetFps: Double,
+            releaseExclusiveGate: Boolean,
+            closeGpuSession: Boolean,
+            ownedBitmap: Bitmap?
+        )
+    }
+
+    private val gpuRunner by lazy {
+        GpuBackendBenchmarkRunner(
+            object : HostBridge {
+                override val objectDetector: ObjectDetector get() = this@InferenceBenchmarkCoordinator.objectDetector
+                override val yoloAnalyzer: YoloFrameAnalyzer get() = this@InferenceBenchmarkCoordinator.yoloAnalyzer
+                override val frameDispatcher: FrameAnalysisDispatcher get() = this@InferenceBenchmarkCoordinator.frameDispatcher
+                override fun obtainGpuSession(): ExperimentalGpuDetectorSession? {
+                    val existing = gpuSessionRef.get()
+                    if (existing != null) return existing
+                    val created = gpuSessionFactory?.invoke() ?: return null
+                    return if (gpuSessionRef.compareAndSet(null, created)) {
+                        created
+                    } else {
+                        created.shutdown()
+                        gpuSessionRef.get()
+                    }
+                }
+                override fun isLiveCameraReady(): Boolean = this@InferenceBenchmarkCoordinator.isLiveCameraReady()
+                override fun liveCameraSourceLabel(): String = liveCameraSourceLabelProvider()
+                override fun elapsedMs(): Long = elapsedTimeProvider()
+                override fun isCancelled(): Boolean = cancelRequested.get()
+                override fun captureThermal(): DeviceThermalSnapshot? =
+                    runCatching { thermalProvider.captureSnapshot() }.getOrNull()
+                override fun createFixtureBitmap(): Bitmap = bitmapFactory()
+                override fun requestSingleFrame(callback: (Result<CapturedInMemoryFrame>) -> Unit) {
+                    val capturer = singleFrameCapturer ?: { cb -> frameDispatcher.requestSingleFrameCapture(cb) }
+                    capturer(callback)
+                }
+                override fun updateProgress(
+                    state: BenchmarkLifecycleState,
+                    kind: BenchmarkKind,
+                    fraction: Float,
+                    label: String,
+                    message: String,
+                    startThermal: DeviceThermalSnapshot?
+                ) {
+                    this@InferenceBenchmarkCoordinator.updateProgress(state, kind, fraction, label, message, startThermal)
+                }
+                override fun executeLiveWindow(
+                    kind: BenchmarkKind,
+                    warmupSeconds: Int,
+                    measuredSeconds: Int,
+                    schedulerMode: SchedulerBenchmarkMode,
+                    startThermal: DeviceThermalSnapshot?,
+                    progressOffset: Float,
+                    progressScale: Float,
+                    labelPrefix: String,
+                    earlyStopReasonProvider: ((Long, DeviceThermalSnapshot?) -> String?)?
+                ): LiveWindowResult = executeLiveWindowMeasurement(
+                    kind = kind,
+                    warmupSeconds = warmupSeconds,
+                    measuredSeconds = measuredSeconds,
+                    schedulerMode = schedulerMode,
+                    startThermal = startThermal,
+                    progressOffset = progressOffset,
+                    progressScale = progressScale,
+                    labelPrefix = labelPrefix,
+                    earlyStopReasonProvider = earlyStopReasonProvider
+                )
+                override fun finalizeRun(
+                    kind: BenchmarkKind,
+                    outcome: TerminalOutcome,
+                    errorMessage: String?,
+                    statusMessage: String,
+                    progressLabel: String,
+                    progressFraction: Float,
+                    stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
+                    restoreThreads: Boolean,
+                    productionThreads: Int,
+                    restoreScheduler: Boolean,
+                    originalTargetFps: Double,
+                    releaseExclusiveGate: Boolean,
+                    closeGpuSession: Boolean,
+                    ownedBitmap: Bitmap?
+                ) {
+                    finalizeBenchmarkRun(
+                        kind = kind,
+                        outcome = outcome,
+                        errorMessage = errorMessage,
+                        statusMessage = statusMessage,
+                        progressLabel = progressLabel,
+                        progressFraction = progressFraction,
+                        stateMutator = stateMutator,
+                        restoreThreads = restoreThreads,
+                        productionThreads = productionThreads,
+                        restoreScheduler = restoreScheduler,
+                        originalTargetFps = originalTargetFps,
+                        releaseExclusiveGate = releaseExclusiveGate,
+                        closeGpuSession = closeGpuSession,
+                        ownedBitmap = ownedBitmap
+                    )
+                }
+            }
+        )
+    }
 
     fun refreshMetadataAndTelemetry() {
         val thermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
@@ -281,6 +449,15 @@ class InferenceBenchmarkCoordinator(
             val current = _state.value
             if (current.isRunning) return
             _state.value = current.copy(liveComparisonRepeats = normalized)
+        }
+    }
+
+    fun setBackendComparisonRepeats(repeats: Int) {
+        val normalized = repeats.coerceIn(1, 2)
+        synchronized(lock) {
+            val current = _state.value
+            if (current.isRunning) return
+            _state.value = current.copy(backendComparisonRepeats = normalized)
         }
     }
 
@@ -490,14 +667,139 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
+    fun checkGpuCompatibility(): Boolean {
+        val started = tryBeginBenchmark { current ->
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.GPU_COMPATIBILITY_CHECK,
+                progressFraction = 0f,
+                progressLabel = "Checking GPU compatibility...",
+                statusMessage = "Querying TFLite GPU CompatibilityList",
+                errorMessage = null
+            )
+        }
+        if (!started) return false
+        benchmarkExecutor.execute { gpuRunner.runCompatibilityCheck() }
+        return true
+    }
+
+    fun startControlledBackendComparison(
+        warmupIterations: Int = DEFAULT_CONTROLLED_WARMUP,
+        measuredIterations: Int = DEFAULT_CONTROLLED_MEASURED,
+        repeatsPerBackend: Int? = null
+    ): Boolean {
+        var repeats = 1
+        val started = tryBeginBenchmark { current ->
+            repeats = (repeatsPerBackend ?: current.backendComparisonRepeats).coerceIn(1, 2)
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.CONTROLLED_CPU_VS_GPU,
+                progressFraction = 0f,
+                progressLabel = "Preparing controlled CPU vs GPU...",
+                statusMessage = "Initializing CPU 4T vs experimental GPU (${repeats}x)",
+                errorMessage = null,
+                controlledBackendComparison = null
+            )
+        }
+        if (!started) return false
+        benchmarkExecutor.execute {
+            gpuRunner.runControlledComparison(
+                warmupIterations = warmupIterations.coerceAtLeast(0),
+                measuredIterations = measuredIterations.coerceAtLeast(1),
+                repeatsPerBackend = repeats
+            )
+        }
+        return true
+    }
+
+    fun startSameFrameBackendVerification(): Boolean {
+        val started = tryBeginBenchmark { current ->
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.SAME_FRAME_CPU_VS_GPU,
+                progressFraction = 0f,
+                progressLabel = "Waiting for 1 live camera frame...",
+                statusMessage = "Capturing single in-memory frame for CPU vs GPU verification",
+                errorMessage = null,
+                sameFrameBackendVerification = null
+            )
+        }
+        if (!started) return false
+        benchmarkExecutor.execute { gpuRunner.runSameFrameVerification() }
+        return true
+    }
+
+    fun startLiveBackendComparison(
+        warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
+        measuredSeconds: Int = DEFAULT_LIVE_MEASURED_SECONDS,
+        repeatsPerBackend: Int? = null
+    ): Boolean {
+        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
+        var repeats = 1
+        val started = tryBeginBenchmark { current ->
+            schedMode = current.schedulerMode
+            repeats = (repeatsPerBackend ?: current.backendComparisonRepeats).coerceIn(1, 2)
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.LIVE_CPU_VS_GPU,
+                progressFraction = 0f,
+                progressLabel = "Preparing live CPU vs GPU comparison...",
+                statusMessage = "Preparing live CPU 4T vs experimental GPU (${repeats}x, ${schedMode.displayName})",
+                errorMessage = null,
+                liveBackendComparison = null
+            )
+        }
+        if (!started) return false
+        benchmarkExecutor.execute {
+            gpuRunner.runLiveComparison(
+                warmupSeconds = warmupSeconds.coerceAtLeast(0),
+                measuredSeconds = measuredSeconds.coerceAtLeast(1),
+                schedulerMode = schedMode,
+                repeatsPerBackend = repeats
+            )
+        }
+        return true
+    }
+
+    fun startSustainedGpuBenchmark(
+        warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
+        measuredSeconds: Int? = null
+    ): Boolean {
+        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
+        var durationSec = 300
+        val started = tryBeginBenchmark { current ->
+            schedMode = current.schedulerMode
+            durationSec = (measuredSeconds ?: current.sustainedDurationSeconds).coerceAtLeast(2)
+            current.copy(
+                lifecycleState = BenchmarkLifecycleState.PREPARING,
+                activeKind = BenchmarkKind.SUSTAINED_GPU_THERMAL,
+                progressFraction = 0f,
+                progressLabel = "Preparing sustained GPU benchmark...",
+                statusMessage = "Preparing sustained ${durationSec}s experimental GPU run (${schedMode.displayName})",
+                errorMessage = null,
+                sustainedGpuSummary = null
+            )
+        }
+        if (!started) return false
+        benchmarkExecutor.execute {
+            gpuRunner.runSustainedGpu(
+                warmupSeconds = warmupSeconds.coerceAtLeast(0),
+                measuredSeconds = durationSec,
+                schedulerMode = schedMode
+            )
+        }
+        return true
+    }
+
     fun shutdown() {
         cancelBenchmark("Benchmark coordinator shutting down")
+        gpuSessionRef.getAndSet(null)?.shutdown()
         if (!benchmarkExecutor.isShutdown) {
             benchmarkExecutor.shutdownNow()
         }
     }
 
-    private enum class TerminalOutcome {
+    internal enum class TerminalOutcome {
         COMPLETED,
         CANCELLED,
         ERROR
@@ -1247,11 +1549,12 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
-    private data class LiveWindowResult(
+    internal data class LiveWindowResult(
         val liveSummary: LiveWindowBenchmarkSummary,
         val earlySummary: SustainedWindowSummary? = null,
         val lateSummary: SustainedWindowSummary? = null,
-        val cancelled: Boolean = false
+        val cancelled: Boolean = false,
+        val stoppedEarlyReason: String? = null
     )
 
     private fun executeLiveWindowMeasurement(
@@ -1262,16 +1565,18 @@ class InferenceBenchmarkCoordinator(
         startThermal: DeviceThermalSnapshot?,
         progressOffset: Float,
         progressScale: Float,
-        labelPrefix: String
+        labelPrefix: String,
+        earlyStopReasonProvider: ((Long, DeviceThermalSnapshot?) -> String?)? = null
     ): LiveWindowResult {
         val warmupMs = warmupSeconds * 1000L
         val measureMs = measuredSeconds * 1000L
-        val earlyWindowDurationMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+        val isSustainedKind = kind == BenchmarkKind.SUSTAINED_THERMAL || kind == BenchmarkKind.SUSTAINED_GPU_THERMAL
+        val earlyWindowDurationMs = if (isSustainedKind) {
             minOf(60_000L, measureMs / 2L).coerceAtLeast(1_000L)
         } else {
             0L
         }
-        val lateWindowStartOffsetMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+        val lateWindowStartOffsetMs = if (isSustainedKind) {
             (measureMs - earlyWindowDurationMs).coerceAtLeast(earlyWindowDurationMs)
         } else {
             measureMs
@@ -1303,7 +1608,7 @@ class InferenceBenchmarkCoordinator(
                         completedCount++
                         mainAccumulator.recordStages(sample.stageTimings)
                         mainAccumulator.recordFreshness(sample.freshnessMetrics)
-                        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+                        if (isSustainedKind) {
                             val offsetMs = (sample.completedElapsedMs - measureStartElapsed).coerceAtLeast(0L)
                             if (offsetMs < earlyWindowDurationMs) {
                                 earlyCount++
@@ -1325,6 +1630,7 @@ class InferenceBenchmarkCoordinator(
         val startElapsed = elapsedTimeProvider()
         var lastThermalPollElapsed = startElapsed
         var earlyEndThermal: DeviceThermalSnapshot? = null
+        var stoppedEarlyReason: String? = null
         var measureStartDiag = if (!isWarmup) frameDispatcher.diagnostics.value else null
         if (!isWarmup) {
             measureStartElapsed = startElapsed
@@ -1375,6 +1681,16 @@ class InferenceBenchmarkCoordinator(
                     break
                 }
 
+                if (earlyStopReasonProvider != null && !isWarmup) {
+                    val currentFails = synchronized(windowLock) { failedCount }
+                    val latestThermal = synchronized(lock) { _state.value.latestThermalSnapshot }
+                    val earlyReason = earlyStopReasonProvider(currentFails, latestThermal)
+                    if (earlyReason != null) {
+                        stoppedEarlyReason = earlyReason
+                        break
+                    }
+                }
+
                 if (now - lastThermalPollElapsed >= THERMAL_POLL_INTERVAL_MS) {
                     lastThermalPollElapsed = now
                     val thermalNow = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
@@ -1388,7 +1704,7 @@ class InferenceBenchmarkCoordinator(
                     }
                 }
 
-                if (kind == BenchmarkKind.SUSTAINED_THERMAL &&
+                if (isSustainedKind &&
                     !isWarmup &&
                     earlyEndThermal == null &&
                     (now - measureStartElapsed) >= earlyWindowDurationMs
@@ -1492,7 +1808,7 @@ class InferenceBenchmarkCoordinator(
 
         var earlySummary: SustainedWindowSummary? = null
         var lateSummary: SustainedWindowSummary? = null
-        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
+        if (isSustainedKind) {
             val earlySec = (earlyWindowDurationMs / 1000.0).coerceAtLeast(1.0)
             val earlyStages = earlyAccumulator.toStageSnapshots()
             val lateStages = lateAccumulator.toStageSnapshots()
@@ -1519,7 +1835,8 @@ class InferenceBenchmarkCoordinator(
         return LiveWindowResult(
             liveSummary = liveSummary,
             earlySummary = earlySummary,
-            lateSummary = lateSummary
+            lateSummary = lateSummary,
+            stoppedEarlyReason = stoppedEarlyReason
         )
     }
 
@@ -1536,6 +1853,7 @@ class InferenceBenchmarkCoordinator(
         restoreScheduler: Boolean,
         originalTargetFps: Double,
         releaseExclusiveGate: Boolean,
+        closeGpuSession: Boolean = false,
         ownedBitmap: Bitmap?
     ) {
         synchronized(lock) {
@@ -1553,6 +1871,28 @@ class InferenceBenchmarkCoordinator(
 
         val restorationFailures = mutableListOf<String>()
 
+        if (closeGpuSession) {
+            val needGate = !releaseExclusiveGate && yoloAnalyzer.activeExperimentalBackend() != null
+            var gateHeld = false
+            if (needGate) {
+                gateHeld = yoloAnalyzer.beginExclusiveDetectorBenchmark()
+                if (!gateHeld) {
+                    restorationFailures += "Timed out draining live GPU pass before restoration"
+                }
+            }
+            yoloAnalyzer.setExperimentalBackendSession(null)
+            val session = gpuSessionRef.get()
+            if (session != null) {
+                val closeResult = runCatching { session.closeSession() }
+                if (closeResult.isFailure || closeResult.getOrNull() != true) {
+                    restorationFailures += "Experimental GPU session close failed or timed out"
+                }
+            }
+            if (gateHeld) {
+                runCatching { yoloAnalyzer.endExclusiveDetectorBenchmark() }
+            }
+        }
+
         if (restoreScheduler) {
             val schedAttempt = runCatching {
                 frameDispatcher.scheduler.targetFps = originalTargetFps
@@ -1564,9 +1904,18 @@ class InferenceBenchmarkCoordinator(
             }
         }
 
-        if (restoreThreads) {
+        if (restoreThreads || (closeGpuSession && objectDetector.state.value !is DetectorState.Ready)) {
+            if (objectDetector.state.value is DetectorState.InferenceError) {
+                runCatching { objectDetector.recoverFromTransientError() }
+            }
             val threadAttempt = runCatching {
-                objectDetector.reconfigureThreadCount(productionThreads)
+                if (objectDetector.activeThreadCount() != productionThreads ||
+                    objectDetector.state.value !is DetectorState.Ready
+                ) {
+                    objectDetector.reconfigureThreadCount(productionThreads)
+                } else {
+                    true
+                }
             }
             if (threadAttempt.isFailure) {
                 restorationFailures += "Interpreter thread restoration threw: ${threadAttempt.exceptionOrNull()?.localizedMessage ?: "error"}"
@@ -1593,9 +1942,21 @@ class InferenceBenchmarkCoordinator(
         val restoredMeta = runCatching { objectDetector.runtimeMetadata() }.getOrNull()
 
         synchronized(lock) {
-            val base = stateMutator(_state.value).copy(
+            val base0 = stateMutator(_state.value)
+            val ensuredBackendStatus = if (closeGpuSession) {
+                base0.backendStatus.copy(
+                    requestedBackend = InferenceBackend.CPU,
+                    activeBackend = InferenceBackend.CPU,
+                    initState = if (restorationFailures.isEmpty()) BackendInitializationState.READY else BackendInitializationState.FAILED,
+                    cpuThreadCount = objectDetector.activeThreadCount()
+                )
+            } else {
+                base0.backendStatus
+            }
+            val base = base0.copy(
                 activeKind = kind,
-                detectorMetadata = restoredMeta ?: _state.value.detectorMetadata
+                detectorMetadata = restoredMeta ?: _state.value.detectorMetadata,
+                backendStatus = ensuredBackendStatus
             )
             val finalState = if (restorationFailures.isNotEmpty()) {
                 val combinedErr = listOfNotNull(
@@ -1842,6 +2203,8 @@ class InferenceBenchmarkCoordinator(
                     "batteryTempC=${late.thermalSnapshot?.batteryTempCelsius?.let { fmt1(it.toDouble()) } ?: "Unavailable"}"
             )
         }
+        appendLine()
+        append(BackendComparisonHelper.formatBackendReportSection(snapshot))
     }
 
     private fun StringBuilder.appendLiveSummaryLines(live: LiveWindowBenchmarkSummary) {
