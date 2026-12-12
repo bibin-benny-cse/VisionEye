@@ -11,3 +11,9 @@
 }
 -dontwarn com.jiangdg.**
 -dontwarn com.serenegiant.**
+
+# Preserve TensorFlow Lite GPU delegate JNI & reflection classes when R8 is enabled
+-keep class org.tensorflow.lite.gpu.** { *; }
+-keepclassmembers class org.tensorflow.lite.gpu.** {
+    native <methods>;
+}

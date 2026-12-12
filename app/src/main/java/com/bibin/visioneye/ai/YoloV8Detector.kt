@@ -8,14 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.tensorflow.lite.Interpreter
-import java.io.BufferedReader
-import java.io.FileInputStream
 import java.io.IOException
-import java.io.InputStreamReader
 import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import kotlin.math.max
-import kotlin.math.min
+import java.nio.ByteOrder
 
 /**
  * Concrete on-device YOLOv8n object detector using the TensorFlow Lite runtime.
@@ -273,12 +268,19 @@ class YoloV8Detector(
 
             // 4. Decode output tensor into candidate detections
             val decodeStartNs = System.nanoTime()
-            val candidates = decodeYoloOutput(outputArray[0], transform)
+            val candidates = YoloOutputDecoder.decodeYoloOutput(
+                output = outputArray[0],
+                isChannelsFirst = isChannelsFirst,
+                outputDim1 = outputDim1,
+                outputDim2 = outputDim2,
+                transform = transform,
+                config = config
+            )
             val decodeNs = (System.nanoTime() - decodeStartNs).coerceAtLeast(0L)
 
             // 5. Non-Maximum Suppression (NMS)
             val nmsStartNs = System.nanoTime()
-            val nmsDetections = applyNms(candidates, config.iouThreshold, config.maxDetections)
+            val nmsDetections = YoloOutputDecoder.applyNms(candidates, _labels, config)
             val nmsNs = (System.nanoTime() - nmsStartNs).coerceAtLeast(0L)
 
             val detectorTotalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
@@ -328,191 +330,146 @@ class YoloV8Detector(
         ImagePreprocessor.compareTensorBuffers(refBuffer, optBuffer)
     }
 
-    private data class CandidateBox(
-        val classId: Int,
-        val confidence: Float,
-        val box: BoundingBox
-    )
-
-    private fun decodeYoloOutput(
-        output: Array<FloatArray>,
-        transform: LetterboxTransform
-    ): List<CandidateBox> {
-        val candidates = mutableListOf<CandidateBox>()
-
-        if (isChannelsFirst) {
-            // Shape: [84, 8400] -> rows are [cx, cy, w, h, class0...class79]
-            val numBoxes = outputDim2
-            val numClasses = outputDim1 - 4
-
-            for (b in 0 until numBoxes) {
-                var maxScore = 0f
-                var maxClassId = -1
-
-                for (c in 0 until numClasses) {
-                    val score = output[4 + c][b]
-                    if (score > maxScore) {
-                        maxScore = score
-                        maxClassId = c
-                    }
-                }
-
-                if (maxScore >= config.confidenceThreshold) {
-                    var cx = output[0][b]
-                    var cy = output[1][b]
-                    var w = output[2][b]
-                    var h = output[3][b]
-
-                    // Some exports provide normalized [0..1] coordinates; convert to pixel if needed
-                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
-                        cx *= config.inputWidth
-                        cy *= config.inputHeight
-                        w *= config.inputWidth
-                        h *= config.inputHeight
-                    }
-
-                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
-                    candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
-                }
-            }
-        } else {
-            // Shape: [8400, 84] -> rows are box anchors, columns are [cx, cy, w, h, class0...class79]
-            val numBoxes = outputDim1
-            val numClasses = outputDim2 - 4
-
-            for (b in 0 until numBoxes) {
-                var maxScore = 0f
-                var maxClassId = -1
-
-                for (c in 0 until numClasses) {
-                    val score = output[b][4 + c]
-                    if (score > maxScore) {
-                        maxScore = score
-                        maxClassId = c
-                    }
-                }
-
-                if (maxScore >= config.confidenceThreshold) {
-                    var cx = output[b][0]
-                    var cy = output[b][1]
-                    var w = output[b][2]
-                    var h = output[b][3]
-
-                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
-                        cx *= config.inputWidth
-                        cy *= config.inputHeight
-                        w *= config.inputWidth
-                        h *= config.inputHeight
-                    }
-
-                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
-                    candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
-                }
-            }
+    override fun detectForVerification(
+        bitmap: Bitmap,
+        orientationDegrees: Int
+    ): BackendInferenceOutcome = synchronized(inferenceLock) {
+        val currentInterpreter = interpreter
+        if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
+            return BackendInferenceOutcome(
+                backend = InferenceBackend.CPU,
+                success = false,
+                timedResult = DetectorTimedResult(detections = emptyList()),
+                failureCategory = GpuFailureCategory.INTERPRETER_INIT_FAILED,
+                errorMessage = _state.value.diagnosticDetails ?: _state.value.userStatusMessage
+            )
+        }
+        if (bitmap.isRecycled) {
+            return BackendInferenceOutcome(
+                backend = InferenceBackend.CPU,
+                success = false,
+                timedResult = DetectorTimedResult(detections = emptyList()),
+                failureCategory = GpuFailureCategory.INFERENCE_FAILED,
+                errorMessage = "Captured bitmap is recycled"
+            )
         }
 
-        return candidates
-    }
+        val detectorStartNs = System.nanoTime()
+        return try {
+            val rotStartNs = System.nanoTime()
+            val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
+            val (letterboxedBitmap, transform) = ImagePreprocessor.letterbox(
+                uprightBitmap = uprightBitmap,
+                targetWidth = config.inputWidth,
+                targetHeight = config.inputHeight
+            )
+            val rotationPreprocessNs = (System.nanoTime() - rotStartNs).coerceAtLeast(0L)
 
-    private fun applyNms(
-        candidates: List<CandidateBox>,
-        iouThreshold: Float,
-        maxDetections: Int
-    ): List<Detection> {
-        if (candidates.isEmpty()) return emptyList()
+            tensorScratchBuffers.resetLastTimings()
+            val tensorPrepStartNs = System.nanoTime()
+            val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
+                bitmap = letterboxedBitmap,
+                layout = config.inputLayout,
+                strategy = TensorPackingStrategy.OPTIMIZED_BULK,
+                scratchBuffers = tensorScratchBuffers
+            )
+            val outputPrepStartNs = System.nanoTime()
+            val outputArray = ensureOutputArrayLocked()
+            val outputPrepEndNs = System.nanoTime()
+            val outputBufferPrepNs = (outputPrepEndNs - outputPrepStartNs).coerceAtLeast(0L)
+            val tensorPrepNs = (outputPrepEndNs - tensorPrepStartNs).coerceAtLeast(0L)
 
-        // Sort descending by confidence score
-        val sorted = candidates.sortedByDescending { it.confidence }
-        val selected = mutableListOf<CandidateBox>()
+            // Snapshot input buffer before interpreter run for exact cross-backend input equivalence
+            val dupIn = inputBuffer.duplicate().order(inputBuffer.order())
+            val inputSnapshot = ByteBuffer.allocateDirect(dupIn.remaining()).order(ByteOrder.nativeOrder())
+            inputSnapshot.put(dupIn)
+            inputSnapshot.flip()
 
-        for (candidate in sorted) {
-            if (selected.size >= maxDetections) break
+            val interpStartNs = System.nanoTime()
+            currentInterpreter.run(inputBuffer, outputArray)
+            val interpreterNs = (System.nanoTime() - interpStartNs).coerceAtLeast(0L)
 
-            var shouldSelect = true
-            for (chosen in selected) {
-                // Class-specific NMS
-                if (chosen.classId == candidate.classId) {
-                    val iou = calculateIoU(chosen.box, candidate.box)
-                    if (iou >= iouThreshold) {
-                        shouldSelect = false
-                        break
-                    }
-                }
+            val outputCheck = YoloOutputDecoder.validateOutputTensor(outputArray, outputDim1, outputDim2)
+            val rawFlat = YoloOutputDecoder.flattenOutputTensor(outputArray)
+
+            if (!outputCheck.isValid) {
+                return BackendInferenceOutcome(
+                    backend = InferenceBackend.CPU,
+                    success = false,
+                    timedResult = DetectorTimedResult(
+                        detections = emptyList(),
+                        rotationPreprocessNs = rotationPreprocessNs,
+                        tensorPrepNs = tensorPrepNs,
+                        interpreterNs = interpreterNs,
+                        detectorTotalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
+                    ),
+                    failureCategory = outputCheck.failureCategory,
+                    errorMessage = outputCheck.failureReason,
+                    inputBufferSnapshot = inputSnapshot,
+                    outputShape = outputShape.toList(),
+                    rawOutputValues = rawFlat,
+                    nonFiniteOutputCount = outputCheck.nonFiniteCount
+                )
             }
 
-            if (shouldSelect) {
-                selected.add(candidate)
-            }
-        }
+            val decodeStartNs = System.nanoTime()
+            val candidates = YoloOutputDecoder.decodeYoloOutput(
+                output = outputArray[0],
+                isChannelsFirst = isChannelsFirst,
+                outputDim1 = outputDim1,
+                outputDim2 = outputDim2,
+                transform = transform,
+                config = config
+            )
+            val decodeNs = (System.nanoTime() - decodeStartNs).coerceAtLeast(0L)
 
-        val now = System.currentTimeMillis()
-        return selected.map { box ->
-            Detection(
-                classId = box.classId,
-                label = _labels.getOrElse(box.classId) { "class_${box.classId}" },
-                confidence = box.confidence,
-                boundingBox = box.box,
-                position = HorizontalPosition.fromNormalizedX(
-                    normalizedX = box.box.centerX,
-                    leftBoundary = config.positionLeftBoundary,
-                    rightBoundary = config.positionRightBoundary
+            val nmsStartNs = System.nanoTime()
+            val nmsDetections = YoloOutputDecoder.applyNms(candidates, _labels, config)
+            val nmsNs = (System.nanoTime() - nmsStartNs).coerceAtLeast(0L)
+            val detectorTotalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
+
+            BackendInferenceOutcome(
+                backend = InferenceBackend.CPU,
+                success = true,
+                timedResult = DetectorTimedResult(
+                    detections = nmsDetections,
+                    rotationPreprocessNs = rotationPreprocessNs,
+                    tensorPrepNs = tensorPrepNs,
+                    pixelExtractionNs = tensorScratchBuffers.lastPixelExtractionNs,
+                    rgbNormalizeAndPackNs = tensorScratchBuffers.lastRgbNormalizeAndPackNs,
+                    bulkBufferTransferNs = tensorScratchBuffers.lastBulkBufferTransferNs,
+                    outputBufferPrepNs = outputBufferPrepNs,
+                    interpreterNs = interpreterNs,
+                    decodeNs = decodeNs,
+                    nmsNs = nmsNs,
+                    detectorTotalNs = detectorTotalNs
                 ),
-                timestampMs = now
+                inputBufferSnapshot = inputSnapshot,
+                outputShape = outputShape.toList(),
+                rawOutputValues = rawFlat,
+                nonFiniteOutputCount = 0
+            )
+        } catch (e: Exception) {
+            BackendInferenceOutcome(
+                backend = InferenceBackend.CPU,
+                success = false,
+                timedResult = DetectorTimedResult(
+                    detections = emptyList(),
+                    detectorTotalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
+                ),
+                failureCategory = GpuFailureCategory.INFERENCE_FAILED,
+                errorMessage = e.localizedMessage ?: "CPU verification inference failed"
             )
         }
     }
 
-    private fun calculateIoU(a: BoundingBox, b: BoundingBox): Float {
-        val interLeft = max(a.left, b.left)
-        val interTop = max(a.top, b.top)
-        val interRight = min(a.right, b.right)
-        val interBottom = min(a.bottom, b.bottom)
-
-        val interWidth = max(0f, interRight - interLeft)
-        val interHeight = max(0f, interBottom - interTop)
-        val interArea = interWidth * interHeight
-
-        val areaA = (a.right - a.left) * (a.bottom - a.top)
-        val areaB = (b.right - b.left) * (b.bottom - b.top)
-        val unionArea = areaA + areaB - interArea
-
-        return if (unionArea > 0f) interArea / unionArea else 0f
-    }
-
     private fun loadModelFile(path: String): ByteBuffer {
-        val fileDescriptor = appContext.assets.openFd(path)
-        val inputStream = FileInputStream(fileDescriptor.fileDescriptor)
-        val fileChannel = inputStream.channel
-        val startOffset = fileDescriptor.startOffset
-        val declaredLength = fileDescriptor.declaredLength
-        modelAssetSizeBytes = declaredLength
-        return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength)
+        val (mapped, length) = YoloOutputDecoder.loadModelBuffer(appContext, path)
+        modelAssetSizeBytes = length
+        return mapped
     }
 
-    private fun loadLabels(): List<String> {
-        val loaded = mutableListOf<String>()
-        try {
-            appContext.assets.open(config.labelPath).use { stream ->
-                BufferedReader(InputStreamReader(stream)).use { reader ->
-                    var line = reader.readLine()
-                    while (line != null) {
-                        val trimmed = line.trim()
-                        if (trimmed.isNotEmpty()) {
-                            loaded.add(trimmed)
-                        }
-                        line = reader.readLine()
-                    }
-                }
-            }
-            if (loaded.isNotEmpty()) {
-                Log.d(TAG, "Loaded ${loaded.size} class labels from ${config.labelPath}")
-                return loaded
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not load labels from ${config.labelPath}, using default COCO 80 labels.")
-        }
-        return DEFAULT_COCO_LABELS
-    }
+    private fun loadLabels(): List<String> = YoloOutputDecoder.loadLabels(appContext, config.labelPath)
 
     override fun recoverFromTransientError() {
         synchronized(inferenceLock) {

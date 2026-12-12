@@ -188,6 +188,25 @@ interface ObjectDetector : AutoCloseable {
     ): TensorEquivalenceResult? = null
 
     /**
+     * Runs one-shot inference and captures input/raw-output tensor snapshots for developer
+     * cross-backend correctness verification. Never intended for continuous live frame loops.
+     */
+    fun detectForVerification(
+        bitmap: Bitmap,
+        orientationDegrees: Int = 0
+    ): BackendInferenceOutcome {
+        val timed = detectWithTimings(bitmap, orientationDegrees)
+        val failed = state.value is DetectorState.InferenceError || state.value !is DetectorState.Ready
+        return BackendInferenceOutcome(
+            backend = InferenceBackend.CPU,
+            success = !failed,
+            timedResult = timed,
+            failureCategory = if (failed) GpuFailureCategory.INFERENCE_FAILED else GpuFailureCategory.NONE,
+            errorMessage = if (failed) state.value.diagnosticDetails ?: state.value.userStatusMessage else null
+        )
+    }
+
+    /**
      * Returns the current capacity (in bytes) of detector-owned reusable scratch buffers.
      */
     fun estimatedScratchMemoryBytes(): Long = 0L
