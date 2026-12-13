@@ -82,7 +82,9 @@ data class DetectorRuntimeMetadata(
     val initializationDurationMs: Double? = null,
     val runtimeExecutionNote: String,
     val tensorPackingStrategy: String = "OPTIMIZED_BULK",
-    val scratchMemoryBytes: Long = 0L
+    val scratchMemoryBytes: Long = 0L,
+    val modelVariantId: String = "yolov8n_640_fp32",
+    val coordinateConvention: String = "AUTO"
 )
 
 /**

@@ -16,14 +16,12 @@ import kotlin.math.min
 data class OutputTensorValidationResult(
     val isValid: Boolean,
     val nonFiniteCount: Int = 0,
-    val failureCategory: GpuFailureCategory = GpuFailureCategory.NONE,
     val failureReason: String? = null
 )
 
 /**
  * Shared asset loading, output validation, YOLO tensor decoding, and class-aware NMS
- * utilities used identically by both CPU ([YoloV8Detector]) and experimental GPU
- * ([ExperimentalGpuDetectorSession]) backends.
+ * utilities used across YOLOv8n CPU model variants ([ObstacleModelVariant]).
  */
 internal object YoloOutputDecoder {
 
@@ -84,7 +82,6 @@ internal object YoloOutputDecoder {
         if (output.size != 1 || output[0].size != expectedDim1) {
             return OutputTensorValidationResult(
                 isValid = false,
-                failureCategory = GpuFailureCategory.INVALID_OUTPUT_SHAPE,
                 failureReason = "Invalid output outer dimensions: expected [1, $expectedDim1, $expectedDim2], " +
                     "got [${output.size}, ${output.firstOrNull()?.size ?: -1}, ...]"
             )
@@ -96,7 +93,6 @@ internal object YoloOutputDecoder {
             if (row.size != expectedDim2) {
                 return OutputTensorValidationResult(
                     isValid = false,
-                    failureCategory = GpuFailureCategory.INVALID_OUTPUT_SHAPE,
                     failureReason = "Invalid output inner row[$i] length: expected $expectedDim2, got ${row.size}"
                 )
             }
@@ -110,7 +106,6 @@ internal object YoloOutputDecoder {
             return OutputTensorValidationResult(
                 isValid = false,
                 nonFiniteCount = nonFinite,
-                failureCategory = GpuFailureCategory.NON_FINITE_OUTPUT,
                 failureReason = "Output tensor contains $nonFinite non-finite (NaN/Infinity) values"
             )
         }
@@ -118,20 +113,50 @@ internal object YoloOutputDecoder {
     }
 
     /**
-     * Flattens `[1, dim1, dim2]` output tensor into a contiguous [FloatArray] for one-shot
-     * single-frame numerical comparison. Not called during live inference loops.
+     * Determines whether YOLO box coordinates `(cx, cy, w, h)` in [output] are normalized `[0, 1]`
+     * or already in model input pixel space `[0, inputSize]`.
      */
-    fun flattenOutputTensor(output: Array<Array<FloatArray>>): FloatArray {
-        val matrix = output.firstOrNull() ?: return FloatArray(0)
-        val dim1 = matrix.size
-        val dim2 = matrix.firstOrNull()?.size ?: 0
-        val flat = FloatArray(dim1 * dim2)
-        var offset = 0
-        for (i in 0 until dim1) {
-            System.arraycopy(matrix[i], 0, flat, offset, dim2)
-            offset += dim2
+    internal fun shouldScaleNormalizedCoordinates(
+        output: Array<FloatArray>,
+        isChannelsFirst: Boolean,
+        numBoxes: Int,
+        config: DetectorConfig
+    ): Boolean {
+        if (config.inputWidth <= 10 || config.inputHeight <= 10) return false
+        return when (config.coordinateConvention) {
+            OutputCoordinateConvention.NORMALIZED_0_1 -> true
+            OutputCoordinateConvention.INPUT_PIXELS -> false
+            OutputCoordinateConvention.AUTO -> {
+                var maxAbsCoord = 0f
+                if (isChannelsFirst) {
+                    for (b in 0 until numBoxes) {
+                        val cx = output[0][b]
+                        val cy = output[1][b]
+                        val w = output[2][b]
+                        val h = output[3][b]
+                        if (cx.isFinite() && cy.isFinite() && w.isFinite() && h.isFinite()) {
+                            val localMax = max(max(cx, cy), max(w, h))
+                            if (localMax > maxAbsCoord) maxAbsCoord = localMax
+                            if (maxAbsCoord > 1.5f) return false
+                        }
+                    }
+                } else {
+                    for (b in 0 until numBoxes) {
+                        val row = output[b]
+                        val cx = row[0]
+                        val cy = row[1]
+                        val w = row[2]
+                        val h = row[3]
+                        if (cx.isFinite() && cy.isFinite() && w.isFinite() && h.isFinite()) {
+                            val localMax = max(max(cx, cy), max(w, h))
+                            if (localMax > maxAbsCoord) maxAbsCoord = localMax
+                            if (maxAbsCoord > 1.5f) return false
+                        }
+                    }
+                }
+                true
+            }
         }
-        return flat
     }
 
     fun decodeYoloOutput(
@@ -143,30 +168,33 @@ internal object YoloOutputDecoder {
         config: DetectorConfig
     ): List<CandidateBox> {
         val candidates = mutableListOf<CandidateBox>()
+        val numBoxes = if (isChannelsFirst) outputDim2 else outputDim1
+        val numClasses = (if (isChannelsFirst) outputDim1 else outputDim2) - 4
+        if (numBoxes <= 0 || numClasses <= 0) return candidates
+
+        val scaleNormalized = shouldScaleNormalizedCoordinates(output, isChannelsFirst, numBoxes, config)
 
         if (isChannelsFirst) {
-            val numBoxes = outputDim2
-            val numClasses = outputDim1 - 4
-
             for (b in 0 until numBoxes) {
                 var maxScore = 0f
                 var maxClassId = -1
 
                 for (c in 0 until numClasses) {
                     val score = output[4 + c][b]
-                    if (score > maxScore) {
+                    if (score.isFinite() && score > maxScore) {
                         maxScore = score
                         maxClassId = c
                     }
                 }
 
-                if (maxScore >= config.confidenceThreshold) {
+                if (maxClassId >= 0 && maxScore >= config.confidenceThreshold) {
                     var cx = output[0][b]
                     var cy = output[1][b]
                     var w = output[2][b]
                     var h = output[3][b]
+                    if (!cx.isFinite() || !cy.isFinite() || !w.isFinite() || !h.isFinite()) continue
 
-                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
+                    if (scaleNormalized) {
                         cx *= config.inputWidth
                         cy *= config.inputHeight
                         w *= config.inputWidth
@@ -178,28 +206,27 @@ internal object YoloOutputDecoder {
                 }
             }
         } else {
-            val numBoxes = outputDim1
-            val numClasses = outputDim2 - 4
-
             for (b in 0 until numBoxes) {
+                val row = output[b]
                 var maxScore = 0f
                 var maxClassId = -1
 
                 for (c in 0 until numClasses) {
-                    val score = output[b][4 + c]
-                    if (score > maxScore) {
+                    val score = row[4 + c]
+                    if (score.isFinite() && score > maxScore) {
                         maxScore = score
                         maxClassId = c
                     }
                 }
 
-                if (maxScore >= config.confidenceThreshold) {
-                    var cx = output[b][0]
-                    var cy = output[b][1]
-                    var w = output[b][2]
-                    var h = output[b][3]
+                if (maxClassId >= 0 && maxScore >= config.confidenceThreshold) {
+                    var cx = row[0]
+                    var cy = row[1]
+                    var w = row[2]
+                    var h = row[3]
+                    if (!cx.isFinite() || !cy.isFinite() || !w.isFinite() || !h.isFinite()) continue
 
-                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
+                    if (scaleNormalized) {
                         cx *= config.inputWidth
                         cy *= config.inputHeight
                         w *= config.inputWidth

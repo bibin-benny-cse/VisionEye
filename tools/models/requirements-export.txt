@@ -1,0 +1,15 @@
+# Reproducible YOLOv8n Float32 TFLite Export Dependencies (Linux x86_64 / macOS / Google Colab)
+# NOTE: Ultralytics TFLite/LiteRT export is not reliably supported natively on Windows 11.
+# Run inside an isolated venv outside the Android source tree (e.g. ~/.venvs/visioneye-export)
+# or in Google Colab (Ubuntu x86_64).
+#
+# Recommended compatibility pin set targeting TensorFlow Lite 2.16.1 runtime:
+ultralytics==8.3.50
+torch==2.5.1
+onnx==1.16.1
+onnxslim==0.1.39
+onnx2tf==1.26.3
+tensorflow==2.16.1
+tf-keras==2.16.1
+numpy==1.26.4
+pillow==10.4.0

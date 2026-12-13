@@ -49,7 +49,12 @@ data class DetectorConfig(
     val numThreads: Int = 4,
     val positionLeftBoundary: Float = 0.33f,
     val positionRightBoundary: Float = 0.67f,
-    val isDebugOverlayEnabled: Boolean = true
+    val isDebugOverlayEnabled: Boolean = true,
+    val modelVariant: ObstacleModelVariant = ObstacleModelVariant.YOLOV8N_640_FP32,
+    val acceptedInputLayouts: Set<TensorLayout> = setOf(inputLayout),
+    val expectedOutputFeatures: Int = 84,
+    val expectedOutputPredictions: Int? = null,
+    val coordinateConvention: OutputCoordinateConvention = OutputCoordinateConvention.AUTO
 ) {
     /**
      * Total number of elements in the flattened input tensor.

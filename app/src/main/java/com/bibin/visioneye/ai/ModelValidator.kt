@@ -29,7 +29,11 @@ data class ModelValidationReport(
     val outputShapes: List<IntArray> = emptyList(),
     val outputDataTypes: List<DataType> = emptyList(),
     val failureReason: String? = null,
-    val failureDetails: String? = null
+    val failureDetails: String? = null,
+    val resolvedInputLayout: TensorLayout? = null,
+    val isOutputChannelsFirst: Boolean? = null,
+    val outputNumFeatures: Int? = null,
+    val outputNumPredictions: Int? = null
 ) {
     /**
      * Formats a concise human-readable summary of model tensor structure.
@@ -142,22 +146,29 @@ object ModelValidator {
             )
         }
 
-        // 3. Verify input shape matches NCHW [1, 3, 640, 640]
-        val isExpectedNCHW = inShape[0] == config.batchSize &&
-                inShape[1] == config.inputChannels &&
-                inShape[2] == config.inputHeight &&
-                inShape[3] == config.inputWidth
+        // 3. Verify input shape matches expected dimensions and accepted tensor layout (NCHW or NHWC)
+        val isNCHW = inShape[0] == config.batchSize &&
+            inShape[1] == config.inputChannels &&
+            inShape[2] == config.inputHeight &&
+            inShape[3] == config.inputWidth
+        val isNHWC = inShape[0] == config.batchSize &&
+            inShape[1] == config.inputHeight &&
+            inShape[2] == config.inputWidth &&
+            inShape[3] == config.inputChannels
 
-        if (!isExpectedNCHW) {
-            val isNHWC = inShape[0] == config.batchSize &&
-                    inShape[1] == config.inputHeight &&
-                    inShape[2] == config.inputWidth &&
-                    inShape[3] == config.inputChannels
+        val matchedLayout: TensorLayout? = when {
+            isNCHW && TensorLayout.NCHW in config.acceptedInputLayouts -> TensorLayout.NCHW
+            isNHWC && TensorLayout.NHWC in config.acceptedInputLayouts -> TensorLayout.NHWC
+            else -> null
+        }
 
-            val failureMsg = if (isNHWC) {
+        if (matchedLayout == null) {
+            val failureMsg = if (isNHWC && TensorLayout.NHWC !in config.acceptedInputLayouts) {
                 "Input shape ${inShape.contentToString()} is NHWC (channels-last). Expected NCHW (channels-first) [1, ${config.inputChannels}, ${config.inputHeight}, ${config.inputWidth}]"
+            } else if (isNCHW && TensorLayout.NCHW !in config.acceptedInputLayouts) {
+                "Input shape ${inShape.contentToString()} is NCHW (channels-first). Expected NHWC (channels-last) [1, ${config.inputHeight}, ${config.inputWidth}, ${config.inputChannels}]"
             } else {
-                "Input shape ${inShape.contentToString()} does not match expected NCHW [1, ${config.inputChannels}, ${config.inputHeight}, ${config.inputWidth}]"
+                "Input shape ${inShape.contentToString()} does not match expected ${config.inputWidth}x${config.inputHeight} (${config.acceptedInputLayouts})"
             }
 
             return ModelValidationReport(
@@ -171,7 +182,7 @@ object ModelValidator {
                 outputShapes = outputShapes,
                 outputDataTypes = outputTypes,
                 failureReason = failureMsg,
-                failureDetails = "Model input must be NCHW with shape [1, ${config.inputChannels}, ${config.inputHeight}, ${config.inputWidth}]. Received ${inShape.contentToString()}."
+                failureDetails = "Model input must match ${config.acceptedInputLayouts} for ${config.inputWidth}x${config.inputHeight}. Received ${inShape.contentToString()}."
             )
         }
 
@@ -238,9 +249,40 @@ object ModelValidator {
             )
         }
 
-        // 7. Verify output shape matches raw YOLOv8n [1, 84, 8400]
-        val isExpectedOutput = outShape[0] == 1 && outShape[1] == 84 && outShape[2] == 8400
-        if (!isExpectedOutput) {
+        // 7. Verify output shape matches raw YOLO [1, features, predictions] or [1, predictions, features]
+        val expectedFeatures = config.expectedOutputFeatures
+        val dim1 = outShape[1]
+        val dim2 = outShape[2]
+        val isChannelsFirst: Boolean
+        val numPredictions: Int
+        when {
+            outShape[0] == config.batchSize && dim1 == expectedFeatures && dim2 > 0 && dim2 != expectedFeatures -> {
+                isChannelsFirst = true
+                numPredictions = dim2
+            }
+            outShape[0] == config.batchSize && dim2 == expectedFeatures && dim1 > 0 && dim1 != expectedFeatures -> {
+                isChannelsFirst = false
+                numPredictions = dim1
+            }
+            else -> {
+                return ModelValidationReport(
+                    isLoaded = true,
+                    isValid = false,
+                    statusCode = DetectorStatusCode.MODEL_SCHEMA_MISMATCH,
+                    inputTensorCount = inputCount,
+                    inputShapes = inputShapes,
+                    inputDataTypes = inputTypes,
+                    outputTensorCount = outputCount,
+                    outputShapes = outputShapes,
+                    outputDataTypes = outputTypes,
+                    failureReason = "Output shape ${outShape.contentToString()} does not match expected raw output [1, $expectedFeatures, N] or [1, N, $expectedFeatures]",
+                    failureDetails = "Expected $expectedFeatures features (4 coordinates + 80 class scores) with positive prediction count. Found ${outShape.contentToString()}."
+                )
+            }
+        }
+
+        val expectedPreds = config.expectedOutputPredictions
+        if (expectedPreds != null && numPredictions != expectedPreds) {
             return ModelValidationReport(
                 isLoaded = true,
                 isValid = false,
@@ -251,8 +293,8 @@ object ModelValidator {
                 outputTensorCount = outputCount,
                 outputShapes = outputShapes,
                 outputDataTypes = outputTypes,
-                failureReason = "Output shape ${outShape.contentToString()} does not match expected raw output [1, 84, 8400]",
-                failureDetails = "Expected 84 features (4 coordinates + 80 class scores) across 8400 anchors. Found ${outShape.contentToString()}."
+                failureReason = "Output prediction count $numPredictions does not match expected $expectedPreds in ${outShape.contentToString()}",
+                failureDetails = "Expected $expectedPreds anchors for ${config.inputWidth}x${config.inputHeight} model; found $numPredictions."
             )
         }
 
@@ -285,7 +327,11 @@ object ModelValidator {
             outputShapes = outputShapes,
             outputDataTypes = outputTypes,
             failureReason = null,
-            failureDetails = null
+            failureDetails = null,
+            resolvedInputLayout = matchedLayout,
+            isOutputChannelsFirst = isChannelsFirst,
+            outputNumFeatures = expectedFeatures,
+            outputNumPredictions = numPredictions
         )
     }
 }
