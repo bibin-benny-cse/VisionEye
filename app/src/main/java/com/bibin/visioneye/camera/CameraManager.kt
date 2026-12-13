@@ -26,7 +26,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
-import com.bibin.visioneye.ai.ExperimentalGpuDetectorSession
 import com.bibin.visioneye.ai.ObjectDetector
 import com.bibin.visioneye.ai.PerceptionHealthSnapshot
 import com.bibin.visioneye.ai.YoloDebugState
@@ -128,9 +127,6 @@ class CameraManager(
         },
         liveCameraSourceLabelProvider = {
             "Phone Camera (CameraX id=${_activeSessionInfo.value.activeCameraId ?: "default"})"
-        },
-        gpuSessionFactory = {
-            ExperimentalGpuDetectorSession(appContext, objectDetector.config)
         }
     )
     override val benchmarkState: StateFlow<BenchmarkUiState> = benchmarkCoordinator.state
@@ -464,8 +460,7 @@ class CameraManager(
         if (benchmarkCoordinator.state.value.isRunning &&
             activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
             activeKind != BenchmarkKind.AB_TENSOR_PACKING &&
-            activeKind != BenchmarkKind.GPU_COMPATIBILITY_CHECK &&
-            activeKind != BenchmarkKind.CONTROLLED_CPU_VS_GPU
+            activeKind != BenchmarkKind.CONTROLLED_MODEL_COMPARISON
         ) {
             benchmarkCoordinator.cancelBenchmark("Camera session stopped")
         }
@@ -761,8 +756,7 @@ class CameraManager(
         if (benchmarkCoordinator.state.value.isRunning &&
             activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
             activeKind != BenchmarkKind.AB_TENSOR_PACKING &&
-            activeKind != BenchmarkKind.GPU_COMPATIBILITY_CHECK &&
-            activeKind != BenchmarkKind.CONTROLLED_CPU_VS_GPU
+            activeKind != BenchmarkKind.CONTROLLED_MODEL_COMPARISON
         ) {
             benchmarkCoordinator.cancelBenchmark("Diagnostic preview stopped")
         }
@@ -1683,34 +1677,23 @@ class CameraManager(
         )
     }
 
-    override fun setBackendComparisonRepeats(repeats: Int) {
-        benchmarkCoordinator.setBackendComparisonRepeats(repeats)
+    override fun setModelComparisonRepeats(repeats: Int) {
+        benchmarkCoordinator.setModelComparisonRepeats(repeats)
     }
 
-    override fun checkGpuCompatibility(): Boolean {
-        return benchmarkCoordinator.checkGpuCompatibility()
-    }
-
-    override fun startControlledBackendComparison(warmupIterations: Int, measuredIterations: Int): Boolean {
-        return benchmarkCoordinator.startControlledBackendComparison(
+    override fun startControlledModelComparison(warmupIterations: Int, measuredIterations: Int): Boolean {
+        return benchmarkCoordinator.startControlledModelComparison(
             warmupIterations = warmupIterations,
             measuredIterations = measuredIterations
         )
     }
 
-    override fun startSameFrameBackendVerification(): Boolean {
-        return benchmarkCoordinator.startSameFrameBackendVerification()
+    override fun startSameFrameModelComparison(): Boolean {
+        return benchmarkCoordinator.startSameFrameModelComparison()
     }
 
-    override fun startLiveBackendComparison(warmupSeconds: Int, measuredSeconds: Int): Boolean {
-        return benchmarkCoordinator.startLiveBackendComparison(
-            warmupSeconds = warmupSeconds,
-            measuredSeconds = measuredSeconds
-        )
-    }
-
-    override fun startSustainedGpuBenchmark(warmupSeconds: Int, measuredSeconds: Int?): Boolean {
-        return benchmarkCoordinator.startSustainedGpuBenchmark(
+    override fun startLiveModelComparison(warmupSeconds: Int, measuredSeconds: Int): Boolean {
+        return benchmarkCoordinator.startLiveModelComparison(
             warmupSeconds = warmupSeconds,
             measuredSeconds = measuredSeconds
         )
