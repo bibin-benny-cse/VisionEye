@@ -117,8 +117,6 @@ class YoloFrameAnalyzer(
     private val generationActive = AtomicBoolean(true)
     @Volatile
     private var exclusiveControlledBenchmarkActive: Boolean = false
-    @Volatile
-    private var experimentalBackendSession: ExperimentalInferenceSession? = null
     private var inFlightLiveAnalysisCount: Int = 0
     private var lastFrameRotationDegrees: Int? = null
     private val _yoloState = MutableStateFlow(YoloDebugState(analysisGeneration = 1L))
@@ -184,20 +182,6 @@ class YoloFrameAnalyzer(
             liveAnalysisDrainedCondition.signalAll()
         }
     }
-
-    /**
-     * Attaches or clears an isolated experimental inference session (e.g. GPU delegate) for
-     * live developer benchmarking. Callers must hold the exclusive benchmark gate via
-     * [beginExclusiveDetectorBenchmark] around backend switches so no in-flight frame observes
-     * a half-switched session.
-     */
-    fun setExperimentalBackendSession(session: ExperimentalInferenceSession?) {
-        liveAnalysisGateLock.withLock {
-            experimentalBackendSession = session
-        }
-    }
-
-    fun activeExperimentalBackend(): InferenceBackend? = experimentalBackendSession?.backend
 
     init {
         // Initialize detector and align speech arbitrator generation from the very first frame.
@@ -295,9 +279,8 @@ class YoloFrameAnalyzer(
         capturedGeneration: Long,
         shouldPublishResult: () -> Boolean
     ): FrameProcessingTimings {
-        val expSession = experimentalBackendSession
         val initialDetectorState = detector.state.value
-        if (expSession == null && initialDetectorState !is DetectorState.Ready) {
+        if (initialDetectorState !is DetectorState.Ready) {
             synchronized(commitLock) {
                 if (isGenerationValid(capturedGeneration, shouldPublishResult)) {
                     val prevErrors = _yoloState.value.consecutiveErrors
@@ -321,36 +304,6 @@ class YoloFrameAnalyzer(
                 published = false,
                 errorMessage = initialDetectorState.diagnosticDetails ?: initialDetectorState.userStatusMessage
             )
-        } else if (expSession != null && !expSession.isReady()) {
-            val expStatus = expSession.statusSnapshot()
-            val reason = expStatus.failureReason ?: "Experimental ${expSession.backend.name} session not ready"
-            var publishedError = false
-            synchronized(commitLock) {
-                if (isGenerationValid(capturedGeneration, shouldPublishResult)) {
-                    _yoloState.value = YoloDebugState(
-                        isReady = false,
-                        statusCode = DetectorStatusCode.INFERENCE_ERROR,
-                        statusMessage = "GPU SESSION NOT READY",
-                        diagnosticDetails = reason,
-                        analysisGeneration = capturedGeneration,
-                        consecutiveErrors = _yoloState.value.consecutiveErrors + 1,
-                        lastValidInferenceElapsedMs = _yoloState.value.lastValidInferenceElapsedMs
-                    )
-                    publishedError = true
-                }
-            }
-            if (publishedError) {
-                onBenchmarkSample?.invoke(
-                    LiveInferenceSample(
-                        completedElapsedMs = elapsedTimeProvider(),
-                        published = false,
-                        failed = true,
-                        stageTimings = InferenceStageTimings.EMPTY,
-                        errorMessage = reason
-                    )
-                )
-            }
-            return FrameProcessingTimings(published = false, errorMessage = reason)
         }
 
         val analysisStartElapsedMs = elapsedTimeProvider()
@@ -376,8 +329,7 @@ class YoloFrameAnalyzer(
                 )
             }
 
-            val expOutcome = expSession?.detectWithTimings(bitmap, rotationDegrees)
-            val timedResult = expOutcome?.timedResult ?: detector.detectWithTimings(bitmap, rotationDegrees)
+            val timedResult = detector.detectWithTimings(bitmap, rotationDegrees)
             val detections = timedResult.detections
             val inferenceDoneElapsedMs = elapsedTimeProvider()
             val inferenceDurationMs = timedResult.detectorTotalNs / 1_000_000L
@@ -394,13 +346,12 @@ class YoloFrameAnalyzer(
                 }
 
                 val currentDetectorState = detector.state.value
-                val expFailed = expOutcome != null && !expOutcome.success
-                if (expFailed || (expSession == null && currentDetectorState is DetectorState.InferenceError)) {
+                if (currentDetectorState is DetectorState.InferenceError) {
                     val totalNs = (nanoTimeProvider() - analysisStartNs).coerceAtLeast(0L)
                     val totalDurationMs = totalNs / 1_000_000L
                     val nextErrors = _yoloState.value.consecutiveErrors + 1
-                    val errDetail = expOutcome?.errorMessage ?: currentDetectorState.diagnosticDetails
-                    val errStatusMsg = if (expFailed) "GPU INFERENCE ERROR" else currentDetectorState.userStatusMessage
+                    val errDetail = currentDetectorState.diagnosticDetails
+                    val errStatusMsg = currentDetectorState.userStatusMessage
                     val stages = InferenceStageTimings(
                         conversionNs = conversionNs,
                         rotationPreprocessNs = timedResult.rotationPreprocessNs,

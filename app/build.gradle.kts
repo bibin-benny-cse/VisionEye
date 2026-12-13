@@ -79,9 +79,6 @@ dependencies {
 
     // TensorFlow Lite (On-device ML inference for YOLOv8n)
     implementation(libs.tensorflow.lite)
-    // Experimental TensorFlow Lite GPU delegate (developer evaluation only; CPU remains production default)
-    implementation(libs.tensorflow.lite.gpu)
-    implementation(libs.tensorflow.lite.gpu.api)
 
     // Google ML Kit Text Recognition (On-device Latin OCR for READ mode)
     implementation(libs.mlkit.text.recognition)
