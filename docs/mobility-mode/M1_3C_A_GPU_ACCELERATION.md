@@ -1,7 +1,13 @@
 # VisionEye — M1.3C-A: Experimental GPU Inference Acceleration & Backend Evaluation
 
 > [!IMPORTANT]
-> **Status**: Implemented for developer-only evaluation; **runtime builds, unit tests, and physical-device benchmarks on the POCO F5 (`23049PCD8I`, Android 15 / API 35) have NOT been executed yet**. No GPU performance numbers are claimed or fabricated in this document. Production Obstacle Detection (`NAVIGATE` mode) continues to use the verified 4-thread CPU pipeline by default.
+> **Actual Device Evaluation Outcome (Discontinued in M1.3C-B)**:
+> On the physical **POCO F5 / Xiaomi 23049PCD8I** (Android 15, API 35):
+> - `CompatibilityList` check returned **`false`**.
+> - Controlled GPU measurement **failed** (`1` failure; GPU interpreter and detector latencies unavailable; exact failure category not supplied).
+> - Production 4-thread CPU execution was preserved cleanly.
+> - Normal Obstacle Detection successfully identified a computer mouse at `87%` confidence and spoke *"Mouse ahead."*
+> - In **M1.3C-B**, the unsuccessful experimental GPU dependencies (`tensorflow-lite-gpu`, `tensorflow-lite-gpu-api`) and GPU diagnostic integration were removed to simplify the codebase while retaining this historical evaluation record.
 
 ---
 
