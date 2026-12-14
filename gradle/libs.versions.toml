@@ -49,6 +49,7 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 json = { group = "org.json", name = "json", version.ref = "json" }
 android-usb-camera = { group = "com.github.ernestp.AndroidUSBCamera", name = "libausbc", version.ref = "androidUsbCamera" }
+android-usb-uvc = { group = "com.github.ernestp.AndroidUSBCamera", name = "libuvc", version.ref = "androidUsbCamera" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
