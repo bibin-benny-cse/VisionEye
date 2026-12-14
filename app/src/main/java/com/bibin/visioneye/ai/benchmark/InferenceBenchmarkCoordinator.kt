@@ -41,10 +41,7 @@ enum class BenchmarkKind(val displayName: String) {
     SAME_FRAME_AB_VERIFICATION("Same-Frame Live A/B Verification"),
     LIVE_CAMERA("Live Camera Benchmark"),
     LIVE_THREAD_COMPARISON("Live 2T vs 4T Comparison"),
-    SUSTAINED_THERMAL("Sustained Thermal Benchmark"),
-    CONTROLLED_MODEL_COMPARISON("Controlled 640 vs 512 Comparison"),
-    SAME_FRAME_MODEL_COMPARISON("Same-Frame 640 vs 512 Comparison"),
-    LIVE_MODEL_COMPARISON("Live Phone-Camera 640 vs 512 Comparison")
+    SUSTAINED_THERMAL("Sustained Thermal Benchmark")
 }
 
 enum class SchedulerBenchmarkMode(
@@ -170,10 +167,6 @@ data class BenchmarkUiState(
     val liveThreadComparison: LiveThreadComparisonSummary? = null,
     val sustainedEarlyWindow: SustainedWindowSummary? = null,
     val sustainedLateWindow: SustainedWindowSummary? = null,
-    val modelComparisonRepeats: Int = 1,
-    val controlledModelComparison: ControlledModelComparisonSummary? = null,
-    val sameFrameModelComparison: SameFrameModelComparisonResult? = null,
-    val liveModelComparison: LiveModelComparisonSummary? = null,
     val lastCompletedReportText: String? = null
 ) {
     val isRunning: Boolean
@@ -225,136 +218,6 @@ class InferenceBenchmarkCoordinator(
         )
     )
     val state: StateFlow<BenchmarkUiState> = _state.asStateFlow()
-
-    internal interface HostBridge {
-        val objectDetector: ObjectDetector
-        val yoloAnalyzer: YoloFrameAnalyzer
-        val frameDispatcher: FrameAnalysisDispatcher
-        fun isLiveCameraReady(): Boolean
-        fun liveCameraSourceLabel(): String
-        fun elapsedMs(): Long
-        fun isCancelled(): Boolean
-        fun captureThermal(): DeviceThermalSnapshot?
-        fun createFixtureBitmap(): Bitmap
-        fun requestSingleFrame(callback: (Result<CapturedInMemoryFrame>) -> Unit)
-        fun updateProgress(
-            state: BenchmarkLifecycleState,
-            kind: BenchmarkKind,
-            fraction: Float,
-            label: String,
-            message: String,
-            startThermal: DeviceThermalSnapshot? = null
-        )
-        fun executeLiveWindow(
-            kind: BenchmarkKind,
-            warmupSeconds: Int,
-            measuredSeconds: Int,
-            schedulerMode: SchedulerBenchmarkMode,
-            startThermal: DeviceThermalSnapshot?,
-            progressOffset: Float,
-            progressScale: Float,
-            labelPrefix: String
-        ): LiveWindowResult
-        fun finalizeRun(
-            kind: BenchmarkKind,
-            outcome: TerminalOutcome,
-            errorMessage: String?,
-            statusMessage: String,
-            progressLabel: String,
-            progressFraction: Float,
-            stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
-            restoreModel: Boolean,
-            restoreThreads: Boolean,
-            productionThreads: Int,
-            restoreScheduler: Boolean,
-            originalTargetFps: Double,
-            releaseExclusiveGate: Boolean,
-            ownedBitmap: Bitmap?
-        )
-    }
-
-    private val modelComparisonRunner by lazy {
-        ModelComparisonRunner(
-            object : HostBridge {
-                override val objectDetector: ObjectDetector get() = this@InferenceBenchmarkCoordinator.objectDetector
-                override val yoloAnalyzer: YoloFrameAnalyzer get() = this@InferenceBenchmarkCoordinator.yoloAnalyzer
-                override val frameDispatcher: FrameAnalysisDispatcher get() = this@InferenceBenchmarkCoordinator.frameDispatcher
-                override fun isLiveCameraReady(): Boolean = this@InferenceBenchmarkCoordinator.isLiveCameraReady()
-                override fun liveCameraSourceLabel(): String = liveCameraSourceLabelProvider()
-                override fun elapsedMs(): Long = elapsedTimeProvider()
-                override fun isCancelled(): Boolean = cancelRequested.get()
-                override fun captureThermal(): DeviceThermalSnapshot? =
-                    runCatching { thermalProvider.captureSnapshot() }.getOrNull()
-                override fun createFixtureBitmap(): Bitmap = bitmapFactory()
-                override fun requestSingleFrame(callback: (Result<CapturedInMemoryFrame>) -> Unit) {
-                    val capturer = singleFrameCapturer ?: { cb -> frameDispatcher.requestSingleFrameCapture(cb) }
-                    capturer(callback)
-                }
-                override fun updateProgress(
-                    state: BenchmarkLifecycleState,
-                    kind: BenchmarkKind,
-                    fraction: Float,
-                    label: String,
-                    message: String,
-                    startThermal: DeviceThermalSnapshot?
-                ) {
-                    this@InferenceBenchmarkCoordinator.updateProgress(state, kind, fraction, label, message, startThermal)
-                }
-                override fun executeLiveWindow(
-                    kind: BenchmarkKind,
-                    warmupSeconds: Int,
-                    measuredSeconds: Int,
-                    schedulerMode: SchedulerBenchmarkMode,
-                    startThermal: DeviceThermalSnapshot?,
-                    progressOffset: Float,
-                    progressScale: Float,
-                    labelPrefix: String
-                ): LiveWindowResult = executeLiveWindowMeasurement(
-                    kind = kind,
-                    warmupSeconds = warmupSeconds,
-                    measuredSeconds = measuredSeconds,
-                    schedulerMode = schedulerMode,
-                    startThermal = startThermal,
-                    progressOffset = progressOffset,
-                    progressScale = progressScale,
-                    labelPrefix = labelPrefix
-                )
-                override fun finalizeRun(
-                    kind: BenchmarkKind,
-                    outcome: TerminalOutcome,
-                    errorMessage: String?,
-                    statusMessage: String,
-                    progressLabel: String,
-                    progressFraction: Float,
-                    stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
-                    restoreModel: Boolean,
-                    restoreThreads: Boolean,
-                    productionThreads: Int,
-                    restoreScheduler: Boolean,
-                    originalTargetFps: Double,
-                    releaseExclusiveGate: Boolean,
-                    ownedBitmap: Bitmap?
-                ) {
-                    finalizeBenchmarkRun(
-                        kind = kind,
-                        outcome = outcome,
-                        errorMessage = errorMessage,
-                        statusMessage = statusMessage,
-                        progressLabel = progressLabel,
-                        progressFraction = progressFraction,
-                        stateMutator = stateMutator,
-                        restoreModel = restoreModel,
-                        restoreThreads = restoreThreads,
-                        productionThreads = productionThreads,
-                        restoreScheduler = restoreScheduler,
-                        originalTargetFps = originalTargetFps,
-                        releaseExclusiveGate = releaseExclusiveGate,
-                        ownedBitmap = ownedBitmap
-                    )
-                }
-            }
-        )
-    }
 
     fun refreshMetadataAndTelemetry() {
         val thermal = runCatching { thermalProvider.captureSnapshot() }.getOrNull()
@@ -418,15 +281,6 @@ class InferenceBenchmarkCoordinator(
             val current = _state.value
             if (current.isRunning) return
             _state.value = current.copy(liveComparisonRepeats = normalized)
-        }
-    }
-
-    fun setModelComparisonRepeats(repeats: Int) {
-        val normalized = repeats.coerceIn(1, 2)
-        synchronized(lock) {
-            val current = _state.value
-            if (current.isRunning) return
-            _state.value = current.copy(modelComparisonRepeats = normalized)
         }
     }
 
@@ -636,84 +490,6 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
-    fun startControlledModelComparison(
-        warmupIterations: Int = DEFAULT_CONTROLLED_WARMUP,
-        measuredIterations: Int = DEFAULT_CONTROLLED_MEASURED,
-        repeatsPerVariant: Int? = null
-    ): Boolean {
-        var repeats = 1
-        val started = tryBeginBenchmark { current ->
-            repeats = (repeatsPerVariant ?: current.modelComparisonRepeats).coerceIn(1, 2)
-            current.copy(
-                lifecycleState = BenchmarkLifecycleState.PREPARING,
-                activeKind = BenchmarkKind.CONTROLLED_MODEL_COMPARISON,
-                progressFraction = 0f,
-                progressLabel = "Preparing 640 vs 512 controlled benchmark...",
-                statusMessage = "Initializing CPU 4T comparison: 640 reference vs 512 candidate (${repeats}x)",
-                errorMessage = null,
-                controlledModelComparison = null
-            )
-        }
-        if (!started) return false
-        benchmarkExecutor.execute {
-            modelComparisonRunner.runControlledComparison(
-                warmupIterations = warmupIterations.coerceAtLeast(0),
-                measuredIterations = measuredIterations.coerceAtLeast(1),
-                repeatsPerVariant = repeats
-            )
-        }
-        return true
-    }
-
-    fun startSameFrameModelComparison(): Boolean {
-        val started = tryBeginBenchmark { current ->
-            current.copy(
-                lifecycleState = BenchmarkLifecycleState.PREPARING,
-                activeKind = BenchmarkKind.SAME_FRAME_MODEL_COMPARISON,
-                progressFraction = 0f,
-                progressLabel = "Waiting for 1 live camera frame...",
-                statusMessage = "Capturing single in-memory frame for 640 vs 512 detection comparison",
-                errorMessage = null,
-                sameFrameModelComparison = null
-            )
-        }
-        if (!started) return false
-        benchmarkExecutor.execute { modelComparisonRunner.runSameFrameComparison() }
-        return true
-    }
-
-    fun startLiveModelComparison(
-        warmupSeconds: Int = DEFAULT_LIVE_WARMUP_SECONDS,
-        measuredSeconds: Int = DEFAULT_LIVE_MEASURED_SECONDS,
-        repeatsPerVariant: Int? = null
-    ): Boolean {
-        var schedMode = SchedulerBenchmarkMode.PRODUCTION_5_FPS
-        var repeats = 1
-        val started = tryBeginBenchmark { current ->
-            schedMode = current.schedulerMode
-            repeats = (repeatsPerVariant ?: current.modelComparisonRepeats).coerceIn(1, 2)
-            current.copy(
-                lifecycleState = BenchmarkLifecycleState.PREPARING,
-                activeKind = BenchmarkKind.LIVE_MODEL_COMPARISON,
-                progressFraction = 0f,
-                progressLabel = "Preparing live 640 vs 512 comparison...",
-                statusMessage = "Preparing live CameraX 640 vs 512 comparison (${repeats}x, ${schedMode.displayName})",
-                errorMessage = null,
-                liveModelComparison = null
-            )
-        }
-        if (!started) return false
-        benchmarkExecutor.execute {
-            modelComparisonRunner.runLiveComparison(
-                warmupSeconds = warmupSeconds.coerceAtLeast(0),
-                measuredSeconds = measuredSeconds.coerceAtLeast(1),
-                schedulerMode = schedMode,
-                repeatsPerVariant = repeats
-            )
-        }
-        return true
-    }
-
     fun shutdown() {
         cancelBenchmark("Benchmark coordinator shutting down")
         if (!benchmarkExecutor.isShutdown) {
@@ -721,7 +497,7 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
-    internal enum class TerminalOutcome {
+    private enum class TerminalOutcome {
         COMPLETED,
         CANCELLED,
         ERROR
@@ -1471,7 +1247,7 @@ class InferenceBenchmarkCoordinator(
         }
     }
 
-    internal data class LiveWindowResult(
+    private data class LiveWindowResult(
         val liveSummary: LiveWindowBenchmarkSummary,
         val earlySummary: SustainedWindowSummary? = null,
         val lateSummary: SustainedWindowSummary? = null,
@@ -1490,13 +1266,12 @@ class InferenceBenchmarkCoordinator(
     ): LiveWindowResult {
         val warmupMs = warmupSeconds * 1000L
         val measureMs = measuredSeconds * 1000L
-        val isSustainedKind = kind == BenchmarkKind.SUSTAINED_THERMAL
-        val earlyWindowDurationMs = if (isSustainedKind) {
+        val earlyWindowDurationMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
             minOf(60_000L, measureMs / 2L).coerceAtLeast(1_000L)
         } else {
             0L
         }
-        val lateWindowStartOffsetMs = if (isSustainedKind) {
+        val lateWindowStartOffsetMs = if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
             (measureMs - earlyWindowDurationMs).coerceAtLeast(earlyWindowDurationMs)
         } else {
             measureMs
@@ -1528,7 +1303,7 @@ class InferenceBenchmarkCoordinator(
                         completedCount++
                         mainAccumulator.recordStages(sample.stageTimings)
                         mainAccumulator.recordFreshness(sample.freshnessMetrics)
-                        if (isSustainedKind) {
+                        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
                             val offsetMs = (sample.completedElapsedMs - measureStartElapsed).coerceAtLeast(0L)
                             if (offsetMs < earlyWindowDurationMs) {
                                 earlyCount++
@@ -1613,7 +1388,7 @@ class InferenceBenchmarkCoordinator(
                     }
                 }
 
-                if (isSustainedKind &&
+                if (kind == BenchmarkKind.SUSTAINED_THERMAL &&
                     !isWarmup &&
                     earlyEndThermal == null &&
                     (now - measureStartElapsed) >= earlyWindowDurationMs
@@ -1717,7 +1492,7 @@ class InferenceBenchmarkCoordinator(
 
         var earlySummary: SustainedWindowSummary? = null
         var lateSummary: SustainedWindowSummary? = null
-        if (isSustainedKind) {
+        if (kind == BenchmarkKind.SUSTAINED_THERMAL) {
             val earlySec = (earlyWindowDurationMs / 1000.0).coerceAtLeast(1.0)
             val earlyStages = earlyAccumulator.toStageSnapshots()
             val lateStages = lateAccumulator.toStageSnapshots()
@@ -1756,7 +1531,6 @@ class InferenceBenchmarkCoordinator(
         progressLabel: String,
         progressFraction: Float,
         stateMutator: (BenchmarkUiState) -> BenchmarkUiState,
-        restoreModel: Boolean = false,
         restoreThreads: Boolean,
         productionThreads: Int,
         restoreScheduler: Boolean,
@@ -1790,39 +1564,7 @@ class InferenceBenchmarkCoordinator(
             }
         }
 
-        val needsModelRestore = restoreModel ||
-            objectDetector.activeConfig() != objectDetector.config ||
-            (restoreThreads && objectDetector.state.value !is DetectorState.Ready)
-        if (needsModelRestore) {
-            val needGate = !releaseExclusiveGate
-            var gateHeld = false
-            if (needGate) {
-                gateHeld = yoloAnalyzer.beginExclusiveDetectorBenchmark()
-                if (!gateHeld) {
-                    restorationFailures += "Timed out draining live inference before 640 model restoration"
-                }
-            }
-            val modelAttempt = runCatching {
-                objectDetector.reconfigureModel(objectDetector.config)
-            }
-            if (modelAttempt.isFailure) {
-                restorationFailures += "Production 640 model restoration threw: ${modelAttempt.exceptionOrNull()?.localizedMessage ?: "error"}"
-            } else if (modelAttempt.getOrNull() != true) {
-                restorationFailures += "Production 640 model restoration returned false"
-            } else if (objectDetector.activeConfig() != objectDetector.config) {
-                restorationFailures += "Production 640 model verification failed (active=${objectDetector.activeConfig().modelPath})"
-            } else if (objectDetector.state.value !is DetectorState.Ready) {
-                restorationFailures += "Detector not Ready after 640 restoration (state=${objectDetector.state.value.userStatusMessage})"
-            }
-            if (needGate && yoloAnalyzer.isGenerationActive()) {
-                runCatching {
-                    yoloAnalyzer.invalidateGeneration(reEnable = true, reason = "Restored production 640 model")
-                }
-            }
-            if (gateHeld) {
-                runCatching { yoloAnalyzer.endExclusiveDetectorBenchmark() }
-            }
-        } else if (restoreThreads) {
+        if (restoreThreads) {
             val threadAttempt = runCatching {
                 objectDetector.reconfigureThreadCount(productionThreads)
             }
@@ -2100,8 +1842,6 @@ class InferenceBenchmarkCoordinator(
                     "batteryTempC=${late.thermalSnapshot?.batteryTempCelsius?.let { fmt1(it.toDouble()) } ?: "Unavailable"}"
             )
         }
-        appendLine()
-        append(ModelComparisonHelper.formatModelComparisonReportSection(snapshot))
     }
 
     private fun StringBuilder.appendLiveSummaryLines(live: LiveWindowBenchmarkSummary) {

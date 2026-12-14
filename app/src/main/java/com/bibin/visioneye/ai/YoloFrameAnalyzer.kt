@@ -279,6 +279,7 @@ class YoloFrameAnalyzer(
         capturedGeneration: Long,
         shouldPublishResult: () -> Boolean
     ): FrameProcessingTimings {
+
         val initialDetectorState = detector.state.value
         if (initialDetectorState !is DetectorState.Ready) {
             synchronized(commitLock) {
@@ -350,8 +351,6 @@ class YoloFrameAnalyzer(
                     val totalNs = (nanoTimeProvider() - analysisStartNs).coerceAtLeast(0L)
                     val totalDurationMs = totalNs / 1_000_000L
                     val nextErrors = _yoloState.value.consecutiveErrors + 1
-                    val errDetail = currentDetectorState.diagnosticDetails
-                    val errStatusMsg = currentDetectorState.userStatusMessage
                     val stages = InferenceStageTimings(
                         conversionNs = conversionNs,
                         rotationPreprocessNs = timedResult.rotationPreprocessNs,
@@ -385,13 +384,13 @@ class YoloFrameAnalyzer(
                         failed = true,
                         stageTimings = stages,
                         freshnessMetrics = freshness,
-                        errorMessage = errDetail
+                        errorMessage = currentDetectorState.diagnosticDetails
                     )
                     _yoloState.value = YoloDebugState(
                         isReady = false,
                         statusCode = DetectorStatusCode.INFERENCE_ERROR,
-                        statusMessage = errStatusMsg,
-                        diagnosticDetails = errDetail,
+                        statusMessage = currentDetectorState.userStatusMessage,
+                        diagnosticDetails = currentDetectorState.diagnosticDetails,
                         inferenceTimeMs = totalDurationMs,
                         analysisGeneration = capturedGeneration,
                         consecutiveErrors = nextErrors,
@@ -402,7 +401,7 @@ class YoloFrameAnalyzer(
                         conversionDurationMs = conversionDurationMs,
                         inferenceDurationMs = inferenceDurationMs,
                         totalProcessingDurationMs = totalDurationMs,
-                        errorMessage = errDetail,
+                        errorMessage = currentDetectorState.diagnosticDetails,
                         stageTimings = stages,
                         freshnessMetrics = freshness
                     )

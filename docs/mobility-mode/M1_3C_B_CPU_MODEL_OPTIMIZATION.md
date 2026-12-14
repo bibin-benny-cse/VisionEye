@@ -1,7 +1,13 @@
 # VisionEye — M1.3C-B: CPU Model Optimization & GPU Cleanup
 
-> [!IMPORTANT]
-> **Status**: GPU cleanup, dynamic multi-resolution (`640` / `512`) detector/decoder support, developer comparison tooling, reproducible Python export/validation scripts, and unit tests are implemented. **No Gradle builds, Android unit tests, or physical-device benchmarks were executed by Antigravity.** In addition, `app/src/main/assets/models/yolov8n_512_fp32.tflite` could **not** be generated locally on this Windows 11 host because Python and the Ultralytics/TensorFlow/PyTorch export packages are not installed (see Section 5 for the exact blocker and next step).
+> [!WARNING]
+> **CLOSED / DEFERRED EXPERIMENT (OD-02 Stabilization — Historical Record Only)**
+> This document is retained strictly as a historical record and is **not a current setup guide**. Active 512×512 model-variant code, comparison UI, tests, and export scripts were removed during **OD-02 Stabilization** to restore the validated `7e48733` CPU obstacle baseline.
+>
+> **Outcome**:
+> - The `512×512` candidate model (`yolov8n_512_fp32.tflite`) was **never exported or validated** (Colab/Linux export toolchain incomplete on the Windows host).
+> - No candidate inference performance numbers exist.
+> - The user explicitly discontinued optimization experiments to prioritize core functionality and stabilize before relative depth estimation (OD-03).
 
 ---
 

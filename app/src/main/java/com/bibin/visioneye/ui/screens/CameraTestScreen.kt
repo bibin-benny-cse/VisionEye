@@ -702,19 +702,6 @@ fun CameraTestScreen(
                 benchmarkReportCopied = false
                 cameraController.startSustainedThermalBenchmark()
             },
-            onSelectModelRepeats = { cameraController.setModelComparisonRepeats(it) },
-            onStartControlledModelCompare = {
-                benchmarkReportCopied = false
-                cameraController.startControlledModelComparison()
-            },
-            onStartSameFrameModelCompare = {
-                benchmarkReportCopied = false
-                cameraController.startSameFrameModelComparison()
-            },
-            onStartLiveModelCompare = {
-                benchmarkReportCopied = false
-                cameraController.startLiveModelComparison()
-            },
             onCancel = { cameraController.cancelBenchmark() },
             onCopyReport = {
                 clipboardManager.setText(AnnotatedString(cameraController.buildBenchmarkReport()))
@@ -739,10 +726,6 @@ private fun PerformanceBenchmarkSection(
     onStartLive: () -> Unit,
     onStartLiveThreadCompare: () -> Unit,
     onStartSustained: () -> Unit,
-    onSelectModelRepeats: (Int) -> Unit,
-    onStartControlledModelCompare: () -> Unit,
-    onStartSameFrameModelCompare: () -> Unit,
-    onStartLiveModelCompare: () -> Unit,
     onCancel: () -> Unit,
     onCopyReport: () -> Unit
 ) {
@@ -1013,65 +996,6 @@ private fun PerformanceBenchmarkSection(
                     iconType = VisionIconType.OBSTACLE_DETECTION,
                     onClick = onStartSustained
                 )
-
-                Text(
-                    text = "CPU model resolution evaluation (640 vs 512, developer only)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryAction,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-                Text(
-                    text = "640x640 remains production default. Candidate 512x512 runs strictly on CPU (4T) during evaluation and restores 640 afterward.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.supportingText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(1 to "1x (640→512)", 2 to "2x (640→512→512→640)").forEach { (rep, label) ->
-                        val isSelected = benchmarkState.modelComparisonRepeats == rep
-                        Surface(
-                            onClick = { onSelectModelRepeats(rep) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) colors.primaryAction else colors.background,
-                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .semantics {
-                                    role = Role.RadioButton
-                                    stateDescription = if (isSelected) "Selected" else "Not selected"
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
-                VisionSecondaryButton(
-                    text = "Run 640 vs 512 controlled benchmark (${benchmarkState.modelComparisonRepeats}x · 10w / 50m)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    enabled = !isRunning,
-                    onClick = onStartControlledModelCompare
-                )
-                VisionSecondaryButton(
-                    text = "Compare 640 vs 512 on 1 camera frame",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    enabled = !isRunning,
-                    onClick = onStartSameFrameModelCompare
-                )
-                VisionSecondaryButton(
-                    text = "Run 640 vs 512 live comparison (${benchmarkState.modelComparisonRepeats}x · 10s / 60s)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    enabled = !isRunning,
-                    onClick = onStartLiveModelCompare
-                )
             }
 
             if (benchmarkState.errorMessage != null) {
@@ -1206,52 +1130,6 @@ private fun PerformanceBenchmarkSection(
                     "FPS=${String.format(Locale.US, "%.1f", late.completedFps)} · det=${fmtMeanP95(late.detectorTotal)} · interp=${fmtMeanP95(late.interpreter)} · thermal=${late.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
                     forceVertical = true
                 )
-            }
-
-            benchmarkState.controlledModelComparison?.let { ctrl ->
-                Text(
-                    text = "Controlled 640 vs 512 (${ctrl.executionOrder.joinToString("→") { "${it.inputWidth}px" }})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                val candInterpStr = ctrl.cand512InterpreterMeanMs?.let { "${String.format(Locale.US, "%.1f", it)}ms" } ?: "Unavailable"
-                val candDetStr = ctrl.cand512DetectorMeanMs?.let { "${String.format(Locale.US, "%.1f", it)}ms" } ?: "Unavailable"
-                MetricLine(
-                    "Controlled means",
-                    "640 interp=${String.format(Locale.US, "%.1f", ctrl.ref640InterpreterMeanMs)}ms det=${String.format(Locale.US, "%.1f", ctrl.ref640DetectorMeanMs)}ms | 512 interp=$candInterpStr det=$candDetStr (fails=${ctrl.cand512FailedCount})",
-                    forceVertical = true
-                )
-                MetricLine("Note", ctrl.comparisonNote, forceVertical = true)
-            }
-
-            benchmarkState.sameFrameModelComparison?.let { sf ->
-                Text(
-                    text = "Same-frame 640 vs 512 (${sf.frameWidth}x${sf.frameHeight})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                val compStr = sf.detectionComparison?.let {
-                    "640=${it.referenceCount} ${it.referenceClassIds} vs 512=${it.candidateCount} ${it.candidateClassIds} · meanIoU=${String.format(Locale.US, "%.2f", it.meanMatchedIoU)} · missingCentral=${it.missingHighConfidenceCentralObstacles.size}"
-                } ?: "512 unavailable (${sf.cand512ErrorMessage ?: "error"})"
-                MetricLine("Detection comparison", compStr, forceVertical = true)
-                MetricLine("Note", sf.verificationNote, forceVertical = true)
-            }
-
-            benchmarkState.liveModelComparison?.let { liveCmp ->
-                Text(
-                    text = "Live 640 vs 512 (${liveCmp.executionOrder.joinToString("→") { "${it.inputWidth}px" }})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                val candStr = liveCmp.cand512DetectorMeanMs?.let {
-                    "${String.format(Locale.US, "%.1f", it)}ms (${String.format(Locale.US, "%.1f", liveCmp.cand512CompletedFps ?: 0.0)} FPS)"
-                } ?: "Unavailable"
-                MetricLine(
-                    "Live comparison summary",
-                    "640=${String.format(Locale.US, "%.1f", liveCmp.ref640DetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", liveCmp.ref640CompletedFps)} FPS) vs 512=$candStr (fails=${liveCmp.cand512FailedFrames})",
-                    forceVertical = true
-                )
-                MetricLine("Note", liveCmp.comparisonNote, forceVertical = true)
             }
 
             if (benchmarkState.lastCompletedReportText != null || benchmarkState.lifecycleState != BenchmarkLifecycleState.IDLE) {

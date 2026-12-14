@@ -8,8 +8,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.tensorflow.lite.Interpreter
+import java.io.BufferedReader
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Concrete on-device YOLOv8n object detector using the TensorFlow Lite runtime.
@@ -41,11 +47,7 @@ class YoloV8Detector(
     private val tensorScratchBuffers = TensorPreparationScratchBuffers()
     private var cachedOutputArray: Array<Array<FloatArray>>? = null
 
-    // Shape metadata determined from loaded model (guarded by initLock / inferenceLock)
-    @Volatile
-    private var currentConfig: DetectorConfig = config
-    @Volatile
-    private var activeInputLayout: TensorLayout = config.inputLayout
+    // Shape metadata determined from loaded model
     private var inputShape: IntArray = intArrayOf(1, config.inputChannels, config.inputHeight, config.inputWidth)
     private var outputShape: IntArray = intArrayOf(1, 84, 8400)
     private var inputDataTypeName: String = "FLOAT32"
@@ -54,7 +56,7 @@ class YoloV8Detector(
     private var initializationDurationNs: Long? = null
     @Volatile
     private var currentThreadCount: Int = config.numThreads.coerceIn(1, 16)
-    private var isChannelsFirst: Boolean = true // [1, 84, N] vs [1, N, 84]
+    private var isChannelsFirst: Boolean = true // [1, 84, 8400] vs [1, 8400, 84]
     private var outputDim1: Int = 84
     private var outputDim2: Int = 8400
 
@@ -62,8 +64,6 @@ class YoloV8Detector(
     private val inferenceLock = Any()
 
     override fun activeThreadCount(): Int = currentThreadCount
-
-    override fun activeConfig(): DetectorConfig = currentConfig
 
     override fun estimatedScratchMemoryBytes(): Long = synchronized(inferenceLock) {
         val outputBytes = cachedOutputArray?.let { out ->
@@ -74,26 +74,23 @@ class YoloV8Detector(
 
     override fun runtimeMetadata(): DetectorRuntimeMetadata {
         val threads = currentThreadCount
-        val cfg = currentConfig
         return DetectorRuntimeMetadata(
-            modelPath = cfg.modelPath,
+            modelPath = config.modelPath,
             modelAssetSizeBytes = modelAssetSizeBytes,
-            modelInputLayout = activeInputLayout.name,
+            modelInputLayout = config.inputLayout.name,
             modelInputShape = inputShape.toList(),
             modelOutputShape = outputShape.toList(),
             inputDataType = inputDataTypeName,
             outputDataType = outputDataTypeName,
-            confidenceThreshold = cfg.confidenceThreshold,
-            iouThreshold = cfg.iouThreshold,
-            maxDetections = cfg.maxDetections,
+            confidenceThreshold = config.confidenceThreshold,
+            iouThreshold = config.iouThreshold,
+            maxDetections = config.maxDetections,
             activeThreadCount = threads,
             availableProcessors = Runtime.getRuntime().availableProcessors(),
             initializationDurationMs = initializationDurationNs?.let { it / 1_000_000.0 },
-            runtimeExecutionNote = "TFLite CPU Interpreter (numThreads=$threads; XNNPACK runtime default; variant=${cfg.modelVariant.id})",
+            runtimeExecutionNote = "TFLite CPU Interpreter (numThreads=$threads; TFLite CPU/XNNPACK runtime default; GPU/NNAPI delegates not enabled)",
             tensorPackingStrategy = TensorPackingStrategy.OPTIMIZED_BULK.name,
-            scratchMemoryBytes = estimatedScratchMemoryBytes(),
-            modelVariantId = cfg.modelVariant.id,
-            coordinateConvention = cfg.coordinateConvention.name
+            scratchMemoryBytes = estimatedScratchMemoryBytes()
         )
     }
 
@@ -101,7 +98,7 @@ class YoloV8Detector(
         if (_state.value is DetectorState.Ready && interpreter != null) {
             return true
         }
-        initializeWithConfigLocked(currentConfig, currentThreadCount)
+        initializeWithThreadsLocked(currentThreadCount)
     }
 
     override fun reconfigureThreadCount(numThreads: Int): Boolean {
@@ -117,54 +114,31 @@ class YoloV8Detector(
                 interpreter?.close()
                 interpreter = null
                 currentThreadCount = requested
-                initializeWithConfigLocked(currentConfig, requested)
+                initializeWithThreadsLocked(requested)
             }
         }
     }
 
-    override fun reconfigureModel(newConfig: DetectorConfig): Boolean {
-        val targetThreads = newConfig.numThreads.coerceIn(1, 16)
-        return synchronized(initLock) {
-            synchronized(inferenceLock) {
-                if (_state.value is DetectorState.Closed) {
-                    return false
-                }
-                if (_state.value is DetectorState.Ready &&
-                    interpreter != null &&
-                    currentConfig == newConfig &&
-                    currentThreadCount == targetThreads
-                ) {
-                    return true
-                }
-                interpreter?.close()
-                interpreter = null
-                cachedOutputArray = null
-                initializeWithConfigLocked(newConfig, targetThreads)
-            }
-        }
-    }
-
-    private fun initializeWithConfigLocked(targetConfig: DetectorConfig, numThreads: Int): Boolean {
+    private fun initializeWithThreadsLocked(numThreads: Int): Boolean {
         val initStartNs = System.nanoTime()
 
         // 1. Load labels
-        if (_labels.isEmpty() || currentConfig.labelPath != targetConfig.labelPath) {
-            _labels = YoloOutputDecoder.loadLabels(appContext, targetConfig.labelPath)
+        if (_labels.isEmpty()) {
+            _labels = loadLabels()
         }
 
         // 2. Load model buffer from assets
         val modelBuffer: ByteBuffer = try {
-            val (mapped, length) = YoloOutputDecoder.loadModelBuffer(appContext, targetConfig.modelPath)
-            modelAssetSizeBytes = length
-            mapped
+            loadModelFile(config.modelPath)
         } catch (e: IOException) {
-            val msg = "YOLOv8n model file '${targetConfig.modelPath}' not found in assets."
+            val msg = "YOLOv8n model file '${config.modelPath}' not found in assets. " +
+                    "Please export yolov8n.tflite and place it in app/src/main/assets/models/. " +
+                    "See MODEL_SETUP.md for instructions."
             Log.w(TAG, msg)
-            modelAssetSizeBytes = null
-            _state.value = DetectorState.ModelMissing(targetConfig.modelPath, "Place model file in app/src/main/assets/models/")
+            _state.value = DetectorState.ModelMissing(config.modelPath, "Place yolov8n.tflite in app/src/main/assets/models/")
             return false
         } catch (e: Exception) {
-            val msg = "Failed to open model asset '${targetConfig.modelPath}': ${e.localizedMessage}"
+            val msg = "Failed to open model asset '${config.modelPath}': ${e.localizedMessage}"
             Log.e(TAG, msg, e)
             _state.value = DetectorState.ModelLoadError(msg, e)
             return false
@@ -178,7 +152,7 @@ class YoloV8Detector(
             val interp = Interpreter(modelBuffer, options)
 
             // 4. Validate model schema before accepting for inference
-            val validation = ModelValidator.validate(interp, targetConfig)
+            val validation = ModelValidator.validate(interp, config)
             if (!validation.isValid) {
                 val failureMsg = validation.failureReason ?: "Model tensor schema is incompatible"
                 val details = validation.formatSummary()
@@ -189,11 +163,9 @@ class YoloV8Detector(
             }
 
             interpreter = interp
-            currentConfig = targetConfig
             currentThreadCount = numThreads
-            activeInputLayout = validation.resolvedInputLayout ?: targetConfig.inputLayout
             initializationDurationNs = (System.nanoTime() - initStartNs).coerceAtLeast(0L)
-            Log.i(TAG, "YOLOv8 model '${targetConfig.modelPath}' validated ($numThreads threads, layout=$activeInputLayout): ${validation.formatSummary()}")
+            Log.i(TAG, "YOLOv8 model validated successfully ($numThreads threads): ${validation.formatSummary()}")
 
             // Capture actual inspected runtime input/output metadata
             if (validation.inputShapes.isNotEmpty()) {
@@ -210,18 +182,17 @@ class YoloV8Detector(
             }
             outputDim1 = outputShape[1]
             outputDim2 = outputShape[2]
-            isChannelsFirst = validation.isOutputChannelsFirst ?: (outputDim1 < outputDim2)
+            isChannelsFirst = outputDim1 < outputDim2 // [1, 84, 8400] vs [1, 8400, 84]
 
-            // Pre-allocate detector-owned reusable input, scratch, and output buffers for targetConfig
-            val pixelCount = targetConfig.inputWidth * targetConfig.inputHeight
+            // Pre-allocate detector-owned reusable input, scratch, and output buffers
+            val pixelCount = config.inputWidth * config.inputHeight
             tensorScratchBuffers.ensurePixelArray(pixelCount)
-            tensorScratchBuffers.ensureFloatArray(targetConfig.inputElementCount)
-            tensorScratchBuffers.ensureDirectByteBuffer(targetConfig.inputByteCount)
-            cachedOutputArray = null
+            tensorScratchBuffers.ensureFloatArray(config.inputElementCount)
+            tensorScratchBuffers.ensureDirectByteBuffer(config.inputByteCount)
             ensureOutputArrayLocked()
 
             _state.value = DetectorState.Ready
-            Log.i(TAG, "YoloV8Detector ready (${targetConfig.modelVariant.id}, $numThreads threads, $activeInputLayout).")
+            Log.i(TAG, "YoloV8Detector successfully initialized ($numThreads threads) and ready for inference.")
             true
         } catch (e: Exception) {
             val msg = "Failed to initialize TFLite interpreter: ${e.localizedMessage}"
@@ -270,15 +241,13 @@ class YoloV8Detector(
         val detectorStartNs = System.nanoTime()
 
         return try {
-            val cfg = currentConfig
-            val layout = activeInputLayout
-            // 1. Rotate to upright orientation & letterbox to active model dimensions
+            // 1. Rotate to upright orientation & letterbox to model dimensions
             val rotStartNs = System.nanoTime()
             val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
             val (letterboxedBitmap, transform) = ImagePreprocessor.letterbox(
                 uprightBitmap = uprightBitmap,
-                targetWidth = cfg.inputWidth,
-                targetHeight = cfg.inputHeight
+                targetWidth = config.inputWidth,
+                targetHeight = config.inputHeight
             )
             val rotationPreprocessNs = (System.nanoTime() - rotStartNs).coerceAtLeast(0L)
 
@@ -287,7 +256,7 @@ class YoloV8Detector(
             val tensorPrepStartNs = System.nanoTime()
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
                 bitmap = letterboxedBitmap,
-                layout = layout,
+                layout = config.inputLayout,
                 strategy = strategy,
                 scratchBuffers = tensorScratchBuffers
             )
@@ -304,19 +273,12 @@ class YoloV8Detector(
 
             // 4. Decode output tensor into candidate detections
             val decodeStartNs = System.nanoTime()
-            val candidates = YoloOutputDecoder.decodeYoloOutput(
-                output = outputArray[0],
-                isChannelsFirst = isChannelsFirst,
-                outputDim1 = outputDim1,
-                outputDim2 = outputDim2,
-                transform = transform,
-                config = cfg
-            )
+            val candidates = decodeYoloOutput(outputArray[0], transform)
             val decodeNs = (System.nanoTime() - decodeStartNs).coerceAtLeast(0L)
 
             // 5. Non-Maximum Suppression (NMS)
             val nmsStartNs = System.nanoTime()
-            val nmsDetections = YoloOutputDecoder.applyNms(candidates, _labels, cfg)
+            val nmsDetections = applyNms(candidates, config.iouThreshold, config.maxDetections)
             val nmsNs = (System.nanoTime() - nmsStartNs).coerceAtLeast(0L)
 
             val detectorTotalNs = (System.nanoTime() - detectorStartNs).coerceAtLeast(0L)
@@ -346,26 +308,210 @@ class YoloV8Detector(
         orientationDegrees: Int
     ): TensorEquivalenceResult? = synchronized(inferenceLock) {
         if (bitmap.isRecycled) return null
-        val cfg = currentConfig
-        val layout = activeInputLayout
         val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
         val (letterboxedBitmap, _) = ImagePreprocessor.letterbox(
             uprightBitmap = uprightBitmap,
-            targetWidth = cfg.inputWidth,
-            targetHeight = cfg.inputHeight
+            targetWidth = config.inputWidth,
+            targetHeight = config.inputHeight
         )
         val refBuffer = ImagePreprocessor.bitmapToFloatBuffer(
             bitmap = letterboxedBitmap,
-            layout = layout,
+            layout = config.inputLayout,
             strategy = TensorPackingStrategy.REFERENCE_SCALAR
         )
         val optBuffer = ImagePreprocessor.bitmapToFloatBuffer(
             bitmap = letterboxedBitmap,
-            layout = layout,
+            layout = config.inputLayout,
             strategy = TensorPackingStrategy.OPTIMIZED_BULK,
             scratchBuffers = tensorScratchBuffers
         )
         ImagePreprocessor.compareTensorBuffers(refBuffer, optBuffer)
+    }
+
+    private data class CandidateBox(
+        val classId: Int,
+        val confidence: Float,
+        val box: BoundingBox
+    )
+
+    private fun decodeYoloOutput(
+        output: Array<FloatArray>,
+        transform: LetterboxTransform
+    ): List<CandidateBox> {
+        val candidates = mutableListOf<CandidateBox>()
+
+        if (isChannelsFirst) {
+            // Shape: [84, 8400] -> rows are [cx, cy, w, h, class0...class79]
+            val numBoxes = outputDim2
+            val numClasses = outputDim1 - 4
+
+            for (b in 0 until numBoxes) {
+                var maxScore = 0f
+                var maxClassId = -1
+
+                for (c in 0 until numClasses) {
+                    val score = output[4 + c][b]
+                    if (score > maxScore) {
+                        maxScore = score
+                        maxClassId = c
+                    }
+                }
+
+                if (maxScore >= config.confidenceThreshold) {
+                    var cx = output[0][b]
+                    var cy = output[1][b]
+                    var w = output[2][b]
+                    var h = output[3][b]
+
+                    // Some exports provide normalized [0..1] coordinates; convert to pixel if needed
+                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
+                        cx *= config.inputWidth
+                        cy *= config.inputHeight
+                        w *= config.inputWidth
+                        h *= config.inputHeight
+                    }
+
+                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
+                    candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
+                }
+            }
+        } else {
+            // Shape: [8400, 84] -> rows are box anchors, columns are [cx, cy, w, h, class0...class79]
+            val numBoxes = outputDim1
+            val numClasses = outputDim2 - 4
+
+            for (b in 0 until numBoxes) {
+                var maxScore = 0f
+                var maxClassId = -1
+
+                for (c in 0 until numClasses) {
+                    val score = output[b][4 + c]
+                    if (score > maxScore) {
+                        maxScore = score
+                        maxClassId = c
+                    }
+                }
+
+                if (maxScore >= config.confidenceThreshold) {
+                    var cx = output[b][0]
+                    var cy = output[b][1]
+                    var w = output[b][2]
+                    var h = output[b][3]
+
+                    if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
+                        cx *= config.inputWidth
+                        cy *= config.inputHeight
+                        w *= config.inputWidth
+                        h *= config.inputHeight
+                    }
+
+                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
+                    candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
+                }
+            }
+        }
+
+        return candidates
+    }
+
+    private fun applyNms(
+        candidates: List<CandidateBox>,
+        iouThreshold: Float,
+        maxDetections: Int
+    ): List<Detection> {
+        if (candidates.isEmpty()) return emptyList()
+
+        // Sort descending by confidence score
+        val sorted = candidates.sortedByDescending { it.confidence }
+        val selected = mutableListOf<CandidateBox>()
+
+        for (candidate in sorted) {
+            if (selected.size >= maxDetections) break
+
+            var shouldSelect = true
+            for (chosen in selected) {
+                // Class-specific NMS
+                if (chosen.classId == candidate.classId) {
+                    val iou = calculateIoU(chosen.box, candidate.box)
+                    if (iou >= iouThreshold) {
+                        shouldSelect = false
+                        break
+                    }
+                }
+            }
+
+            if (shouldSelect) {
+                selected.add(candidate)
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        return selected.map { box ->
+            Detection(
+                classId = box.classId,
+                label = _labels.getOrElse(box.classId) { "class_${box.classId}" },
+                confidence = box.confidence,
+                boundingBox = box.box,
+                position = HorizontalPosition.fromNormalizedX(
+                    normalizedX = box.box.centerX,
+                    leftBoundary = config.positionLeftBoundary,
+                    rightBoundary = config.positionRightBoundary
+                ),
+                timestampMs = now
+            )
+        }
+    }
+
+    private fun calculateIoU(a: BoundingBox, b: BoundingBox): Float {
+        val interLeft = max(a.left, b.left)
+        val interTop = max(a.top, b.top)
+        val interRight = min(a.right, b.right)
+        val interBottom = min(a.bottom, b.bottom)
+
+        val interWidth = max(0f, interRight - interLeft)
+        val interHeight = max(0f, interBottom - interTop)
+        val interArea = interWidth * interHeight
+
+        val areaA = (a.right - a.left) * (a.bottom - a.top)
+        val areaB = (b.right - b.left) * (b.bottom - b.top)
+        val unionArea = areaA + areaB - interArea
+
+        return if (unionArea > 0f) interArea / unionArea else 0f
+    }
+
+    private fun loadModelFile(path: String): ByteBuffer {
+        val fileDescriptor = appContext.assets.openFd(path)
+        val inputStream = FileInputStream(fileDescriptor.fileDescriptor)
+        val fileChannel = inputStream.channel
+        val startOffset = fileDescriptor.startOffset
+        val declaredLength = fileDescriptor.declaredLength
+        modelAssetSizeBytes = declaredLength
+        return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength)
+    }
+
+    private fun loadLabels(): List<String> {
+        val loaded = mutableListOf<String>()
+        try {
+            appContext.assets.open(config.labelPath).use { stream ->
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) {
+                            loaded.add(trimmed)
+                        }
+                        line = reader.readLine()
+                    }
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                Log.d(TAG, "Loaded ${loaded.size} class labels from ${config.labelPath}")
+                return loaded
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not load labels from ${config.labelPath}, using default COCO 80 labels.")
+        }
+        return DEFAULT_COCO_LABELS
     }
 
     override fun recoverFromTransientError() {

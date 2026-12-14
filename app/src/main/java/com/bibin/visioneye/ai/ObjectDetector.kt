@@ -188,18 +188,6 @@ interface ObjectDetector : AutoCloseable {
     ): TensorEquivalenceResult? = null
 
     /**
-     * Returns the currently active detector configuration (which may differ from the production
-     * baseline [config] during developer model-variant benchmarking).
-     */
-    fun activeConfig(): DetectorConfig = config
-
-    /**
-     * Switches the active model configuration (e.g. 640 vs 512 candidate) for developer
-     * benchmarking. Always restore production [config] after benchmark completion.
-     */
-    fun reconfigureModel(newConfig: DetectorConfig): Boolean = false
-
-    /**
      * Returns the current capacity (in bytes) of detector-owned reusable scratch buffers.
      */
     fun estimatedScratchMemoryBytes(): Long = 0L

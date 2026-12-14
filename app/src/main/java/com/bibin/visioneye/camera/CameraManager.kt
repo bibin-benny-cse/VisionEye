@@ -459,8 +459,7 @@ class CameraManager(
         val activeKind = benchmarkCoordinator.state.value.activeKind
         if (benchmarkCoordinator.state.value.isRunning &&
             activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
-            activeKind != BenchmarkKind.AB_TENSOR_PACKING &&
-            activeKind != BenchmarkKind.CONTROLLED_MODEL_COMPARISON
+            activeKind != BenchmarkKind.AB_TENSOR_PACKING
         ) {
             benchmarkCoordinator.cancelBenchmark("Camera session stopped")
         }
@@ -755,8 +754,7 @@ class CameraManager(
         val activeKind = benchmarkCoordinator.state.value.activeKind
         if (benchmarkCoordinator.state.value.isRunning &&
             activeKind != BenchmarkKind.CONTROLLED_DETECTOR &&
-            activeKind != BenchmarkKind.AB_TENSOR_PACKING &&
-            activeKind != BenchmarkKind.CONTROLLED_MODEL_COMPARISON
+            activeKind != BenchmarkKind.AB_TENSOR_PACKING
         ) {
             benchmarkCoordinator.cancelBenchmark("Diagnostic preview stopped")
         }
@@ -1672,28 +1670,6 @@ class CameraManager(
 
     override fun startSustainedThermalBenchmark(warmupSeconds: Int, measuredSeconds: Int?): Boolean {
         return benchmarkCoordinator.startSustainedThermalBenchmark(
-            warmupSeconds = warmupSeconds,
-            measuredSeconds = measuredSeconds
-        )
-    }
-
-    override fun setModelComparisonRepeats(repeats: Int) {
-        benchmarkCoordinator.setModelComparisonRepeats(repeats)
-    }
-
-    override fun startControlledModelComparison(warmupIterations: Int, measuredIterations: Int): Boolean {
-        return benchmarkCoordinator.startControlledModelComparison(
-            warmupIterations = warmupIterations,
-            measuredIterations = measuredIterations
-        )
-    }
-
-    override fun startSameFrameModelComparison(): Boolean {
-        return benchmarkCoordinator.startSameFrameModelComparison()
-    }
-
-    override fun startLiveModelComparison(warmupSeconds: Int, measuredSeconds: Int): Boolean {
-        return benchmarkCoordinator.startLiveModelComparison(
             warmupSeconds = warmupSeconds,
             measuredSeconds = measuredSeconds
         )

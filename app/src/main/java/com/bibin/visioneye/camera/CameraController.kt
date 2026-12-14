@@ -242,10 +242,6 @@ interface CameraController : ModeAwareComponent {
     fun startLiveCameraBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int = 60): Boolean = false
     fun startLiveThreadComparisonBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int = 30): Boolean = false
     fun startSustainedThermalBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int? = null): Boolean = false
-    fun setModelComparisonRepeats(repeats: Int) {}
-    fun startControlledModelComparison(warmupIterations: Int = 10, measuredIterations: Int = 50): Boolean = false
-    fun startSameFrameModelComparison(): Boolean = false
-    fun startLiveModelComparison(warmupSeconds: Int = 10, measuredSeconds: Int = 60): Boolean = false
     fun cancelBenchmark() {}
     fun buildBenchmarkReport(): String = ""
 }
