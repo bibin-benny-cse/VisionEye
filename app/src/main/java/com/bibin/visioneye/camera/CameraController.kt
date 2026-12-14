@@ -1,24 +1,12 @@
 package com.bibin.visioneye.camera
 
-import android.content.Context
-import android.view.View
 import androidx.camera.core.Preview
 import androidx.lifecycle.LifecycleOwner
-import com.bibin.visioneye.ai.PerceptionHealthSnapshot
-import com.bibin.visioneye.ai.benchmark.BenchmarkUiState
-import com.bibin.visioneye.ai.benchmark.SchedulerBenchmarkMode
 import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
-import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
-import com.bibin.visioneye.camera.frame.CameraFrame
-import com.bibin.visioneye.camera.source.ActiveCameraConsumer
-import com.bibin.visioneye.camera.source.GlobalCameraSource
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
-import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
-import com.bibin.visioneye.camera.uvc.UvcResolution
-import com.bibin.visioneye.camera.uvc.UvcUsbDeviceIdentity
 import com.bibin.visioneye.core.contract.ModeAwareComponent
 import com.bibin.visioneye.core.mode.VisionMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,54 +41,12 @@ data class ActiveCameraSessionInfo(
 )
 
 /**
- * User-facing lifecycle states shared across all global camera consumers.
- */
-enum class CameraSessionLifecycleState(val userStatusMessage: String) {
-    IDLE("Camera off"),
-    INITIALIZING("Starting camera"),
-    WAITING_FOR_PERMISSION("Waiting for permission"),
-    WAITING_FOR_FRAMES("Waiting for camera"),
-    ACTIVE("Assistance active"),
-    PAUSED("Assistance paused"),
-    UNSUPPORTED_SOURCE("This mode does not support the selected camera yet. Return Home to use the phone camera."),
-    UNAVAILABLE("Camera unavailable"),
-    ERROR("Camera unavailable")
-}
-
-/**
- * Authoritative snapshot of the global camera preference, active consumer, and acquisition state.
- */
-data class GlobalCameraState(
-    val selectedSource: GlobalCameraSource = GlobalCameraSource.PHONE_CAMERA,
-    val activeSource: GlobalCameraSource? = null,
-    val activeConsumer: ActiveCameraConsumer = ActiveCameraConsumer.NONE,
-    val lifecycleState: CameraSessionLifecycleState = CameraSessionLifecycleState.IDLE,
-    val userStatusMessage: String = CameraSessionLifecycleState.IDLE.userStatusMessage,
-    val isPausedByUser: Boolean = false,
-    val isUsbWebcamAttached: Boolean = false,
-    val attachedWebcamName: String? = null,
-    val availableWebcams: List<UvcUsbDeviceIdentity> = emptyList(),
-    val hasCameraPermission: Boolean = true,
-    val hasUsbPermission: Boolean = false,
-    val diagnosticOverrideSource: CameraSourceType? = null,
-    val lastError: String? = null
-) {
-    val isSelectedSourceSupportedByActiveConsumer: Boolean
-        get() = selectedSource == GlobalCameraSource.PHONE_CAMERA ||
-            activeConsumer == ActiveCameraConsumer.NONE ||
-            activeConsumer.supportsDirectUvc
-}
-
-/**
  * Architectural interface for the VisionEye camera pipeline.
  */
 interface CameraController : ModeAwareComponent {
     val state: StateFlow<CameraState>
     val diagnostics: StateFlow<FrameAnalysisDiagnostics>
     val yoloState: StateFlow<com.bibin.visioneye.ai.YoloDebugState>
-
-    val perceptionHealth: StateFlow<PerceptionHealthSnapshot>
-        get() = MutableStateFlow(PerceptionHealthSnapshot())
 
     val speechController: com.bibin.visioneye.speech.SpeechController?
         get() = null
@@ -131,18 +77,6 @@ interface CameraController : ModeAwareComponent {
 
     val externalFeasibilityState: StateFlow<ExternalCameraFeasibilityState>
         get() = MutableStateFlow(ExternalCameraFeasibilityState.USB_DEVICE_NOT_DETECTED)
-
-    val uvcPipelineMetrics: StateFlow<BoundedPipelineMetrics>
-        get() = MutableStateFlow(BoundedPipelineMetrics())
-
-    val uvcState: StateFlow<UvcDiagnosticState>
-        get() = MutableStateFlow(UvcDiagnosticState())
-
-    val globalCameraState: StateFlow<GlobalCameraState>
-        get() = MutableStateFlow(GlobalCameraState())
-
-    val benchmarkState: StateFlow<BenchmarkUiState>
-        get() = MutableStateFlow(BenchmarkUiState())
 
     val isEnrollmentActive: Boolean
         get() = false
@@ -180,37 +114,11 @@ interface CameraController : ModeAwareComponent {
     fun scanAgain() {}
     fun capturePageNow() {}
 
-    // Global camera source preference and shared session lifecycle operations
-    fun createDirectUvcPreviewView(context: Context): View = View(context)
-    fun detachDirectUvcPreviewView(view: View) {}
-    fun toggleGlobalCameraSource(): GlobalCameraSource = globalCameraState.value.selectedSource
-    fun startHomeUsbMonitoring() {}
-    fun stopHomeUsbMonitoring() {}
-    fun startCameraSession(
-        consumer: ActiveCameraConsumer,
-        lifecycleOwner: LifecycleOwner,
-        surfaceProvider: Preview.SurfaceProvider? = null
-    ) {}
-    fun stopCameraSession() {}
-    fun pauseAssistance() {}
-    fun resumeAssistance() {}
-    fun retryCamera() {}
-    fun requestUsbPermission(): Boolean = false
-    fun handleAppBackgroundStop() {}
-    fun handleAppForegroundStart() {}
-
     // Debug-only external camera diagnostic operations
     fun startDiagnosticMonitoring() {}
     fun stopDiagnosticMonitoring() {}
     fun refreshCameraDiagnostics() {}
     fun requestUsbDevicePermission(deviceName: String): Boolean = false
-    fun selectDiagnosticUvcDevice(deviceName: String) {}
-    fun refreshDiagnosticUvcDevices() {}
-    fun requestDiagnosticUsbPermission(): Boolean = false
-    fun startDiagnosticUvcPreview(requestedResolution: UvcResolution) {}
-    fun selectDiagnosticUvcResolution(resolution: UvcResolution) {}
-    fun retryDiagnosticUvcConnection() {}
-    fun stopDiagnosticUvcPreview() {}
 
     fun startDiagnosticPreview(
         lifecycleOwner: LifecycleOwner,
@@ -223,25 +131,5 @@ interface CameraController : ModeAwareComponent {
 
     fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {}
     fun stopDiagnosticPreview() {}
-    fun attachDirectUvcSession(sessionId: Long, isStreaming: Boolean, isDetectionEnabled: Boolean) {}
-    fun syncDirectUvcDiagnosticState(selectedSource: CameraSourceType, uvcState: UvcDiagnosticState) {}
-    fun submitDirectUvcFrame(frame: CameraFrame) {}
-    fun refreshPerceptionHealth() {}
     fun buildDiagnosticReport(): String = ""
-
-    // Developer-only performance benchmarking controls
-    fun refreshBenchmarkTelemetry() {}
-    fun toggleBenchmarkThreadOption(threadCount: Int) {}
-    fun setBenchmarkLiveThreadCount(threadCount: Int) {}
-    fun setBenchmarkLiveComparisonRepeats(repeats: Int) {}
-    fun setBenchmarkSchedulerMode(mode: SchedulerBenchmarkMode) {}
-    fun setBenchmarkSustainedDurationSeconds(seconds: Int) {}
-    fun startControlledBenchmark(warmupIterations: Int = 10, measuredIterations: Int = 50): Boolean = false
-    fun startAbTensorBenchmark(warmupIterations: Int = 10, measuredIterations: Int = 50): Boolean = false
-    fun startSameFrameCameraAbComparison(): Boolean = false
-    fun startLiveCameraBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int = 60): Boolean = false
-    fun startLiveThreadComparisonBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int = 30): Boolean = false
-    fun startSustainedThermalBenchmark(warmupSeconds: Int = 10, measuredSeconds: Int? = null): Boolean = false
-    fun cancelBenchmark() {}
-    fun buildBenchmarkReport(): String = ""
 }

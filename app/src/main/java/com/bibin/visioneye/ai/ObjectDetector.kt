@@ -1,7 +1,6 @@
 package com.bibin.visioneye.ai
 
 import android.graphics.Bitmap
-import com.bibin.visioneye.ai.benchmark.DetectorRuntimeMetadata
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -98,23 +97,6 @@ sealed interface DetectorState {
 }
 
 /**
- * Output from a single object-detection execution pass along with stage-level monotonic timings.
- */
-data class DetectorTimedResult(
-    val detections: List<Detection>,
-    val rotationPreprocessNs: Long = 0L,
-    val tensorPrepNs: Long = 0L,
-    val pixelExtractionNs: Long = 0L,
-    val rgbNormalizeAndPackNs: Long = 0L,
-    val bulkBufferTransferNs: Long = 0L,
-    val outputBufferPrepNs: Long = 0L,
-    val interpreterNs: Long = 0L,
-    val decodeNs: Long = 0L,
-    val nmsNs: Long = 0L,
-    val detectorTotalNs: Long = 0L
-)
-
-/**
  * Architectural contract for on-device object detection in VisionEye.
  *
  * Exposing object detection behind this interface decouples inference models from the
@@ -157,78 +139,6 @@ interface ObjectDetector : AutoCloseable {
      * @return List of detected objects with normalized bounding boxes and confidence scores.
      */
     fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection>
-
-    /**
-     * Executes object detection and returns stage-level monotonic nanosecond timings.
-     */
-    fun detectWithTimings(bitmap: Bitmap, orientationDegrees: Int = 0): DetectorTimedResult {
-        val startNs = System.nanoTime()
-        val dets = detect(bitmap, orientationDegrees)
-        val totalNs = (System.nanoTime() - startNs).coerceAtLeast(0L)
-        return DetectorTimedResult(detections = dets, detectorTotalNs = totalNs)
-    }
-
-    /**
-     * Executes object detection using an explicit [TensorPackingStrategy] for developer A/B
-     * benchmarking and equivalence checks.
-     */
-    fun detectWithTensorStrategy(
-        bitmap: Bitmap,
-        orientationDegrees: Int = 0,
-        strategy: TensorPackingStrategy = TensorPackingStrategy.OPTIMIZED_BULK
-    ): DetectorTimedResult = detectWithTimings(bitmap, orientationDegrees)
-
-    /**
-     * Compares raw Float32 input tensors produced by [TensorPackingStrategy.REFERENCE_SCALAR]
-     * and [TensorPackingStrategy.OPTIMIZED_BULK] on the exact same preprocessed frame.
-     */
-    fun compareTensorPreparationStrategies(
-        bitmap: Bitmap,
-        orientationDegrees: Int = 0
-    ): TensorEquivalenceResult? = null
-
-    /**
-     * Returns the current capacity (in bytes) of detector-owned reusable scratch buffers.
-     */
-    fun estimatedScratchMemoryBytes(): Long = 0L
-
-    /**
-     * Returns actual inspected runtime metadata for benchmarking and diagnostics.
-     */
-    fun runtimeMetadata(): DetectorRuntimeMetadata = DetectorRuntimeMetadata(
-        modelPath = config.modelPath,
-        modelAssetSizeBytes = null,
-        modelInputLayout = config.inputLayout.name,
-        modelInputShape = listOf(1, config.inputChannels, config.inputHeight, config.inputWidth),
-        modelOutputShape = emptyList(),
-        inputDataType = "FLOAT32",
-        outputDataType = "FLOAT32",
-        confidenceThreshold = config.confidenceThreshold,
-        iouThreshold = config.iouThreshold,
-        maxDetections = config.maxDetections,
-        activeThreadCount = activeThreadCount(),
-        availableProcessors = Runtime.getRuntime().availableProcessors(),
-        initializationDurationMs = null,
-        runtimeExecutionNote = "ObjectDetector runtime (${config.numThreads} threads configured)"
-    )
-
-    /**
-     * Returns the currently active CPU thread count used by the detector interpreter.
-     */
-    fun activeThreadCount(): Int = config.numThreads
-
-    /**
-     * Reconfigures interpreter CPU thread count for controlled developer benchmarking.
-     * Always restore production thread count after benchmark completion.
-     */
-    fun reconfigureThreadCount(numThreads: Int): Boolean = false
-
-    /**
-     * Resets a transient [DetectorState.InferenceError] back to [DetectorState.Ready]
-     * when the caller switches camera sources or restarts a fresh perception session,
-     * provided the underlying interpreter remains valid.
-     */
-    fun recoverFromTransientError() {}
 
     /**
      * Releases native interpreter memory and execution delegates.

@@ -42,7 +42,6 @@ enum class SpeechInterruptionPolicy {
     companion object {
         fun defaultFor(priority: SpeechPriority): SpeechInterruptionPolicy = when (priority) {
             SpeechPriority.IMMEDIATE_SAFETY -> FLUSH_NON_CRITICAL
-            SpeechPriority.URGENT_OBSTACLE,
             SpeechPriority.HIGH -> PREEMPT_LOWER
             SpeechPriority.USER_REQUESTED,
             SpeechPriority.NORMAL,
@@ -160,7 +159,7 @@ data class SpeechDiagnostics(
 fun AlertPriority.toSpeechPriority(): SpeechPriority = when (this) {
     AlertPriority.COLLISION_WARNING -> SpeechPriority.IMMEDIATE_SAFETY
     AlertPriority.IMMEDIATE_OBSTACLE,
-    AlertPriority.URGENT -> SpeechPriority.URGENT_OBSTACLE
+    AlertPriority.URGENT,
     AlertPriority.HIGH -> SpeechPriority.HIGH
     AlertPriority.NAVIGATION_INSTRUCTION,
     AlertPriority.MEDIUM -> SpeechPriority.NORMAL

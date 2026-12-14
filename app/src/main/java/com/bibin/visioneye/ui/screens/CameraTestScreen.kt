@@ -6,10 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -17,15 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,19 +39,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.bibin.visioneye.ai.PerceptionHealthSnapshot
-import com.bibin.visioneye.ai.PerceptionHealthState
-import com.bibin.visioneye.ai.PreviewScaleMode
-import com.bibin.visioneye.ai.benchmark.BenchmarkLifecycleState
-import com.bibin.visioneye.ai.benchmark.BenchmarkUiState
-import com.bibin.visioneye.ai.benchmark.LatencyDistributionSnapshot
-import com.bibin.visioneye.ai.benchmark.SchedulerBenchmarkMode
 import com.bibin.visioneye.camera.ActiveCameraSessionInfo
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
@@ -66,11 +52,10 @@ import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
-import com.bibin.visioneye.camera.frame.BoundedPipelineMetrics
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
-import com.bibin.visioneye.camera.uvc.UvcCapabilityResolver
+import com.bibin.visioneye.camera.uvc.DirectUvcBridgeFactory
 import com.bibin.visioneye.camera.uvc.UvcDiagnosticState
-import com.bibin.visioneye.camera.uvc.UvcResolution
+import com.bibin.visioneye.camera.uvc.UvcRequestedResolution
 import com.bibin.visioneye.camera.uvc.UvcSessionState
 import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
 import com.bibin.visioneye.ui.components.VisionErrorState
@@ -94,74 +79,30 @@ fun CameraTestScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
+    val directUvcBridge = remember(context) { DirectUvcBridgeFactory.create(context) }
 
     val cameraState by cameraController.state.collectAsState()
     val frameDiagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
-    val perceptionHealth by cameraController.perceptionHealth.collectAsState()
     val usbDiagnostics by cameraController.usbDiagnostics.collectAsState()
     val hardwareSnapshot by cameraController.cameraHardwareSnapshot.collectAsState()
     val activeSession by cameraController.activeSessionInfo.collectAsState()
     val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
-    val uvcState by cameraController.uvcState.collectAsState()
-    val uvcInferenceMetrics by cameraController.uvcPipelineMetrics.collectAsState()
-    val benchmarkState by cameraController.benchmarkState.collectAsState()
+    val uvcState by directUvcBridge.uvcState.collectAsState()
 
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
     var selectedExternalId by remember { mutableStateOf<String?>(null) }
     var selectedProfile by remember { mutableStateOf(CameraUseCaseProfile.PREVIEW_AND_ANALYSIS) }
-    var selectedUvcResolution by remember { mutableStateOf(UvcResolution.DEFAULT_CONSERVATIVE) }
+    var selectedUvcResolution by remember { mutableStateOf(UvcRequestedResolution.VGA_640X480) }
     var enableObjectDetection by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var reportCopied by remember { mutableStateOf(false) }
-    var benchmarkReportCopied by remember { mutableStateOf(false) }
     var hasCameraPermission by remember {
         mutableStateOf(cameraController.checkCameraPermission())
-    }
-
-    LaunchedEffect(usbDiagnostics.lastUpdatedAtMs) {
-        cameraController.refreshDiagnosticUvcDevices()
-    }
-
-    LaunchedEffect(selectedSource, uvcState) {
-        cameraController.syncDirectUvcDiagnosticState(selectedSource, uvcState)
-    }
-
-    LaunchedEffect(
-        selectedSource,
-        enableObjectDetection,
-        uvcState.sessionState,
-        uvcState.sessionGeneration
-    ) {
-        if (selectedSource == CameraSourceType.DIRECT_UVC &&
-            (uvcState.sessionState == UvcSessionState.DISCONNECTED ||
-                uvcState.sessionState == UvcSessionState.ERROR ||
-                uvcState.sessionState == UvcSessionState.IDLE) &&
-            enableObjectDetection
-        ) {
-            enableObjectDetection = false
-            cameraController.setDiagnosticObjectDetectionEnabled(false)
-        }
-    }
-
-    LaunchedEffect(uvcState.supportedResolutions, uvcState.requestedResolution) {
-        val allowed = UvcCapabilityResolver.selectableResolutions(uvcState)
-        if (allowed.none { it.width == selectedUvcResolution.width && it.height == selectedUvcResolution.height }) {
-            selectedUvcResolution = if (allowed.any {
-                    it.width == uvcState.requestedResolution.width && it.height == uvcState.requestedResolution.height
-                }
-            ) {
-                uvcState.requestedResolution
-            } else {
-                allowed.firstOrNull {
-                    it.width == UvcResolution.DEFAULT_CONSERVATIVE.width &&
-                        it.height == UvcResolution.DEFAULT_CONSERVATIVE.height
-                } ?: allowed.last()
-            }
-        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -170,7 +111,7 @@ fun CameraTestScreen(
         hasCameraPermission = granted
         if (granted) {
             cameraController.refreshCameraDiagnostics()
-            cameraController.refreshDiagnosticUvcDevices()
+            directUvcBridge.refreshDevices()
         }
     }
 
@@ -180,15 +121,15 @@ fun CameraTestScreen(
             return
         }
         if (sourceOverride == CameraSourceType.DIRECT_UVC) {
-            // Enforce single active camera source via centralized CameraController
+            // Enforce single active camera source: stop CameraX before starting Direct UVC
             enableObjectDetection = false
             cameraController.stopDiagnosticPreview()
-            cameraController.startDiagnosticUvcPreview(selectedUvcResolution)
+            directUvcBridge.startPreview(selectedUvcResolution)
             return
         }
 
         // Stop Direct UVC before binding any CameraX source
-        cameraController.stopDiagnosticUvcPreview()
+        directUvcBridge.stopPreview()
         val targetExtId = if (sourceOverride == CameraSourceType.EXTERNAL_USB) {
             selectedExternalId ?: hardwareSnapshot.externalCameraXIds.firstOrNull()
         } else {
@@ -205,28 +146,25 @@ fun CameraTestScreen(
     }
 
     fun exitScreen() {
-        cameraController.cancelBenchmark()
-        enableObjectDetection = false
-        cameraController.setDiagnosticObjectDetectionEnabled(false)
+        directUvcBridge.stopMonitoring()
         cameraController.stopDiagnosticMonitoring()
         onBack()
     }
 
     DisposableEffect(lifecycleOwner) {
         cameraController.startDiagnosticMonitoring()
-        cameraController.refreshBenchmarkTelemetry()
+        directUvcBridge.startMonitoring()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
-                cameraController.refreshDiagnosticUvcDevices()
-                cameraController.refreshBenchmarkTelemetry()
+                directUvcBridge.refreshDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            cameraController.cancelBenchmark()
+            directUvcBridge.stopMonitoring()
             cameraController.stopDiagnosticMonitoring()
         }
     }
@@ -257,7 +195,7 @@ fun CameraTestScreen(
                 reportCopied = false
                 hasCameraPermission = cameraController.checkCameraPermission()
                 cameraController.refreshCameraDiagnostics()
-                cameraController.refreshDiagnosticUvcDevices()
+                directUvcBridge.refreshDevices()
             }
         )
 
@@ -276,10 +214,10 @@ fun CameraTestScreen(
             onSelectExternalId = { selectedExternalId = it }
         )
 
-        // 5. Direct UVC guidance if CameraX cannot use the connected webcam
+        // 5. Guidance if CameraX cannot use the connected webcam
         val externalBlocked = (usbDiagnostics.hasVideoClassDevice || hardwareSnapshot.externalCamera2Ids.isNotEmpty()) &&
             hardwareSnapshot.externalCameraXIds.isEmpty()
-        if (externalBlocked && selectedSource != CameraSourceType.DIRECT_UVC) {
+        if (externalBlocked || (selectedSource == CameraSourceType.EXTERNAL_USB && cameraState is CameraState.Error)) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
@@ -293,17 +231,13 @@ fun CameraTestScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "CameraX external support unavailable",
+                        text = "Next step if CameraX does not support this webcam",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.primaryAction,
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
-                        text = if (uvcState.isSupportedInBuild) {
-                            "This webcam is visible over USB host but not exposed through CameraX on this phone. Select USB webcam (Direct UVC) below to test direct UVC video streaming."
-                        } else {
-                            "This webcam is visible over USB host but not exposed through CameraX on this phone. Direct UVC diagnostics are enabled in debug builds only."
-                        },
+                        text = "Required follow-up path: direct USB UVC streaming (if hardware supports UVC), common camera-frame abstraction, conversion to existing AI preprocessing input, and separate still capture handling for OCR.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.primaryText
                     )
@@ -330,9 +264,9 @@ fun CameraTestScreen(
                     if (cameraState is CameraState.Streaming || cameraState is CameraState.Initializing) {
                         cameraController.stopDiagnosticPreview()
                     }
-                    cameraController.refreshDiagnosticUvcDevices()
+                    directUvcBridge.refreshDevices()
                 } else {
-                    cameraController.stopDiagnosticUvcPreview()
+                    directUvcBridge.stopPreview()
                     if (cameraState is CameraState.Streaming || cameraState is CameraState.Initializing) {
                         cameraController.stopDiagnosticPreview()
                     }
@@ -348,9 +282,9 @@ fun CameraTestScreen(
             onSelectUvcResolution = { newRes ->
                 selectedUvcResolution = newRes
                 if (selectedSource == CameraSourceType.DIRECT_UVC &&
-                    uvcState.sessionState.isConnectingOrActive
+                    uvcState.sessionState == UvcSessionState.STREAMING
                 ) {
-                    cameraController.selectDiagnosticUvcResolution(newRes)
+                    directUvcBridge.startPreview(newRes)
                 }
             }
         )
@@ -365,7 +299,7 @@ fun CameraTestScreen(
             )
         } else {
             val startSubtitle = if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                "${selectedSource.displayName} • ${selectedUvcResolution.displayLabel}"
+                "${selectedSource.displayName} • ${selectedUvcResolution.label}"
             } else {
                 "${selectedSource.displayName} • ${selectedProfile.displayName}"
             }
@@ -376,26 +310,12 @@ fun CameraTestScreen(
                 onClick = { startSelectedPreview() }
             )
 
-            if (selectedSource == CameraSourceType.DIRECT_UVC &&
-                uvcState.activeDevice != null &&
-                !uvcState.hasUsbPermission
-            ) {
+            if (selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.hasUsbPermission) {
                 VisionSecondaryButton(
                     text = "Request UVC USB permission",
                     subtitle = uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "Tap when webcam is attached via OTG",
                     iconType = VisionIconType.RETRY,
-                    onClick = { cameraController.requestDiagnosticUsbPermission() }
-                )
-            }
-
-            if (selectedSource == CameraSourceType.DIRECT_UVC &&
-                (uvcState.sessionState == UvcSessionState.DISCONNECTED || uvcState.sessionState == UvcSessionState.ERROR)
-            ) {
-                VisionSecondaryButton(
-                    text = "Retry UVC connection",
-                    subtitle = "Re-check USB device, permission, and open UVC stream",
-                    iconType = VisionIconType.RETRY,
-                    onClick = { cameraController.retryDiagnosticUvcConnection() }
+                    onClick = { directUvcBridge.requestUsbPermission() }
                 )
             }
 
@@ -404,9 +324,8 @@ fun CameraTestScreen(
                 iconType = VisionIconType.BACK,
                 onClick = {
                     enableObjectDetection = false
-                    cameraController.setDiagnosticObjectDetectionEnabled(false)
                     cameraController.stopDiagnosticPreview()
-                    cameraController.stopDiagnosticUvcPreview()
+                    directUvcBridge.stopPreview()
                 }
             )
         }
@@ -431,119 +350,17 @@ fun CameraTestScreen(
                     modifier = Modifier.semantics { heading() }
                 )
 
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(240.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(colors.background)
                 ) {
                     if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                        val uvcStreamW = uvcState.frameMetadata.width.takeIf { it > 0 }
-                            ?: uvcState.negotiatedResolution?.width?.takeIf { it > 0 }
-                            ?: uvcState.requestedResolution.width
-                        val uvcStreamH = uvcState.frameMetadata.height.takeIf { it > 0 }
-                            ?: uvcState.negotiatedResolution?.height?.takeIf { it > 0 }
-                            ?: uvcState.requestedResolution.height
-                        val streamAspect = uvcStreamW.toFloat() / uvcStreamH.toFloat()
-                        val boxAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else streamAspect
-                        val (fittedW, fittedH) = if (boxAspect > streamAspect) {
-                            (maxHeight * streamAspect) to maxHeight
-                        } else {
-                            maxWidth to (maxWidth / streamAspect)
-                        }
-
-                        var diagnosticUvcViewRef by remember { mutableStateOf<android.view.View?>(null) }
-                        DisposableEffect(Unit) {
-                            onDispose {
-                                diagnosticUvcViewRef?.let { view ->
-                                    cameraController.detachDirectUvcPreviewView(view)
-                                }
-                                diagnosticUvcViewRef = null
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(fittedW, fittedH)
-                                .align(Alignment.Center)
-                        ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    cameraController.createDirectUvcPreviewView(ctx).also {
-                                        diagnosticUvcViewRef = it
-                                    }
-                                }
-                            )
-                        }
-
-                        val overlayHealthy = perceptionHealth.state != PerceptionHealthState.UNAVAILABLE &&
-                            perceptionHealth.state != PerceptionHealthState.ERROR &&
-                            perceptionHealth.state != PerceptionHealthState.STALE &&
-                            perceptionHealth.state != PerceptionHealthState.INACTIVE
-                        if (enableObjectDetection &&
-                            uvcState.sessionState.isLiveVideoActive &&
-                            yoloState.isReady &&
-                            yoloState.detections.isNotEmpty() &&
-                            overlayHealthy
-                        ) {
-                            DetectionOverlay(
-                                detections = yoloState.detections,
-                                streamWidth = uvcStreamW,
-                                streamHeight = uvcStreamH,
-                                selectedAlerts = yoloState.selectedAlerts,
-                                scaleMode = PreviewScaleMode.FIT_CENTER,
-                                preserveSourceAspect = true,
-                                isMirrored = false
-                            )
-                        }
-
-                        if (!uvcState.sessionState.isLiveVideoActive) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(colors.surfaceElevated)
-                                    .padding(16.dp)
-                                    .semantics(mergeDescendants = true) {},
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = when (uvcState.sessionState) {
-                                            UvcSessionState.DISCONNECTED -> "USB webcam disconnected"
-                                            UvcSessionState.PERMISSION_REQUIRED -> "USB permission required"
-                                            UvcSessionState.WAITING_USB_PERMISSION -> "Waiting for USB permission"
-                                            UvcSessionState.CONNECTING -> "Opening UVC stream..."
-                                            UvcSessionState.WAITING_FOR_FIRST_FRAME -> "Waiting for first valid frame..."
-                                            UvcSessionState.ERROR -> uvcState.statusMessage
-                                            UvcSessionState.DEVICE_DETECTED -> "UVC webcam ready — press Start preview"
-                                            UvcSessionState.IDLE -> "Direct UVC preview stopped"
-                                            UvcSessionState.UNSUPPORTED_IN_BUILD -> "Debug build required for Direct UVC"
-                                            UvcSessionState.STREAMING -> "Streaming"
-                                        },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (uvcState.sessionState == UvcSessionState.DISCONNECTED ||
-                                            uvcState.sessionState == UvcSessionState.ERROR
-                                        ) {
-                                            colors.emergencyAccent
-                                        } else {
-                                            colors.primaryText
-                                        },
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        text = "No live video frames active; previous frame buffer cleared.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.supportingText,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-                        }
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx -> directUvcBridge.createPreviewView(ctx) }
+                        )
                     } else {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -559,15 +376,10 @@ fun CameraTestScreen(
                             }
                         )
 
-                        val overlayHealthy = perceptionHealth.state != PerceptionHealthState.UNAVAILABLE &&
-                            perceptionHealth.state != PerceptionHealthState.ERROR &&
-                            perceptionHealth.state != PerceptionHealthState.STALE &&
-                            perceptionHealth.state != PerceptionHealthState.INACTIVE
                         if (enableObjectDetection &&
                             !activeSession.awaitingFreshFrameForDetection &&
                             yoloState.isReady &&
-                            yoloState.detections.isNotEmpty() &&
-                            overlayHealthy
+                            yoloState.detections.isNotEmpty()
                         ) {
                             DetectionOverlay(
                                 detections = yoloState.detections,
@@ -579,23 +391,14 @@ fun CameraTestScreen(
                     }
                 }
 
-                // Test object detection toggle (enabled for CameraX non-Preview-Only OR active Direct UVC streaming)
-                val canTestDetection = if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                    uvcState.isSupportedInBuild && uvcState.sessionState.isLiveVideoActive
-                } else {
+                // Test object detection toggle (disabled for PREVIEW_ONLY and DIRECT_UVC feasibility test)
+                val canTestDetection = selectedSource != CameraSourceType.DIRECT_UVC &&
                     selectedProfile != CameraUseCaseProfile.PREVIEW_ONLY
-                }
                 VisionSecondaryButton(
                     text = if (enableObjectDetection) "Test object detection: On" else "Test object detection: Off",
                     subtitle = when {
-                        selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.isSupportedInBuild ->
-                            "Direct UVC is enabled in debug builds only"
-                        selectedSource == CameraSourceType.DIRECT_UVC && !uvcState.sessionState.isLiveVideoActive ->
-                            "Start Direct UVC preview and receive valid frames to test YOLO"
-                        selectedSource == CameraSourceType.DIRECT_UVC && enableObjectDetection ->
-                            "Shared YOLO running (~5 FPS bounded) on live UVC frames (${uvcInferenceMetrics.completedInferenceCount} inferred)"
                         selectedSource == CameraSourceType.DIRECT_UVC ->
-                            "Reuses existing YOLO detector and speech controller on Direct UVC frames"
+                            "Out of scope for this Direct UVC feasibility step; inspecting UVC stream and raw frame metadata only"
                         !canTestDetection -> "Unavailable in Preview only profile"
                         enableObjectDetection && activeSession.awaitingFreshFrameForDetection ->
                             "Waiting for fresh analysis frames before starting alerts"
@@ -624,8 +427,8 @@ fun CameraTestScreen(
                     "Direct UVC error"
                 },
                 message = uvcState.lastError ?: uvcState.statusMessage,
-                retryLabel = "Retry UVC connection",
-                onRetry = { cameraController.retryDiagnosticUvcConnection() }
+                retryLabel = "Retry UVC preview",
+                onRetry = { startSelectedPreview(CameraSourceType.DIRECT_UVC) }
             )
         } else if (cameraState is CameraState.Error || activeSession.isDisconnected) {
             val errMsg = (cameraState as? CameraState.Error)?.message
@@ -646,12 +449,8 @@ fun CameraTestScreen(
             sessionInfo = activeSession,
             frameDiagnostics = frameDiagnostics,
             uvcState = uvcState,
-            uvcInferenceMetrics = uvcInferenceMetrics,
-            perceptionHealth = perceptionHealth,
-            yoloAnalysisGeneration = yoloState.analysisGeneration,
             yoloDetectionsCount = yoloState.detections.size,
             detectorStatus = yoloState.statusMessage,
-            detectorDiagnosticDetails = yoloState.diagnosticDetails,
             objectDetectionEnabled = enableObjectDetection
         )
 
@@ -662,492 +461,15 @@ fun CameraTestScreen(
             onClick = {
                 val report = buildString {
                     append(cameraController.buildDiagnosticReport())
-                    appendLine("  yoloEnabled=$enableObjectDetection status=${yoloState.statusMessage} detections=${yoloState.detections.size}")
+                    appendLine()
+                    append(directUvcBridge.formatDiagnosticReportSection())
                 }
                 clipboardManager.setText(AnnotatedString(report))
                 reportCopied = true
             }
         )
-
-        // 12. Developer-Only M1.3A / M1.3B Performance Benchmark Panel
-        PerformanceBenchmarkSection(
-            benchmarkState = benchmarkState,
-            benchmarkReportCopied = benchmarkReportCopied,
-            onToggleThread = { cameraController.toggleBenchmarkThreadOption(it) },
-            onSelectLiveThread = { cameraController.setBenchmarkLiveThreadCount(it) },
-            onSelectLiveRepeats = { cameraController.setBenchmarkLiveComparisonRepeats(it) },
-            onSelectSchedulerMode = { cameraController.setBenchmarkSchedulerMode(it) },
-            onSelectSustainedDuration = { cameraController.setBenchmarkSustainedDurationSeconds(it) },
-            onStartControlled = {
-                benchmarkReportCopied = false
-                cameraController.startControlledBenchmark()
-            },
-            onStartAbTensor = {
-                benchmarkReportCopied = false
-                cameraController.startAbTensorBenchmark()
-            },
-            onStartSameFrameAb = {
-                benchmarkReportCopied = false
-                cameraController.startSameFrameCameraAbComparison()
-            },
-            onStartLive = {
-                benchmarkReportCopied = false
-                cameraController.startLiveCameraBenchmark()
-            },
-            onStartLiveThreadCompare = {
-                benchmarkReportCopied = false
-                cameraController.startLiveThreadComparisonBenchmark()
-            },
-            onStartSustained = {
-                benchmarkReportCopied = false
-                cameraController.startSustainedThermalBenchmark()
-            },
-            onCancel = { cameraController.cancelBenchmark() },
-            onCopyReport = {
-                clipboardManager.setText(AnnotatedString(cameraController.buildBenchmarkReport()))
-                benchmarkReportCopied = true
-            }
-        )
     }
 }
-
-@Composable
-private fun PerformanceBenchmarkSection(
-    benchmarkState: BenchmarkUiState,
-    benchmarkReportCopied: Boolean,
-    onToggleThread: (Int) -> Unit,
-    onSelectLiveThread: (Int) -> Unit,
-    onSelectLiveRepeats: (Int) -> Unit,
-    onSelectSchedulerMode: (SchedulerBenchmarkMode) -> Unit,
-    onSelectSustainedDuration: (Int) -> Unit,
-    onStartControlled: () -> Unit,
-    onStartAbTensor: () -> Unit,
-    onStartSameFrameAb: () -> Unit,
-    onStartLive: () -> Unit,
-    onStartLiveThreadCompare: () -> Unit,
-    onStartSustained: () -> Unit,
-    onCancel: () -> Unit,
-    onCopyReport: () -> Unit
-) {
-    val colors = VisionEyeTheme.colors
-    val meta = benchmarkState.detectorMetadata
-    val thermal = benchmarkState.latestThermalSnapshot
-    val isRunning = benchmarkState.isRunning
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius),
-        color = colors.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(VisionEyeTokens.CardPaddingHorizontal),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "Performance benchmarks (developer)",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.primaryText,
-                modifier = Modifier.semantics { heading() }
-            )
-
-            MetricLine(
-                "Model",
-                meta?.let {
-                    val sizeKb = it.modelAssetSizeBytes?.let { b -> "${b / 1024} KB" } ?: "N/A"
-                    "YOLOv8n · ${it.modelInputLayout} ${it.modelInputShape} ${it.inputDataType} · $sizeKb"
-                } ?: "Initializing",
-                forceVertical = true
-            )
-            MetricLine(
-                "Runtime & threads",
-                meta?.let {
-                    "${it.activeThreadCount} active threads (${it.availableProcessors} cores)"
-                } ?: "N/A",
-                forceVertical = true
-            )
-            MetricLine(
-                "Execution backend",
-                meta?.runtimeExecutionNote ?: "TFLite CPU interpreter",
-                forceVertical = true
-            )
-            MetricLine(
-                "Device & thermal",
-                if (thermal != null) {
-                    val tempStr = thermal.batteryTempCelsius?.let { String.format(Locale.US, "%.1f C", it) } ?: "N/A"
-                    val batStr = thermal.batteryLevelPercent?.let { "$it%" } ?: "N/A"
-                    "Thermal=${thermal.thermalStatusLabel} · Battery=$batStr (${thermal.batteryStatusLabel}, Battery temp=$tempStr)"
-                } else {
-                    "Unavailable"
-                },
-                forceVertical = true
-            )
-            MetricLine(
-                "Benchmark state",
-                "${benchmarkState.lifecycleState.name}: ${benchmarkState.statusMessage}",
-                forceVertical = true
-            )
-
-            if (isRunning) {
-                LinearProgressIndicator(
-                    progress = { benchmarkState.progressFraction.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = colors.primaryAction,
-                    trackColor = colors.background
-                )
-                Text(
-                    text = benchmarkState.progressLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.primaryAction
-                )
-                VisionSecondaryButton(
-                    text = "Cancel active benchmark",
-                    iconType = VisionIconType.ERROR,
-                    onClick = onCancel
-                )
-            } else {
-                Text(
-                    text = "Controlled benchmark candidate CPU threads",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    benchmarkState.availableThreadOptions.forEach { count ->
-                        val selected = count in benchmarkState.selectedCandidateThreads
-                        Surface(
-                            onClick = { onToggleThread(count) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) colors.primaryAction else colors.background,
-                            border = BorderStroke(1.dp, if (selected) colors.primaryAction else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .semantics {
-                                    role = Role.Checkbox
-                                    stateDescription = if (selected) "Selected" else "Not selected"
-                                    contentDescription = "$count CPU threads"
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                                Text(
-                                    text = "${count}T",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) colors.onPrimaryAction else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = "Live / sustained scheduler mode",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SchedulerBenchmarkMode.entries.forEach { mode ->
-                        val isSelected = benchmarkState.schedulerMode == mode
-                        SourceOptionButton(
-                            label = mode.displayName,
-                            selected = isSelected,
-                            enabled = true,
-                            onClick = { onSelectSchedulerMode(mode) }
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Sustained run duration",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(60 to "1 min quick", 300 to "5 min standard").forEach { (sec, label) ->
-                        val isSelected = benchmarkState.sustainedDurationSeconds == sec
-                        Surface(
-                            onClick = { onSelectSustainedDuration(sec) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) colors.primaryAction else colors.background,
-                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .semantics {
-                                    role = Role.RadioButton
-                                    stateDescription = if (isSelected) "Selected" else "Not selected"
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = "Live single-run CPU threads (2T vs 4T)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(2, 4).forEach { count ->
-                        val isSelected = benchmarkState.selectedLiveThreadCount == count
-                        Surface(
-                            onClick = { onSelectLiveThread(count) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) colors.primaryAction else colors.background,
-                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .semantics {
-                                    role = Role.RadioButton
-                                    stateDescription = if (isSelected) "Selected" else "Not selected"
-                                    contentDescription = "$count live CPU threads"
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = "${count}T live",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = "Paired 2T vs 4T live repeats (alternating order)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(1 to "1x (4T→2T)", 2 to "2x (4→2→2→4)").forEach { (rep, label) ->
-                        val isSelected = benchmarkState.liveComparisonRepeats == rep
-                        Surface(
-                            onClick = { onSelectLiveRepeats(rep) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) colors.primaryAction else colors.background,
-                            border = BorderStroke(1.dp, if (isSelected) colors.primaryAction else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .semantics {
-                                    role = Role.RadioButton
-                                    stateDescription = if (isSelected) "Selected" else "Not selected"
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) colors.onPrimaryAction else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
-
-                VisionPrimaryButton(
-                    text = "Run A/B tensor benchmark (10w / 50m)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartAbTensor
-                )
-                VisionSecondaryButton(
-                    text = "Verify A/B on 1 live camera frame",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartSameFrameAb
-                )
-                VisionSecondaryButton(
-                    text = "Run controlled thread sweep (10w / 50m)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartControlled
-                )
-                VisionSecondaryButton(
-                    text = "Run live phone benchmark (${benchmarkState.selectedLiveThreadCount}T · 10s / 60s)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartLive
-                )
-                VisionSecondaryButton(
-                    text = "Run paired 2T vs 4T live comparison (${benchmarkState.liveComparisonRepeats}x · 10s / 30s)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartLiveThreadCompare
-                )
-                VisionSecondaryButton(
-                    text = "Run sustained thermal (${benchmarkState.sustainedDurationSeconds}s)",
-                    iconType = VisionIconType.OBSTACLE_DETECTION,
-                    onClick = onStartSustained
-                )
-            }
-
-            if (benchmarkState.errorMessage != null) {
-                Text(
-                    text = benchmarkState.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.emergencyAccent
-                )
-            }
-
-            if (benchmarkState.controlledResults.isNotEmpty()) {
-                Text(
-                    text = "Controlled synthetic results (latency/stability only)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                benchmarkState.controlledResults.forEach { res ->
-                    val tot = res.stageLatencies.detectorTotal
-                    val interp = res.stageLatencies.interpreter
-                    val cons = res.consistencyAgainstBaseline
-                    val consText = if (cons != null) {
-                        "overlap=${String.format(Locale.US, "%.0f%%", cons.classOverlapRatio * 100)} IoU=${String.format(Locale.US, "%.2f", cons.meanMatchedIoU)}"
-                    } else {
-                        "baseline"
-                    }
-                    MetricLine(
-                        label = "${res.threadCount}T (n=${tot.sampleCount}, init=${res.initializationDurationMs?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"}ms)",
-                        value = "det mean=${fmtDistMs(tot)} p50=${String.format(Locale.US, "%.1f", tot.p50Ms)} p95=${String.format(Locale.US, "%.1f", tot.p95Ms)} · interp mean=${fmtDistMs(interp)} · $consText",
-                        forceVertical = true
-                    )
-                }
-            }
-
-            benchmarkState.abBenchmarkSummary?.let { ab ->
-                val refTensor = ab.referenceResult.stageLatencies.tensorPrep
-                val optTensor = ab.optimizedResult.stageLatencies.tensorPrep
-                val refDet = ab.referenceResult.stageLatencies.detectorTotal
-                val optDet = ab.optimizedResult.stageLatencies.detectorTotal
-                Text(
-                    text = "A/B tensor prep (${ab.threadCount}T, ${ab.frameWidth}x${ab.frameHeight})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                MetricLine(
-                    "Original scalar tensorPrep / total",
-                    "tensor=${fmtDistMs(refTensor)} (p50=${String.format(Locale.US, "%.1f", refTensor.p50Ms)} p95=${String.format(Locale.US, "%.1f", refTensor.p95Ms)}) · det=${fmtDistMs(refDet)}",
-                    forceVertical = true
-                )
-                MetricLine(
-                    "Optimized bulk tensorPrep / total",
-                    "tensor=${fmtDistMs(optTensor)} (p50=${String.format(Locale.US, "%.1f", optTensor.p50Ms)} p95=${String.format(Locale.US, "%.1f", optTensor.p95Ms)}) · det=${fmtDistMs(optDet)}",
-                    forceVertical = true
-                )
-                ab.tensorEquivalence?.let { eq ->
-                    MetricLine(
-                        "Raw tensor & scratch",
-                        "bitwiseEqual=${eq.isBitwiseEqual} (maxDiff=${eq.maxAbsDiff}) · scratch=${String.format(Locale.US, "%.2f", ab.scratchMemoryBytes / (1024.0 * 1024.0))} MiB",
-                        forceVertical = true
-                    )
-                }
-                ab.outputConsistency?.let { cons ->
-                    MetricLine("Output check", cons.evidenceNote, forceVertical = true)
-                }
-            }
-
-            benchmarkState.sameFrameAbResult?.let { sf ->
-                Text(
-                    text = "Same-frame live A/B verification (${sf.frameWidth}x${sf.frameHeight})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                MetricLine(
-                    "Tensor & detections",
-                    "bitwiseEqual=${sf.tensorEquivalence?.isBitwiseEqual} · ref=${sf.outputConsistency.baselineCount} ${sf.outputConsistency.baselineClassIds} vs opt=${sf.outputConsistency.candidateCount} ${sf.outputConsistency.candidateClassIds} · IoU=${String.format(Locale.US, "%.2f", sf.outputConsistency.meanMatchedIoU)}",
-                    forceVertical = true
-                )
-                MetricLine("Note", sf.verificationNote, forceVertical = true)
-            }
-
-            benchmarkState.liveSummary?.let { live ->
-                Text(
-                    text = "Live camera benchmark summary (${live.schedulerTargetFpsConfigured.let { if (it > 0) "$it FPS" else "Unthrottled" }})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                MetricLine("Regime", live.bottleneckClassification, forceVertical = true)
-                MetricLine(
-                    "Throughput (physical cam FPS unavailable)",
-                    "analyzerDelivered=${String.format(Locale.US, "%.1f", live.receivedFps)} FPS · admitted=${String.format(Locale.US, "%.1f", live.admittedFps)} FPS · completed=${String.format(Locale.US, "%.1f", live.completedFps)} FPS (appSkipped=${live.droppedFrames}, fails=${live.failedFrames})",
-                    forceVertical = true
-                )
-                MetricLine(
-                    "Stage means / rolling p95 (ms)",
-                    "conv=${fmtMeanP95(live.stageLatencies.conversion)} | rot=${fmtMeanP95(live.stageLatencies.rotationPreprocess)} | tensor=${fmtMeanP95(live.stageLatencies.tensorPrep)} | interp=${fmtMeanP95(live.stageLatencies.interpreter)} | decode=${fmtMeanP95(live.stageLatencies.decode)} | nms=${fmtMeanP95(live.stageLatencies.nms)} | dec=${fmtMeanP95(live.stageLatencies.decisionEngine)} | total=${fmtMeanP95(live.stageLatencies.totalFrameProcessing)}",
-                    forceVertical = true
-                )
-                MetricLine(
-                    "Host arrival freshness mean / p95 (ms)",
-                    "arrival->start=${fmtMeanP95(live.freshnessLatencies.arrivalToAdmissionMs)} | start->done=${fmtMeanP95(live.freshnessLatencies.analysisStartToCompletionMs)} | arrival->pub=${fmtMeanP95(live.freshnessLatencies.arrivalToPublicationMs)}",
-                    forceVertical = true
-                )
-            }
-
-            benchmarkState.liveThreadComparison?.let { cmp ->
-                Text(
-                    text = "Live 2T vs 4T comparison (${cmp.executionOrder.joinToString("→")})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                MetricLine(
-                    "Paired summary",
-                    "2T meanDet=${String.format(Locale.US, "%.1f", cmp.twoThreadDetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", cmp.twoThreadCompletedFps)} FPS) vs 4T meanDet=${String.format(Locale.US, "%.1f", cmp.fourThreadDetectorMeanMs)}ms (${String.format(Locale.US, "%.1f", cmp.fourThreadCompletedFps)} FPS)",
-                    forceVertical = true
-                )
-            }
-
-            val early = benchmarkState.sustainedEarlyWindow
-            val late = benchmarkState.sustainedLateWindow
-            if (early != null && late != null) {
-                Text(
-                    text = "Sustained thermal drift comparison",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText
-                )
-                MetricLine(
-                    early.windowLabel,
-                    "FPS=${String.format(Locale.US, "%.1f", early.completedFps)} · det=${fmtMeanP95(early.detectorTotal)} · interp=${fmtMeanP95(early.interpreter)} · thermal=${early.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
-                    forceVertical = true
-                )
-                MetricLine(
-                    late.windowLabel,
-                    "FPS=${String.format(Locale.US, "%.1f", late.completedFps)} · det=${fmtMeanP95(late.detectorTotal)} · interp=${fmtMeanP95(late.interpreter)} · thermal=${late.thermalSnapshot?.thermalStatusLabel ?: "N/A"}",
-                    forceVertical = true
-                )
-            }
-
-            if (benchmarkState.lastCompletedReportText != null || benchmarkState.lifecycleState != BenchmarkLifecycleState.IDLE) {
-                VisionSecondaryButton(
-                    text = if (benchmarkReportCopied) "Benchmark report copied" else "Copy benchmark report",
-                    iconType = if (benchmarkReportCopied) VisionIconType.CHECK else VisionIconType.READ_TEXT,
-                    onClick = onCopyReport
-                )
-            }
-        }
-    }
-}
-
-private fun fmtDistMs(d: LatencyDistributionSnapshot): String =
-    if (d.sampleCount == 0) "N/A" else "${String.format(Locale.US, "%.1f", d.meanMs)}ms"
-
-private fun fmtMeanP95(d: LatencyDistributionSnapshot): String =
-    if (d.sampleCount == 0) "N/A" else "${String.format(Locale.US, "%.1f", d.meanMs)}/${String.format(Locale.US, "%.1f", d.p95Ms)}"
 
 @Composable
 private fun FeasibilityStatusSection(
@@ -1157,16 +479,23 @@ private fun FeasibilityStatusSection(
 ) {
     val (bannerText, severity) = if (selectedSource == CameraSourceType.DIRECT_UVC) {
         when (uvcState.sessionState) {
-            UvcSessionState.STREAMING ->
-                "Direct UVC streaming (${uvcState.frameMetadata.validFrameCount} valid frames)" to VisionStatusSeverity.SUCCESS
-            UvcSessionState.WAITING_FOR_FIRST_FRAME,
+            UvcSessionState.STREAMING -> {
+                val msg = if (uvcState.frameMetadata.receivedFrameCount > 0L) {
+                    "Direct UVC frames received (${uvcState.frameMetadata.receivedFrameCount})"
+                } else {
+                    "Direct UVC preview active (waiting for frame callback)"
+                }
+                msg to if (uvcState.frameMetadata.receivedFrameCount > 0L) {
+                    VisionStatusSeverity.SUCCESS
+                } else {
+                    VisionStatusSeverity.ACTIVE
+                }
+            }
             UvcSessionState.CONNECTING,
-            UvcSessionState.WAITING_USB_PERMISSION,
-            UvcSessionState.DEVICE_DETECTED -> uvcState.statusMessage to VisionStatusSeverity.ACTIVE
+            UvcSessionState.WAITING_USB_PERMISSION -> uvcState.statusMessage to VisionStatusSeverity.ACTIVE
             UvcSessionState.ERROR,
             UvcSessionState.DISCONNECTED -> (uvcState.lastError ?: uvcState.statusMessage) to VisionStatusSeverity.ERROR
-            UvcSessionState.PERMISSION_REQUIRED,
-            UvcSessionState.UNSUPPORTED_IN_BUILD,
+            UvcSessionState.UNSUPPORTED_IN_BUILD -> uvcState.statusMessage to VisionStatusSeverity.WARNING
             UvcSessionState.IDLE -> uvcState.statusMessage to VisionStatusSeverity.WARNING
         }
     } else {
@@ -1434,11 +763,11 @@ private fun SourceSelectionSection(
     selectedSource: CameraSourceType,
     hardwareSnapshot: CameraHardwareSnapshot,
     selectedProfile: CameraUseCaseProfile,
-    selectedUvcResolution: UvcResolution,
+    selectedUvcResolution: UvcRequestedResolution,
     uvcState: UvcDiagnosticState,
     onSelectSource: (CameraSourceType) -> Unit,
     onSelectProfile: (CameraUseCaseProfile) -> Unit,
-    onSelectUvcResolution: (UvcResolution) -> Unit
+    onSelectUvcResolution: (UvcRequestedResolution) -> Unit
 ) {
     val colors = VisionEyeTheme.colors
     val hasExternalCameraX = hardwareSnapshot.externalCameraXIds.isNotEmpty()
@@ -1493,22 +822,16 @@ private fun SourceSelectionSection(
             )
 
             if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                val resolutionOptions = UvcCapabilityResolver.selectableResolutions(uvcState)
-                val capabilitiesKnown = uvcState.supportedResolutions.isNotEmpty()
                 Text(
-                    text = if (capabilitiesKnown) {
-                        "Supported UVC resolutions (${resolutionOptions.size})"
-                    } else {
-                        "Initial UVC resolution (device capabilities queried on open)"
-                    },
+                    text = "Direct UVC target resolution",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.primaryAction
                 )
 
-                resolutionOptions.forEach { res ->
+                UvcRequestedResolution.entries.forEach { res ->
                     SourceOptionButton(
-                        label = res.displayLabel,
-                        selected = selectedUvcResolution.width == res.width && selectedUvcResolution.height == res.height,
+                        label = res.label,
+                        selected = selectedUvcResolution == res,
                         enabled = uvcState.isSupportedInBuild,
                         onClick = { onSelectUvcResolution(res) }
                     )
@@ -1591,12 +914,8 @@ private fun DiagnosticMetricsSection(
     sessionInfo: ActiveCameraSessionInfo,
     frameDiagnostics: FrameAnalysisDiagnostics,
     uvcState: UvcDiagnosticState,
-    uvcInferenceMetrics: BoundedPipelineMetrics,
-    perceptionHealth: PerceptionHealthSnapshot,
-    yoloAnalysisGeneration: Long,
     yoloDetectionsCount: Int,
     detectorStatus: String,
-    detectorDiagnosticDetails: String?,
     objectDetectionEnabled: Boolean
 ) {
     val colors = VisionEyeTheme.colors
@@ -1618,28 +937,11 @@ private fun DiagnosticMetricsSection(
                 modifier = Modifier.semantics { heading() }
             )
 
-            MetricLine(
-                "Perception health",
-                "${perceptionHealth.state.label}: ${perceptionHealth.reason}",
-                forceVertical = true
-            )
-            MetricLine("Analysis generation", yoloAnalysisGeneration.toString())
-
             if (selectedSource == CameraSourceType.DIRECT_UVC) {
-                val frame = uvcState.frameMetadata
-                val isLive = uvcState.sessionState.isLiveVideoActive
-                val supportedSizesText = if (uvcState.supportedResolutions.isEmpty()) {
-                    "Not yet discovered"
-                } else {
-                    uvcState.supportedResolutions.joinToString(", ") { it.sizeKey }
-                }
-                MetricLine("Active source", selectedSource.displayName)
-                MetricLine("Active session ID", uvcState.sessionGeneration.toString())
                 MetricLine("Direct UVC state", uvcState.sessionState.label)
                 MetricLine(
                     "UVC device",
-                    uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "None",
-                    forceVertical = true
+                    uvcState.connectedProductName ?: uvcState.connectedDeviceName ?: "None"
                 )
                 MetricLine(
                     "UVC VID / PID",
@@ -1650,77 +952,30 @@ private fun DiagnosticMetricsSection(
                     }
                 )
                 MetricLine("UVC USB permission", if (uvcState.hasUsbPermission) "Granted" else "Not granted")
-                MetricLine("Requested resolution", uvcState.requestedResolutionLabel)
-                MetricLine("Negotiated resolution", uvcState.negotiatedResolutionLabel)
+                MetricLine(
+                    "Requested resolution",
+                    "${uvcState.requestedResolution.width} x ${uvcState.requestedResolution.height}"
+                )
+                MetricLine("Negotiated stream", uvcState.negotiatedResolutionLabel)
                 MetricLine(
                     "Supported UVC sizes",
-                    supportedSizesText,
-                    forceVertical = true
+                    uvcState.supportedPreviewSizes.take(5).ifEmpty { listOf("Unqueried") }.joinToString(", ")
                 )
-                MetricLine("Requested transport", uvcState.requestedTransportFormat)
                 MetricLine(
-                    "Negotiated transport",
-                    uvcState.negotiatedTransportFormat,
-                    forceVertical = true
-                )
-                MetricLine("Decoded pixel format", frame.decodedPixelFormat)
-                MetricLine("Valid frames", frame.validFrameCount.toString())
-                MetricLine("Invalid frames", frame.invalidFrameCount.toString())
-                MetricLine(
-                    "Received valid FPS",
-                    if (isLive) {
-                        "${String.format(Locale.US, "%.1f", frame.receivedFps)} FPS"
+                    "UVC callback frame",
+                    if (uvcState.frameMetadata.width > 0 && uvcState.frameMetadata.height > 0) {
+                        "${uvcState.frameMetadata.width} x ${uvcState.frameMetadata.height} (${uvcState.frameMetadata.formatLabel}, ${uvcState.frameMetadata.byteCount} B)"
                     } else {
-                        "0.0 FPS"
+                        "Waiting"
                     }
                 )
                 MetricLine(
-                    "Object detection state",
-                    if (objectDetectionEnabled && isLive) "On ($detectorStatus)" else "Off ($detectorStatus)"
+                    "UVC received FPS",
+                    "${String.format(Locale.US, "%.1f", uvcState.frameMetadata.receivedFps)} FPS (${uvcState.frameMetadata.receivedFrameCount} frames)"
                 )
-                MetricLine(
-                    "Current detections",
-                    if (objectDetectionEnabled && isLive) yoloDetectionsCount.toString() else "0"
-                )
-                MetricLine(
-                    "Completed inference FPS",
-                    if (objectDetectionEnabled && isLive) {
-                        "${String.format(Locale.US, "%.1f", uvcInferenceMetrics.completedInferenceFps)} FPS"
-                    } else {
-                        "0.0 FPS"
-                    }
-                )
-                MetricLine("Analysis frame count", uvcInferenceMetrics.completedInferenceCount.toString())
-                MetricLine("Dropped / skipped frames", uvcInferenceMetrics.droppedOrSkippedCount.toString())
-                MetricLine("Conversion latency", "${uvcInferenceMetrics.lastConversionDurationMs} ms")
-                MetricLine("Inference latency", "${uvcInferenceMetrics.lastInferenceDurationMs} ms")
-                MetricLine(
-                    "Last processed frame age",
-                    uvcInferenceMetrics.lastProcessedFrameAgeMs?.let { "$it ms" } ?: "Unavailable"
-                )
-                MetricLine(
-                    "Frame buffer size",
-                    if (isLive && frame.byteCount > 0) {
-                        "${frame.byteCount} B (${frame.width} x ${frame.height})"
-                    } else {
-                        "0 B"
-                    }
-                )
-                MetricLine(
-                    "Time since last valid frame",
-                    frame.timeSinceLastValidFrameMs?.let { "$it ms" } ?: "Unavailable"
-                )
-                val combinedError = uvcState.lastError
-                    ?: uvcInferenceMetrics.lastError
-                    ?: detectorDiagnosticDetails
-                    ?: "None"
-                MetricLine(
-                    "Last camera / inference error",
-                    combinedError,
-                    forceVertical = combinedError.length > 20
-                )
+                MetricLine("Last UVC error", uvcState.lastError ?: "None")
                 Text(
-                    text = "Buffer ownership: ${frame.ownershipNote}",
+                    text = "Buffer ownership: ${uvcState.frameMetadata.ownershipNote}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.supportingText
                 )
@@ -1769,68 +1024,25 @@ private fun DiagnosticMetricsSection(
 }
 
 @Composable
-private fun MetricLine(
-    label: String,
-    value: String,
-    forceVertical: Boolean = false
-) {
+private fun MetricLine(label: String, value: String) {
     val colors = VisionEyeTheme.colors
-    val fontScale = LocalConfiguration.current.fontScale
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) {}
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val useVertical = forceVertical ||
-            fontScale >= 1.15f ||
-            maxWidth < 340.dp ||
-            value.length > 22 ||
-            label.length > 24
-
-        if (useVertical) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.primaryText,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.supportingText,
-                    modifier = Modifier.weight(0.48f)
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.primaryText,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(0.52f)
-                )
-            }
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.supportingText,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.primaryText,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

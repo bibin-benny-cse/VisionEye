@@ -3,19 +3,10 @@ package com.bibin.visioneye.speech
 import android.util.Log
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
-import com.bibin.visioneye.fusion.decision.ExpiredTrackInfo
-import com.bibin.visioneye.fusion.decision.HazardLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.ArrayDeque
-
-enum class WarningDeliveryOutcome {
-    STARTED,
-    COMPLETED,
-    FAILED_OR_REJECTED,
-    CANCELLED_OR_EXPIRED
-}
 
 /**
  * Representation of a speech alert queued for sequential vocalization.
@@ -23,13 +14,11 @@ enum class WarningDeliveryOutcome {
  * @property alert The candidate navigation alert.
  * @property semanticKey Stable unique deduplication key (e.g. "chair|LEFT|MEDIUM").
  * @property enqueuedTimestampMs Epoch millisecond when the alert was enqueued.
- * @property generation Analysis generation active when the alert was submitted.
  */
 data class QueuedSpeechAlert(
     val alert: AlertCandidate,
     val semanticKey: String,
-    val enqueuedTimestampMs: Long = System.currentTimeMillis(),
-    val generation: Long = 0L
+    val enqueuedTimestampMs: Long = System.currentTimeMillis()
 )
 
 /**
@@ -66,26 +55,12 @@ interface SpeechEventArbitrator {
         }
     }
 
-    fun submitForGeneration(alerts: List<AlertCandidate>, generation: Long) {
-        submit(alerts)
-    }
-
     val queuedCount: Int
     val isSpeaking: Boolean
     val activeAlert: AlertCandidate?
     val state: StateFlow<SpeechArbitratorState>
 
     fun clear(stopActiveSpeech: Boolean = true)
-
-    fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean = true) {
-        clear(stopActiveSpeech)
-    }
-
-    fun onTracksExpired(expiredTracks: List<ExpiredTrackInfo>) {}
-
-    fun resetSessionSpeechState(stopActiveSpeech: Boolean = false) {}
-
-    fun setWarningDeliveryListener(listener: ((AlertCandidate, WarningDeliveryOutcome, Long) -> Unit)?) {}
 }
 
 /**
@@ -97,8 +72,7 @@ class DefaultSpeechEventArbitrator(
     private val speechController: SpeechController,
     val pendingAlertMaxAgeMs: Long = 4000L,
     val activeUtteranceTimeoutMs: Long = 10000L,
-    private val clock: () -> Long = { System.currentTimeMillis() },
-    initialGeneration: Long = 1L
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) : SpeechEventArbitrator, SpeechUtteranceListener {
 
     private val lock = Any()
@@ -108,11 +82,7 @@ class DefaultSpeechEventArbitrator(
     private var _activeAlert: AlertCandidate? = null
     private var activeUtteranceId: String? = null
     private var activeUtteranceStartedAtMs: Long = 0L
-    private var activeUtteranceGeneration: Long = initialGeneration
     private var lastCompletedMessage: String? = null
-    private var activeGeneration: Long = initialGeneration
-    @Volatile
-    private var warningDeliveryListener: ((AlertCandidate, WarningDeliveryOutcome, Long) -> Unit)? = null
 
     private val _state = MutableStateFlow(SpeechArbitratorState())
     override val state: StateFlow<SpeechArbitratorState> = _state.asStateFlow()
@@ -130,50 +100,11 @@ class DefaultSpeechEventArbitrator(
         speechController.addUtteranceListener(this)
     }
 
-    override fun setWarningDeliveryListener(listener: ((AlertCandidate, WarningDeliveryOutcome, Long) -> Unit)?) {
-        warningDeliveryListener = listener
-    }
-
-    private fun dispatchDeliveryNotifications(notifications: List<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>) {
-        val listener = warningDeliveryListener ?: return
-        for ((alert, outcome, generation) in notifications) {
-            listener(alert, outcome, generation)
-        }
-    }
-
-    override fun submit(alert: AlertCandidate): Boolean {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
-        val accepted = synchronized(lock) {
-            submitLocked(alert, activeGeneration, notifications)
-        }
-        dispatchDeliveryNotifications(notifications)
-        return accepted
-    }
-
-    override fun submitForGeneration(alerts: List<AlertCandidate>, generation: Long) {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
-        synchronized(lock) {
-            if (generation != activeGeneration) {
-                Log.d(TAG, "Rejecting stale obstacle speech batch for generation=$generation (active=$activeGeneration)")
-                return
-            }
-            for (alert in alerts) {
-                if (generation != activeGeneration) break
-                submitLocked(alert, generation, notifications)
-            }
-        }
-        dispatchDeliveryNotifications(notifications)
-    }
-
-    private fun submitLocked(
-        alert: AlertCandidate,
-        generation: Long,
-        outNotifications: MutableList<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>
-    ): Boolean {
+    override fun submit(alert: AlertCandidate): Boolean = synchronized(lock) {
         val now = clock()
 
         // Recover automatically if a previous utterance's completion callback never arrived
-        recoverFromMissingCallbackLocked(now, outNotifications)
+        recoverFromMissingCallbackLocked(now)
 
         val key = getSemanticKey(alert)
 
@@ -183,25 +114,12 @@ class DefaultSpeechEventArbitrator(
             return false
         }
 
-        // Remove stale pending lower-hazard alerts for the same track when escalating to URGENT
-        if (alert.hazardLevel == HazardLevel.URGENT && alert.trackId != null) {
-            val iter = pendingQueue.iterator()
-            while (iter.hasNext()) {
-                val queuedItem = iter.next()
-                if (queuedItem.alert.trackId == alert.trackId && queuedItem.alert.hazardLevel.rank < alert.hazardLevel.rank) {
-                    iter.remove()
-                    activeOrPendingKeys.remove(queuedItem.semanticKey)
-                    outNotifications.add(Triple(queuedItem.alert, WarningDeliveryOutcome.CANCELLED_OR_EXPIRED, queuedItem.generation))
-                }
-            }
+        // If an object moves to a new position, clear earlier spoken positions of this class
+        // only if they are not currently active or pending in the queue
+        val otherPositions = spokenSemanticKeys.filter {
+            it.startsWith("${alert.className}|", ignoreCase = true) && !it.equals(key, ignoreCase = true)
         }
-
-        // If an object transitions to a new position/proximity/hazard, clear earlier spoken keys for that track/class
-        val prefix = trackKeyPrefix(alert)
-        val otherStates = spokenSemanticKeys.filter {
-            it.startsWith(prefix, ignoreCase = true) && !it.equals(key, ignoreCase = true)
-        }
-        for (otherKey in otherStates) {
+        for (otherKey in otherPositions) {
             if (!activeOrPendingKeys.contains(otherKey)) {
                 spokenSemanticKeys.remove(otherKey)
             }
@@ -210,27 +128,13 @@ class DefaultSpeechEventArbitrator(
         val queued = QueuedSpeechAlert(
             alert = alert,
             semanticKey = key,
-            enqueuedTimestampMs = now,
-            generation = generation
+            enqueuedTimestampMs = now
         )
 
         activeOrPendingKeys.add(key)
 
-        val currentActive = _activeAlert
-        val shouldPreemptLowerActive = currentActive != null &&
-            alert.hazardLevel == HazardLevel.URGENT &&
-            currentActive.hazardLevel.rank < HazardLevel.URGENT.rank
-
-        if (currentActive == null || shouldPreemptLowerActive) {
-            if (currentActive != null) {
-                activeOrPendingKeys.remove(getSemanticKey(currentActive))
-                outNotifications.add(Triple(currentActive, WarningDeliveryOutcome.CANCELLED_OR_EXPIRED, activeUtteranceGeneration))
-                _activeAlert = null
-                activeUtteranceId = null
-                activeUtteranceStartedAtMs = 0L
-            }
-            // Escalate urgent hazard immediately; DefaultSpeechController arbitrates priority preemption safely.
-            startSpeakingLocked(queued, now, outNotifications)
+        if (_activeAlert == null) {
+            startSpeakingLocked(queued, now)
         } else {
             pendingQueue.addLast(queued)
             updateStateLocked()
@@ -243,44 +147,26 @@ class DefaultSpeechEventArbitrator(
      * Checks whether an active utterance has exceeded [activeUtteranceTimeoutMs] without a
      * completion/error callback and recovers cleanly by advancing the queue.
      */
-    fun checkActiveTimeout(): Boolean {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
-        val recovered = synchronized(lock) {
-            recoverFromMissingCallbackLocked(clock(), notifications)
-        }
-        dispatchDeliveryNotifications(notifications)
-        return recovered
+    fun checkActiveTimeout(): Boolean = synchronized(lock) {
+        recoverFromMissingCallbackLocked(clock())
     }
 
-    private fun recoverFromMissingCallbackLocked(
-        now: Long,
-        outNotifications: MutableList<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>
-    ): Boolean {
+    private fun recoverFromMissingCallbackLocked(now: Long): Boolean {
         val currentId = activeUtteranceId ?: return false
         if ((now - activeUtteranceStartedAtMs) >= activeUtteranceTimeoutMs) {
             Log.w(TAG, "Active utterance callback missing after ${now - activeUtteranceStartedAtMs}ms; recovering id=$currentId")
-            handleUtteranceFinishedLocked(
-                recordCompleted = false,
-                outcome = WarningDeliveryOutcome.FAILED_OR_REJECTED,
-                advanceQueue = true,
-                outNotifications = outNotifications
-            )
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
             return true
         }
         return false
     }
 
-    private fun startSpeakingLocked(
-        item: QueuedSpeechAlert,
-        now: Long,
-        outNotifications: MutableList<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>
-    ) {
+    private fun startSpeakingLocked(item: QueuedSpeechAlert, now: Long) {
         _activeAlert = item.alert
         val utteranceId = SpeechIdGenerator.nextUtteranceId("visioneye_arb")
         activeUtteranceId = utteranceId
         activeUtteranceStartedAtMs = now
-        activeUtteranceGeneration = item.generation
-        // Do NOT mark spokenSemanticKeys here; wait until onUtteranceCompleted confirms playback.
+        spokenSemanticKeys.add(item.semanticKey)
         updateStateLocked()
 
         val priority = item.alert.priority.toSpeechPriority()
@@ -292,113 +178,67 @@ class DefaultSpeechEventArbitrator(
             createdAtMs = item.enqueuedTimestampMs,
             ttlMs = pendingAlertMaxAgeMs,
             deduplicationKey = item.semanticKey,
-            mode = VisionMode.NAVIGATE,
-            sessionId = "obstacle_gen_${item.generation}",
-            isIntentionalRepeat = item.alert.isEscalation || item.alert.hazardLevel == HazardLevel.URGENT
+            mode = VisionMode.NAVIGATE
         )
 
         Log.d(TAG, "Speaking obstacle alert id=$utteranceId priority=$priority")
         val submission = speechController.submit(event)
         if (!submission.accepted && activeUtteranceId == utteranceId) {
-            // Rejected immediately (e.g. engine unavailable or suspended for listening): do not stay stuck or pretend spoken
-            handleUtteranceFinishedLocked(
-                recordCompleted = false,
-                outcome = WarningDeliveryOutcome.FAILED_OR_REJECTED,
-                advanceQueue = false,
-                outNotifications = outNotifications
-            )
+            // Rejected immediately (e.g. engine unavailable or suspended for listening): do not stay stuck
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = false)
         }
     }
 
     override fun onUtteranceStarted(utteranceId: String) {
-        var startedPair: Triple<AlertCandidate, WarningDeliveryOutcome, Long>? = null
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) return
             activeUtteranceStartedAtMs = clock()
-            _activeAlert?.let { alert ->
-                startedPair = Triple(alert, WarningDeliveryOutcome.STARTED, activeUtteranceGeneration)
-            }
         }
-        startedPair?.let { dispatchDeliveryNotifications(listOf(it)) }
     }
 
     override fun onUtteranceCompleted(utteranceId: String) {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
                 return
             }
             Log.d(TAG, "Obstacle utterance completed: $utteranceId")
-            handleUtteranceFinishedLocked(
-                recordCompleted = true,
-                outcome = WarningDeliveryOutcome.COMPLETED,
-                advanceQueue = true,
-                outNotifications = notifications
-            )
+            handleUtteranceFinishedLocked(recordCompleted = true, advanceQueue = true)
         }
-        dispatchDeliveryNotifications(notifications)
     }
 
     override fun onUtteranceInterrupted(utteranceId: String) {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
                 return
             }
             Log.d(TAG, "Obstacle utterance interrupted: $utteranceId")
-            handleUtteranceFinishedLocked(
-                recordCompleted = false,
-                outcome = WarningDeliveryOutcome.CANCELLED_OR_EXPIRED,
-                advanceQueue = true,
-                outNotifications = notifications
-            )
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
         }
-        dispatchDeliveryNotifications(notifications)
     }
 
     override fun onUtteranceCancelled(utteranceId: String) {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
                 return
             }
             Log.d(TAG, "Obstacle utterance cancelled: $utteranceId")
             // Do not advance queue on explicit cancellation
-            handleUtteranceFinishedLocked(
-                recordCompleted = false,
-                outcome = WarningDeliveryOutcome.CANCELLED_OR_EXPIRED,
-                advanceQueue = false,
-                outNotifications = notifications
-            )
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = false)
         }
-        dispatchDeliveryNotifications(notifications)
     }
 
     override fun onUtteranceError(utteranceId: String, errorCode: Int?) {
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
                 return
             }
             Log.w(TAG, "Obstacle utterance error: $errorCode for utteranceId: $utteranceId")
-            handleUtteranceFinishedLocked(
-                recordCompleted = false,
-                outcome = WarningDeliveryOutcome.FAILED_OR_REJECTED,
-                advanceQueue = true,
-                outNotifications = notifications
-            )
+            handleUtteranceFinishedLocked(recordCompleted = false, advanceQueue = true)
         }
-        dispatchDeliveryNotifications(notifications)
     }
 
-    private fun handleUtteranceFinishedLocked(
-        recordCompleted: Boolean,
-        outcome: WarningDeliveryOutcome,
-        advanceQueue: Boolean,
-        outNotifications: MutableList<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>
-    ) {
+    private fun handleUtteranceFinishedLocked(recordCompleted: Boolean, advanceQueue: Boolean) {
         val completed = _activeAlert
-        val completedGen = activeUtteranceGeneration
         if (recordCompleted && completed != null) {
             lastCompletedMessage = completed.message
         }
@@ -408,7 +248,6 @@ class DefaultSpeechEventArbitrator(
             if (recordCompleted) {
                 spokenSemanticKeys.add(key)
             }
-            outNotifications.add(Triple(it, outcome, completedGen))
         }
         _activeAlert = null
         activeUtteranceId = null
@@ -419,23 +258,16 @@ class DefaultSpeechEventArbitrator(
             return
         }
 
-        drainNextPendingLocked(outNotifications)
-    }
-
-    private fun drainNextPendingLocked(
-        outNotifications: MutableList<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>
-    ) {
         val now = clock()
         while (pendingQueue.isNotEmpty()) {
             val candidate = pendingQueue.removeFirst()
             val ageMs = now - candidate.enqueuedTimestampMs
             if (ageMs <= pendingAlertMaxAgeMs) {
-                startSpeakingLocked(candidate, now, outNotifications)
+                startSpeakingLocked(candidate, now)
                 return
             } else {
                 Log.d(TAG, "Dropping stale alert: age=${ageMs}ms > ${pendingAlertMaxAgeMs}ms")
                 activeOrPendingKeys.remove(candidate.semanticKey)
-                outNotifications.add(Triple(candidate.alert, WarningDeliveryOutcome.CANCELLED_OR_EXPIRED, candidate.generation))
             }
         }
 
@@ -443,19 +275,8 @@ class DefaultSpeechEventArbitrator(
     }
 
     override fun clear(stopActiveSpeech: Boolean) {
-        val nextGen = synchronized(lock) { activeGeneration + 1L }
-        invalidateGeneration(newGeneration = nextGen, stopActiveSpeech = stopActiveSpeech)
-    }
-
-    override fun invalidateGeneration(newGeneration: Long, stopActiveSpeech: Boolean) {
         var shouldStopController = false
-        val preservedSessionId = "obstacle_gen_$newGeneration"
         synchronized(lock) {
-            if (newGeneration < activeGeneration) {
-                Log.d(TAG, "Ignoring out-of-order speech invalidation gen=$newGeneration < active=$activeGeneration")
-                return
-            }
-            activeGeneration = newGeneration
             shouldStopController = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
             pendingQueue.clear()
             activeOrPendingKeys.clear()
@@ -464,83 +285,17 @@ class DefaultSpeechEventArbitrator(
             activeUtteranceId = null
             activeUtteranceStartedAtMs = 0L
             updateStateLocked()
-            Log.d(TAG, "SpeechEventArbitrator invalidated/cleared for gen=$newGeneration.")
+            Log.d(TAG, "SpeechEventArbitrator cleared.")
         }
-        // Call outside lock and exclude any newly active generation session so out-of-order stops cannot preempt it
+        // Call outside lock so synchronous cancellation callbacks from SpeechController cannot deadlock
         if (shouldStopController) {
-            speechController.stopForSourceExcludingSession(SpeechSource.OBSTACLE, preservedSessionId)
-        }
-    }
-
-    override fun resetSessionSpeechState(stopActiveSpeech: Boolean) {
-        var shouldStop = false
-        val preservedSessionId: String
-        synchronized(lock) {
-            preservedSessionId = "obstacle_gen_$activeGeneration"
-            shouldStop = stopActiveSpeech && (_activeAlert != null || pendingQueue.isNotEmpty())
-            pendingQueue.clear()
-            activeOrPendingKeys.clear()
-            spokenSemanticKeys.clear()
-            _activeAlert = null
-            activeUtteranceId = null
-            activeUtteranceStartedAtMs = 0L
-            updateStateLocked()
-        }
-        if (shouldStop) {
-            speechController.stopForSourceExcludingSession(SpeechSource.OBSTACLE, preservedSessionId)
-        }
-    }
-
-    override fun onTracksExpired(expiredTracks: List<ExpiredTrackInfo>) {
-        if (expiredTracks.isEmpty()) return
-        val expiredTrackIds = expiredTracks.map { it.trackId }.toSet()
-        var utteranceToCancel: String? = null
-        val notifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
-        synchronized(lock) {
-            for (exp in expiredTracks) {
-                val trackPrefix = "t${exp.trackId}|"
-                spokenSemanticKeys.removeAll { it.startsWith(trackPrefix, ignoreCase = true) }
-                activeOrPendingKeys.removeAll { it.startsWith(trackPrefix, ignoreCase = true) }
-            }
-            val iter = pendingQueue.iterator()
-            while (iter.hasNext()) {
-                val queued = iter.next()
-                if (queued.alert.trackId != null && queued.alert.trackId in expiredTrackIds) {
-                    iter.remove()
-                    activeOrPendingKeys.remove(queued.semanticKey)
-                    notifications.add(Triple(queued.alert, WarningDeliveryOutcome.CANCELLED_OR_EXPIRED, queued.generation))
-                }
-            }
-            val currentActive = _activeAlert
-            if (currentActive?.trackId != null && currentActive.trackId in expiredTrackIds) {
-                utteranceToCancel = activeUtteranceId
-                activeOrPendingKeys.remove(getSemanticKey(currentActive))
-                notifications.add(Triple(currentActive, WarningDeliveryOutcome.CANCELLED_OR_EXPIRED, activeUtteranceGeneration))
-                _activeAlert = null
-                activeUtteranceId = null
-                activeUtteranceStartedAtMs = 0L
-            }
-            updateStateLocked()
-        }
-        dispatchDeliveryNotifications(notifications)
-        utteranceToCancel?.let { id ->
-            speechController.cancelUtterance(id)
-            val followUpNotifications = mutableListOf<Triple<AlertCandidate, WarningDeliveryOutcome, Long>>()
-            synchronized(lock) {
-                if (_activeAlert == null && pendingQueue.isNotEmpty()) {
-                    drainNextPendingLocked(followUpNotifications)
-                }
-            }
-            dispatchDeliveryNotifications(followUpNotifications)
+            speechController.stopForSource(SpeechSource.OBSTACLE)
         }
     }
 
     fun onObjectDisappeared(className: String) {
         synchronized(lock) {
-            spokenSemanticKeys.removeAll {
-                it.startsWith("${className.lowercase()}|", ignoreCase = true) ||
-                    it.contains("|${className}|", ignoreCase = true)
-            }
+            spokenSemanticKeys.removeAll { it.startsWith("$className|", ignoreCase = true) }
         }
     }
 
@@ -553,11 +308,8 @@ class DefaultSpeechEventArbitrator(
         )
     }
 
-    private fun trackKeyPrefix(alert: AlertCandidate): String =
-        alert.trackId?.let { "t$it|" } ?: "${alert.className.lowercase()}|"
-
     private fun getSemanticKey(alert: AlertCandidate): String =
-        "${trackKeyPrefix(alert)}${alert.className}|${alert.position.name}|${alert.proximity.name}|${alert.hazardLevel.name}"
+        "${alert.className}|${alert.position.name}|${alert.proximity.name}"
 
     companion object {
         private const val TAG = "SpeechEventArbitrator"

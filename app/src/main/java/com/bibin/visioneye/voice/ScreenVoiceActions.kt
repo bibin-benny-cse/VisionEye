@@ -1,6 +1,5 @@
 package com.bibin.visioneye.voice
 
-import com.bibin.visioneye.ai.PerceptionHealthState
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
@@ -170,7 +169,6 @@ object ScreenVoiceActions {
                 aliases = listOf("Stop", "Exit camera", "Close camera", "Back"),
                 description = "Stop camera assistance and return to mode selection",
                 onExecute = {
-                    cameraController.stopCameraSession()
                     cameraController.stopCamera()
                     onStopCamera()
                     VoiceActionResult.Success("Camera stopped. Returning to dashboard.")
@@ -205,62 +203,14 @@ object ScreenVoiceActions {
                         aliases = listOf("Status", "Obstacle status"),
                         description = "Report current obstacle detection status",
                         onExecute = {
-                            val health = cameraController.perceptionHealth.value
-                            val globalCam = cameraController.globalCameraState.value
                             val yolo = cameraController.yoloState.value
-                            val primaryMsg = yolo.activeHazards.firstOrNull()?.message
-                            val msg = when {
-                                globalCam.isPausedByUser -> "Assistance paused."
-                                health.state == PerceptionHealthState.UNAVAILABLE ||
-                                    health.state == PerceptionHealthState.ERROR ||
-                                    health.state == PerceptionHealthState.STALE ->
-                                    "Obstacle detection unavailable."
-                                primaryMsg != null -> primaryMsg
-                                else -> "Monitoring active."
+                            val count = yolo.detections.size
+                            val msg = if (count > 0) {
+                                "$count object(s) detected in forward path."
+                            } else {
+                                "Path clear. Scanning forward for obstacles."
                             }
                             VoiceActionResult.Success(msg)
-                        }
-                    )
-                )
-                actions.add(
-                    VoiceAction(
-                        id = "camera_assistance_pause",
-                        screenContext = screenContext,
-                        visibleLabel = "PAUSE ASSISTANCE",
-                        canonicalCommand = "Pause assistance",
-                        aliases = listOf("Pause", "Pause detection"),
-                        description = "Pause obstacle detection and camera streaming",
-                        onExecute = {
-                            cameraController.pauseAssistance()
-                            VoiceActionResult.Success("Obstacle detection paused.")
-                        }
-                    )
-                )
-                actions.add(
-                    VoiceAction(
-                        id = "camera_assistance_resume",
-                        screenContext = screenContext,
-                        visibleLabel = "RESUME ASSISTANCE",
-                        canonicalCommand = "Resume assistance",
-                        aliases = listOf("Resume", "Resume detection"),
-                        description = "Resume obstacle detection",
-                        onExecute = {
-                            cameraController.resumeAssistance()
-                            VoiceActionResult.Success("Resuming obstacle detection.")
-                        }
-                    )
-                )
-                actions.add(
-                    VoiceAction(
-                        id = "camera_retry",
-                        screenContext = screenContext,
-                        visibleLabel = "RETRY CAMERA",
-                        canonicalCommand = "Retry camera",
-                        aliases = listOf("Retry USB webcam", "Reconnect webcam"),
-                        description = "Retry active camera connection",
-                        onExecute = {
-                            cameraController.retryCamera()
-                            VoiceActionResult.Success("Retrying camera connection.")
                         }
                     )
                 )

@@ -363,48 +363,12 @@ class DefaultSpeechController(
     }
 
     override fun stopForSource(source: SpeechSource) {
-        stopForSourceExcludingSession(source, preservedSessionId = null)
-    }
-
-    override fun cancelUtterance(utteranceId: String): Boolean {
-        val notifications = mutableListOf<ListenerNotification>()
-        var cancelled = false
-        synchronized(lock) {
-            val active = activeUtterance
-            if (active != null &&
-                active.entry.event.id == utteranceId &&
-                active.entry.event.priority < SpeechPriority.IMMEDIATE_SAFETY
-            ) {
-                cancelActiveLocked(active, notifications)
-                drainNextLocked(notifications)
-                cancelled = true
-            } else if (pendingQueue.any {
-                    it.event.id == utteranceId && it.event.priority < SpeechPriority.IMMEDIATE_SAFETY
-                }
-            ) {
-                cancelPendingMatchingLocked(
-                    predicate = { it.id == utteranceId && it.priority < SpeechPriority.IMMEDIATE_SAFETY },
-                    notifications = notifications
-                )
-                updateStateSnapshotsLocked(lifecycleState = "CANCELLED_UTTERANCE")
-                cancelled = true
-            }
-        }
-        dispatchNotifications(notifications)
-        return cancelled
-    }
-
-    override fun stopForSourceExcludingSession(
-        source: SpeechSource,
-        preservedSessionId: String?
-    ) {
         val notifications = mutableListOf<ListenerNotification>()
         synchronized(lock) {
             val allowCancelSafety = source == SpeechSource.SOS
             cancelPendingMatchingLocked(
                 predicate = {
                     it.source == source &&
-                        (preservedSessionId == null || it.sessionId != preservedSessionId) &&
                         (allowCancelSafety || it.priority < SpeechPriority.IMMEDIATE_SAFETY)
                 },
                 notifications = notifications
@@ -412,7 +376,6 @@ class DefaultSpeechController(
             val current = activeUtterance
             if (current != null &&
                 current.entry.event.source == source &&
-                (preservedSessionId == null || current.entry.event.sessionId != preservedSessionId) &&
                 (allowCancelSafety || current.entry.event.priority < SpeechPriority.IMMEDIATE_SAFETY)
             ) {
                 cancelActiveLocked(current, notifications)
