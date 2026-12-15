@@ -9,9 +9,12 @@ import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechEvent
 import com.bibin.visioneye.speech.SpeechIdGenerator
+import com.bibin.visioneye.speech.SpeechInterruptionPolicy
 import com.bibin.visioneye.speech.SpeechPriority
 import com.bibin.visioneye.speech.SpeechSource
+import com.bibin.visioneye.speech.SpeechSubmissionStatus
 import com.bibin.visioneye.speech.SpeechUtteranceListener
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +29,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 /**
@@ -55,19 +60,33 @@ class ReadCoordinator(
     val readState: StateFlow<ReadState> = _readState.asStateFlow()
 
     internal var activeJob: Job? = null
+    @Volatile
     private var isCoordinatorActive = false
+
+    private val isCaptureInProgressAtomic = AtomicBoolean(false)
+    private val sessionGeneration = AtomicLong(0L)
+    private val documentSequence = AtomicLong(0L)
+    private val playbackSequence = AtomicLong(0L)
 
     /**
      * Prevents duplicate automatic or manual capture requests while capture or OCR is executing.
      */
-    var isCaptureInProgress = false
-        private set
+    val isCaptureInProgress: Boolean
+        get() = isCaptureInProgressAtomic.get()
 
     /**
-     * Most recent detected page candidate, preserved for manual capture fallback.
+     * Most recent detected page candidate, preserved for perspective-corrected capture.
      */
+    @Volatile
     var lastDetectedPage: DetectedPage? = null
         internal set
+
+    @Volatile
+    private var lastRecognizedFullText: String? = null
+    @Volatile
+    private var lastRecognizedChunks: List<String> = emptyList()
+    @Volatile
+    private var spokenAutoDocumentId: Long = 0L
 
     /**
      * Diagnostic timing for the most recent high-resolution camera capture in milliseconds.
@@ -113,9 +132,12 @@ class ReadCoordinator(
      * Activates the READ coordinator when the user switches to [VisionMode.READ].
      */
     fun activate() {
+        sessionGeneration.incrementAndGet()
         isCoordinatorActive = true
-        isCaptureInProgress = false
+        isCaptureInProgressAtomic.set(false)
         lastDetectedPage = null
+        clearStoredDocumentState()
+        ReadDebugStore.reset()
         searchStartTimeMs = System.currentTimeMillis()
         lastSearchGuidanceTimeMs = 0L
         lastMovingGuidanceTimeMs = 0L
@@ -125,14 +147,18 @@ class ReadCoordinator(
     }
 
     /**
-     * Deactivates the coordinator, cancels background jobs, stops speech, and resets state.
+     * Deactivates the coordinator, cancels background jobs, clears cached text/images, stops speech, and resets state.
      */
     fun deactivate() {
+        sessionGeneration.incrementAndGet()
+        playbackSequence.incrementAndGet()
         isCoordinatorActive = false
-        isCaptureInProgress = false
+        isCaptureInProgressAtomic.set(false)
         lastDetectedPage = null
         activeJob?.cancel()
         activeJob = null
+        clearStoredDocumentState()
+        ReadDebugStore.reset()
         stabilityTracker.reset()
         speechController?.stopForSource(SpeechSource.OCR)
         _readState.value = ReadState.Searching
@@ -142,10 +168,14 @@ class ReadCoordinator(
      * Resets the coordinator to search for a new page (e.g. after completion or error).
      */
     fun scanAgain() {
+        sessionGeneration.incrementAndGet()
+        playbackSequence.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
-        isCaptureInProgress = false
+        isCaptureInProgressAtomic.set(false)
         lastDetectedPage = null
+        clearStoredDocumentState()
+        ReadDebugStore.reset()
         searchStartTimeMs = System.currentTimeMillis()
         lastSearchGuidanceTimeMs = 0L
         lastMovingGuidanceTimeMs = 0L
@@ -156,37 +186,90 @@ class ReadCoordinator(
     }
 
     /**
-     * Manual capture: triggers immediate high-resolution capture of the currently
-     * detected page boundary.
-     *
-     * If no verified page boundary is detected in view, refuses to run OCR on an
-     * unverified full frame to prevent reading text outside the book page.
-     * Provides clear spoken guidance instructing the user to reposition the book.
+     * Manual capture: triggers immediate high-resolution capture using the verified page boundary
+     * when detected, or falls back to unwarped full-frame capture for signboards, labels, and text
+     * without detectable borders.
      */
     fun capturePageNow() {
         if (!isCoordinatorActive) return
-        if (isCaptureInProgress) {
+        if (isCaptureInProgressAtomic.get()) {
             Log.d(TAG, "capturePageNow ignored: capture or OCR operation is already running.")
             return
         }
 
         val detected = lastDetectedPage
-        if (detected != null && detected.isVerifiedBoundary) {
-            speechController?.speak("Capturing page. Hold still.", SpeechPriority.HIGH)
-            triggerCapture(detected)
+        val targetPage = if (detected != null && detected.isVerifiedBoundary) {
+            detected
         } else {
-            Log.d(TAG, "capturePageNow: No verified page boundary detected. Refusing full-frame OCR.")
-            _readState.value = ReadState.PageBoundaryNotDetected()
-            speechController?.speak(
-                "Page boundary not detected. Reposition the book and try again.",
-                SpeechPriority.HIGH
-            )
+            Log.d(TAG, "capturePageNow: No verified page boundary detected; using full-frame capture.")
+            DetectedPage.fullFrame()
+        }
+        speechController?.speak("Capturing page. Hold still.", SpeechPriority.HIGH)
+        triggerCapture(targetPage)
+    }
+
+    /**
+     * Replays the most recently extracted document text sequentially using the reading speech pipeline.
+     * Does nothing and returns false if no captured document is currently available or if capture/OCR is busy.
+     */
+    fun repeatReading(): Boolean {
+        if (!isCoordinatorActive) return false
+        if (isCaptureInProgressAtomic.get()) return false
+
+        val text = lastRecognizedFullText ?: (_readState.value as? ReadState.Completed)?.fullText
+            ?: (_readState.value as? ReadState.Reading)?.fullText
+        if (text.isNullOrBlank()) return false
+
+        val chunks = lastRecognizedChunks.ifEmpty { textChunker.chunk(text) }
+        if (chunks.isEmpty()) return false
+
+        lastRecognizedFullText = text
+        lastRecognizedChunks = chunks
+
+        val targetGen = sessionGeneration.get()
+        playbackSequence.incrementAndGet()
+        activeJob?.cancel()
+        speechController?.stopForSource(SpeechSource.OCR)
+        activeJob = scope.launch {
+            try {
+                vocalizeChunks(text, chunks, targetGen)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.e(TAG, "Error repeating captured document reading", t)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Stops the active reading session and queued OCR chunks without disabling READ camera or future manual requests.
+     */
+    fun stopReading() {
+        playbackSequence.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        speechController?.stopForSource(SpeechSource.OCR)
+        val existingText = lastRecognizedFullText ?: (_readState.value as? ReadState.Reading)?.fullText
+        if (_readState.value is ReadState.Reading) {
+            _readState.value = if (!existingText.isNullOrBlank()) {
+                ReadState.Completed(existingText)
+            } else {
+                ReadState.Searching
+            }
         }
     }
 
-    private fun processPreviewFrame(imageProxy: ImageProxy) {
-        if (isCaptureInProgress) return
+    private fun clearStoredDocumentState() {
+        lastRecognizedFullText = null
+        lastRecognizedChunks = emptyList()
+        spokenAutoDocumentId = 0L
+    }
 
+    private fun processPreviewFrame(imageProxy: ImageProxy) {
+        if (isCaptureInProgressAtomic.get()) return
+
+        var bitmap: Bitmap? = null
+        var uprightBitmap: Bitmap? = null
         try {
             val now = System.currentTimeMillis()
             val currentState = _readState.value
@@ -195,14 +278,14 @@ class ReadCoordinator(
             if (currentState is ReadState.Searching) {
                 if (now - searchStartTimeMs >= 4500L && now - lastSearchGuidanceTimeMs >= 9000L) {
                     lastSearchGuidanceTimeMs = now
-                    speechController?.speak("Looking for page. Align text in camera view.", SpeechPriority.NORMAL)
+                    speechController?.speak("Looking for text. Align page or sign in camera view.", SpeechPriority.NORMAL)
                 }
             }
 
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val bitmap = imageProxy.toBitmap()
+            bitmap = imageProxy.toBitmap()
 
-            val uprightBitmap = if (rotationDegrees != 0) {
+            uprightBitmap = if (rotationDegrees != 0) {
                 val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
                 Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
             } else {
@@ -212,9 +295,11 @@ class ReadCoordinator(
             val detectedPage = pageDetector.detect(uprightBitmap)
             val stability = stabilityTracker.update(detectedPage)
 
+            if (!isCoordinatorActive || isCaptureInProgressAtomic.get()) return
+
             if (detectedPage != null) {
                 lastDetectedPage = detectedPage
-                if (stability.isStable) {
+                if (stability.isStable && detectedPage.isVerifiedBoundary) {
                     // Page has stabilized; trigger automatic high-res capture
                     triggerAutomaticCapture(detectedPage)
                 } else {
@@ -236,77 +321,95 @@ class ReadCoordinator(
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Error during preview page detection", t)
+        } finally {
+            if (uprightBitmap != null && uprightBitmap !== bitmap && !uprightBitmap.isRecycled) {
+                uprightBitmap.recycle()
+            }
+            if (bitmap != null && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
         }
     }
 
     private fun triggerAutomaticCapture(page: DetectedPage) {
-        if (isCaptureInProgress) return
+        if (!page.isVerifiedBoundary || isCaptureInProgressAtomic.get()) return
         speechController?.speak("Page detected. Hold still.", SpeechPriority.HIGH)
         triggerCapture(page)
     }
 
     private fun triggerCapture(page: DetectedPage) {
-        if (isCaptureInProgress) return
-        if (!page.isVerifiedBoundary) {
-            Log.w(TAG, "triggerCapture rejected unverified boundary; aborting capture.")
-            _readState.value = ReadState.PageBoundaryNotDetected()
-            speechController?.speak(
-                "Page boundary not detected. Reposition the book and try again.",
-                SpeechPriority.HIGH
-            )
-            return
-        }
-
+        if (!isCoordinatorActive) return
         val capture = captureProvider
         if (capture == null) {
             Log.w(TAG, "Capture requested but captureProvider is null")
+            isCaptureInProgressAtomic.set(false)
             _readState.value = ReadState.Error("Camera capture unavailable.")
             return
         }
 
-        isCaptureInProgress = true
+        if (!isCaptureInProgressAtomic.compareAndSet(false, true)) return
+
+        val captureSessionGen = sessionGeneration.get()
+        playbackSequence.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        clearStoredDocumentState()
+        ReadDebugStore.reset()
+        speechController?.stopForSource(SpeechSource.OCR)
+
         _readState.value = ReadState.Capturing(page)
         val captureStartTime = System.currentTimeMillis()
 
         capture(
             { highResBitmap ->
+                if (!isCoordinatorActive || sessionGeneration.get() != captureSessionGen) {
+                    try {
+                        if (!highResBitmap.isRecycled) highResBitmap.recycle()
+                    } catch (_: Throwable) {
+                    }
+                    isCaptureInProgressAtomic.set(false)
+                    return@capture
+                }
                 lastCaptureDurationMs = System.currentTimeMillis() - captureStartTime
                 Log.d(TAG, "High-resolution capture completed in ${lastCaptureDurationMs}ms (${highResBitmap.width}x${highResBitmap.height})")
-                handleCapturedBitmap(highResBitmap, page, captureStartTime)
+                handleCapturedBitmap(highResBitmap, page, captureStartTime, captureSessionGen)
             },
             { exception ->
                 Log.e(TAG, "High-resolution capture failed", exception)
-                isCaptureInProgress = false
-                _readState.value = ReadState.Error("Image capture failed.")
-                speechController?.speak("Capture failed.", SpeechPriority.NORMAL)
+                isCaptureInProgressAtomic.set(false)
+                if (isCoordinatorActive && sessionGeneration.get() == captureSessionGen) {
+                    _readState.value = ReadState.Error("Image capture failed.")
+                    speechController?.speak("Capture failed.", SpeechPriority.NORMAL)
+                }
             }
         )
     }
 
-    private fun handleCapturedBitmap(highResBitmap: Bitmap, page: DetectedPage, pipelineStartTime: Long) {
-        if (!page.isVerifiedBoundary) {
-            Log.w(TAG, "handleCapturedBitmap rejected unverified boundary; refusing OCR.")
-            isCaptureInProgress = false
-            _readState.value = ReadState.PageBoundaryNotDetected()
-            speechController?.speak(
-                "Page boundary not detected. Reposition the book and try again.",
-                SpeechPriority.HIGH
-            )
-            return
-        }
-
+    private fun handleCapturedBitmap(
+        highResBitmap: Bitmap,
+        page: DetectedPage,
+        pipelineStartTime: Long,
+        expectedSessionGen: Long
+    ) {
         activeJob?.cancel()
         activeJob = scope.launch {
             try {
-                _readState.value = ReadState.ProcessingOcr()
-                speechController?.speak("Processing page.", SpeechPriority.NORMAL)
+                if (!isCoordinatorActive || sessionGeneration.get() != expectedSessionGen) {
+                    isCaptureInProgressAtomic.set(false)
+                    return@launch
+                }
+                _readState.value = ReadState.ProcessingOcr(isVerifiedPage = page.isVerifiedBoundary)
 
-                // Preserve captured original image for debug inspection
+                // Preserve captured original image for debug inspection while document is active
                 ReadDebugStore.lastCapturedBitmap = highResBitmap
 
-                // 1. Perspective crop and straighten
+                // 1. Perspective crop and straighten (bypassed automatically for full-frame manual capture)
                 val rectifiedBitmap = withContext(backgroundDispatcher) {
                     pageImageProcessor.rectifyPage(highResBitmap, page)
+                }
+                if (!isActive || !isCoordinatorActive || sessionGeneration.get() != expectedSessionGen) {
+                    isCaptureInProgressAtomic.set(false)
+                    return@launch
                 }
                 ReadDebugStore.lastRectifiedBitmap = rectifiedBitmap
 
@@ -314,15 +417,19 @@ class ReadCoordinator(
                 val extractedText = withContext(backgroundDispatcher) {
                     ocrTextExtractor.extractText(rectifiedBitmap)
                 }
+                if (!isActive || !isCoordinatorActive || sessionGeneration.get() != expectedSessionGen) {
+                    isCaptureInProgressAtomic.set(false)
+                    return@launch
+                }
                 ReadDebugStore.lastOrganizedText = extractedText
 
                 lastTotalPipelineDurationMs = System.currentTimeMillis() - pipelineStartTime
                 Log.d(TAG, "READ pipeline (capture to OCR) finished in ${lastTotalPipelineDurationMs}ms")
 
                 if (extractedText.isBlank()) {
-                    isCaptureInProgress = false
-                    _readState.value = ReadState.Error("No text detected on page.")
-                    speechController?.speak("No text found on page.", SpeechPriority.NORMAL)
+                    isCaptureInProgressAtomic.set(false)
+                    _readState.value = ReadState.Error(EMPTY_OCR_MESSAGE)
+                    speechController?.speak(EMPTY_OCR_MESSAGE, SpeechPriority.HIGH)
                     return@launch
                 }
 
@@ -331,51 +438,61 @@ class ReadCoordinator(
                 ReadDebugStore.lastSpeechChunks = chunks
 
                 if (chunks.isEmpty()) {
-                    isCaptureInProgress = false
-                    _readState.value = ReadState.Error("No text detected on page.")
-                    speechController?.speak("No text found on page.", SpeechPriority.NORMAL)
+                    isCaptureInProgressAtomic.set(false)
+                    _readState.value = ReadState.Error(EMPTY_OCR_MESSAGE)
+                    speechController?.speak(EMPTY_OCR_MESSAGE, SpeechPriority.HIGH)
                     return@launch
                 }
 
-                // 4. Vocalize text sequentially
-                vocalizeChunks(extractedText, chunks)
+                val docId = documentSequence.incrementAndGet()
+                lastRecognizedFullText = extractedText
+                lastRecognizedChunks = chunks
+                isCaptureInProgressAtomic.set(false)
+
+                // Guard against duplicate automatic reading of the same captured document
+                if (spokenAutoDocumentId == docId) {
+                    return@launch
+                }
+                spokenAutoDocumentId = docId
+
+                // 4. Vocalize recognized text directly and sequentially
+                vocalizeChunks(extractedText, chunks, expectedSessionGen)
 
             } catch (t: Throwable) {
+                isCaptureInProgressAtomic.set(false)
+                if (t is CancellationException) throw t
                 Log.e(TAG, "Error in READ OCR processing pipeline", t)
-                isCaptureInProgress = false
-                _readState.value = ReadState.Error(t.localizedMessage ?: "OCR processing failed.")
-                speechController?.speak("Unable to read text.", SpeechPriority.NORMAL)
+                if (isCoordinatorActive && sessionGeneration.get() == expectedSessionGen) {
+                    _readState.value = ReadState.Error(t.localizedMessage ?: "OCR processing failed.")
+                    speechController?.speak("Unable to read text.", SpeechPriority.NORMAL)
+                }
             }
         }
     }
 
-    private suspend fun vocalizeChunks(fullText: String, chunks: List<String>) {
+    private suspend fun vocalizeChunks(
+        fullText: String,
+        chunks: List<String>,
+        expectedSessionGen: Long
+    ) {
+        val playbackToken = playbackSequence.get()
         val controller = speechController
         if (controller == null) {
-            isCaptureInProgress = false
             _readState.value = ReadState.Completed(fullText)
             return
         }
 
-        // Flush any pending preview guidance ("Page in view...", "Processing page...") from TTS queue
+        // Flush any stale preview guidance from TTS queue without cancelling urgent safety alerts
         controller.stopForSource(SpeechSource.OCR)
-        delay(50L)
-
-        // Announce that reading is beginning
-        controller.submit(
-            SpeechEvent(
-                message = "Reading.",
-                source = SpeechSource.OCR,
-                priority = SpeechPriority.NORMAL,
-                mode = VisionMode.READ,
-                ttlMs = 3000L
-            )
-        )
-        delay(120L)
+        delay(40L)
 
         var abortedByInterruption = false
         for (i in chunks.indices) {
-            if (!scope.isActive || !isCoordinatorActive) {
+            if (!scope.isActive ||
+                !isCoordinatorActive ||
+                sessionGeneration.get() != expectedSessionGen ||
+                playbackSequence.get() != playbackToken
+            ) {
                 abortedByInterruption = true
                 break
             }
@@ -412,25 +529,34 @@ class ReadCoordinator(
 
                 override fun onUtteranceError(utteranceId: String, errorCode: Int?) {
                     if (utteranceId == targetUtteranceId) {
-                        completionDeferred.complete(true)
+                        completionDeferred.complete(false)
                     }
                 }
             }
 
             controller.addUtteranceListener(listener)
             try {
-                controller.submit(
+                val submission = controller.submit(
                     SpeechEvent(
                         id = targetUtteranceId,
                         message = chunk,
                         source = SpeechSource.OCR,
                         priority = SpeechPriority.USER_REQUESTED,
                         mode = VisionMode.READ,
+                        interruptionPolicy = SpeechInterruptionPolicy.QUEUE,
+                        sessionId = controller.currentSessionId(VisionMode.READ),
                         isIntentionalRepeat = true
                     )
                 )
-                // Wait for utterance completion with adaptive timeout
-                val timeoutMs = max(6000L, chunk.length * 120L)
+                if (submission.status == SpeechSubmissionStatus.ENGINE_UNAVAILABLE ||
+                    submission.status == SpeechSubmissionStatus.REJECTED_INACTIVE_MODE ||
+                    submission.status == SpeechSubmissionStatus.REJECTED_INVALID
+                ) {
+                    abortedByInterruption = true
+                    break
+                }
+                // Wait for utterance completion with generous adaptive timeout
+                val timeoutMs = max(10_000L, chunk.length * 160L)
                 val shouldContinue = withTimeoutOrNull(timeoutMs) {
                     completionDeferred.await()
                 } ?: true
@@ -438,24 +564,17 @@ class ReadCoordinator(
                     abortedByInterruption = true
                     break
                 }
-                delay(180L) // Small natural acoustic pause between sentences
+                delay(160L) // Natural acoustic pause between spoken segments
             } finally {
                 controller.removeUtteranceListener(listener)
             }
         }
 
-        isCaptureInProgress = false
-        if (isCoordinatorActive && !abortedByInterruption) {
+        if (isCoordinatorActive &&
+            sessionGeneration.get() == expectedSessionGen &&
+            playbackSequence.get() == playbackToken
+        ) {
             _readState.value = ReadState.Completed(fullText)
-            speechController?.submit(
-                SpeechEvent(
-                    message = "Reading complete.",
-                    source = SpeechSource.OCR,
-                    priority = SpeechPriority.USER_REQUESTED,
-                    mode = VisionMode.READ,
-                    isIntentionalRepeat = true
-                )
-            )
         }
     }
 
@@ -469,5 +588,6 @@ class ReadCoordinator(
 
     companion object {
         private const val TAG = "ReadCoordinator"
+        const val EMPTY_OCR_MESSAGE = "No readable text found. Try again."
     }
 }

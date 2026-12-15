@@ -54,10 +54,18 @@ class FakeCameraController(
     var stopCameraCalled = false
     var scanAgainCalled = false
     var capturePageNowCalled = false
+    var repeatReadTextCalled = false
+    var stopReadingCalled = false
+    var repeatReadReturnValue = true
 
     override fun stopCamera() { stopCameraCalled = true }
     override fun scanAgain() { scanAgainCalled = true }
     override fun capturePageNow() { capturePageNowCalled = true }
+    override fun repeatReadText(): Boolean {
+        repeatReadTextCalled = true
+        return repeatReadReturnValue
+    }
+    override fun stopReading() { stopReadingCalled = true }
     override fun checkCameraPermission(): Boolean = true
     override fun bindCamera(lifecycleOwner: LifecycleOwner, surfaceProvider: Preview.SurfaceProvider?) {}
     override fun unbindCamera() {}
@@ -283,6 +291,37 @@ class ScreenVoiceActionsTest {
         readFlow.value = ReadState.ProcessingOcr()
         val errorResult = captureAction.onExecute() as VoiceActionResult.Error
         assertTrue(errorResult.errorMessage.contains("processing"))
+    }
+
+    @Test
+    fun cameraRead_repeatTextReplaysDocumentAndStopReadingStopsPlayback() = runBlocking {
+        val readFlow = MutableStateFlow<ReadState>(ReadState.Completed("Chapter one. Clear printed text."))
+        val fakeCamera = FakeCameraController(readState = readFlow)
+        var stopSpeakingCalled = false
+
+        val actions = ScreenVoiceActions.createCameraAssistanceActions(
+            currentMode = VisionMode.READ,
+            cameraController = fakeCamera,
+            onStopCamera = {},
+            getShowDebugOverlay = { false },
+            onToggleOverlay = {},
+            onStopSpeaking = { stopSpeakingCalled = true }
+        )
+
+        val repeatAction = actions.first { it.id == "read_repeat_text" }
+        val repeatResult = repeatAction.onExecute()
+        assertTrue(fakeCamera.repeatReadTextCalled)
+        assertTrue(repeatResult is VoiceActionResult.HandledSilently)
+
+        val stopAction = actions.first { it.id == "read_stop_reading" }
+        val stopResult = stopAction.onExecute()
+        assertTrue(fakeCamera.stopReadingCalled)
+        assertTrue(stopSpeakingCalled)
+        assertTrue(stopResult is VoiceActionResult.HandledSilently)
+
+        val statusAction = actions.first { it.id == "read_status" }
+        val statusResult = statusAction.onExecute() as VoiceActionResult.Success
+        assertTrue(statusResult.message?.contains("Finished reading") == true)
     }
 
     // =========================================================================

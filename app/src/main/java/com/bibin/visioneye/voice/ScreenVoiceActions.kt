@@ -194,7 +194,7 @@ object ScreenVoiceActions {
                 aliases = when (currentMode) {
                     VisionMode.NAVIGATE -> listOf("Stop", "Exit camera", "Close camera", "Back", "Stop obstacle detection", "Go home", "Return home", "Home")
                     VisionMode.PATH_ASSISTANCE -> listOf("Stop", "Exit camera", "Close camera", "Back", "Stop path assistance", "Go home", "Return home", "Home")
-                    else -> listOf("Stop", "Exit camera", "Close camera", "Back", "Go home")
+                    else -> listOf("Stop", "Exit camera", "Close camera", "Back", "Go home", "Return home", "Home")
                 },
                 description = "Stop camera assistance and return to mode selection",
                 onExecute = {
@@ -589,12 +589,12 @@ object ScreenVoiceActions {
                         id = "read_capture_page",
                         screenContext = screenContext,
                         visibleLabel = "CAPTURE PAGE NOW",
-                        canonicalCommand = "Capture page now",
-                        aliases = listOf("Capture page", "Capture now", "Take picture", "Read page"),
-                        description = "Trigger immediate document capture for OCR reading",
+                        canonicalCommand = "Capture page",
+                        aliases = listOf("Read text", "Capture page now", "Capture now", "Take picture", "Read page"),
+                        description = "Trigger immediate capture for printed-text OCR reading",
                         isAvailable = {
                             val state = cameraController.readState.value
-                            state is ReadState.Searching || state is ReadState.PageDetected || state is ReadState.PageBoundaryNotDetected
+                            state !is ReadState.Capturing && state !is ReadState.ProcessingOcr
                         },
                         onExecute = {
                             val state = cameraController.readState.value
@@ -602,26 +602,8 @@ object ScreenVoiceActions {
                                 VoiceActionResult.Error("Document OCR is currently processing. Please wait.")
                             } else {
                                 cameraController.capturePageNow()
-                                VoiceActionResult.Success("Capturing page for document reading.")
+                                VoiceActionResult.Success("Capturing page. Hold still.")
                             }
-                        }
-                    )
-                )
-                actions.add(
-                    VoiceAction(
-                        id = "read_retry_scan",
-                        screenContext = screenContext,
-                        visibleLabel = "RETRY SCANNING",
-                        canonicalCommand = "Retry scanning",
-                        aliases = listOf("Retry", "Retry scan", "Scan again"),
-                        description = "Retry document scan after alignment issue",
-                        isAvailable = {
-                            val state = cameraController.readState.value
-                            state is ReadState.PageBoundaryNotDetected
-                        },
-                        onExecute = {
-                            cameraController.scanAgain()
-                            VoiceActionResult.Success("Retrying document scan. Align page in view.")
                         }
                     )
                 )
@@ -630,12 +612,12 @@ object ScreenVoiceActions {
                         id = "read_scan_another",
                         screenContext = screenContext,
                         visibleLabel = "SCAN ANOTHER DOCUMENT",
-                        canonicalCommand = "Scan another document",
-                        aliases = listOf("Scan another page", "Another document", "Scan again"),
-                        description = "Scan another printed page or sign",
+                        canonicalCommand = "Scan again",
+                        aliases = listOf("Scan another document", "Scan another page", "Another document", "Retry", "Retry scan", "Retry scanning"),
+                        description = "Reset and scan another printed page, label, or sign",
                         isAvailable = {
                             val state = cameraController.readState.value
-                            state is ReadState.Completed || state is ReadState.Error
+                            state !is ReadState.Capturing && state !is ReadState.ProcessingOcr
                         },
                         onExecute = {
                             cameraController.scanAgain()
@@ -650,16 +632,66 @@ object ScreenVoiceActions {
                         visibleLabel = "REPEAT TEXT",
                         canonicalCommand = "Repeat text",
                         aliases = listOf("Repeat", "Read again", "Repeat reading"),
-                        description = "Repeat reading the captured text aloud",
+                        description = "Replay the captured document text aloud",
                         onExecute = {
                             val state = cameraController.readState.value
-                            val msg = when (state) {
-                                is ReadState.Reading -> "Currently reading: \"${state.currentChunk}\""
-                                is ReadState.Completed -> "Reading completed."
-                                is ReadState.ProcessingOcr -> "Document OCR is processing. Please wait."
+                            when (state) {
+                                is ReadState.Capturing, is ReadState.ProcessingOcr ->
+                                    VoiceActionResult.Error("Document OCR is processing. Please wait.")
+                                is ReadState.Reading, is ReadState.Completed -> {
+                                    if (cameraController.repeatReadText()) {
+                                        VoiceActionResult.HandledSilently
+                                    } else if (state is ReadState.Completed && state.fullText.isNotBlank()) {
+                                        VoiceActionResult.Success(state.fullText)
+                                    } else {
+                                        VoiceActionResult.Success("No captured text to repeat.")
+                                    }
+                                }
+                                is ReadState.Error -> VoiceActionResult.Success(state.message)
+                                else -> {
+                                    if (cameraController.repeatReadText()) {
+                                        VoiceActionResult.HandledSilently
+                                    } else {
+                                        VoiceActionResult.Success("No captured text to repeat.")
+                                    }
+                                }
+                            }
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "read_stop_reading",
+                        screenContext = screenContext,
+                        visibleLabel = "STOP READING",
+                        canonicalCommand = "Stop reading",
+                        aliases = listOf("Stop speaking", "Stop speech", "Be quiet", "Quiet", "Silence"),
+                        description = "Stop reading the current document without leaving Read mode",
+                        onExecute = {
+                            cameraController.stopReading()
+                            onStopSpeaking?.invoke()
+                            VoiceActionResult.HandledSilently
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "read_status",
+                        screenContext = screenContext,
+                        visibleLabel = "STATUS",
+                        canonicalCommand = "Status",
+                        aliases = listOf("Read status", "What is the status", "Current status"),
+                        description = "Report current Read Text mode status",
+                        onExecute = {
+                            val msg = when (val state = cameraController.readState.value) {
                                 is ReadState.Searching -> "Searching for printed text in camera view."
+                                is ReadState.PageDetected -> "Page in view. Hold steady or say Capture page."
+                                is ReadState.PageBoundaryNotDetected -> state.message
+                                is ReadState.Capturing -> "Capturing image."
+                                is ReadState.ProcessingOcr -> "Processing printed text. Please wait."
+                                is ReadState.Reading -> "Reading aloud, part ${state.chunkIndex + 1} of ${state.totalChunks}."
+                                is ReadState.Completed -> "Finished reading captured text. Say Repeat text or Scan again."
                                 is ReadState.Error -> state.message
-                                else -> "No text has been read yet."
                             }
                             VoiceActionResult.Success(msg)
                         }

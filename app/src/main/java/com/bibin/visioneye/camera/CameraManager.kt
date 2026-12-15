@@ -1169,6 +1169,14 @@ class CameraManager(
         readCoordinator.capturePageNow()
     }
 
+    override fun repeatReadText(): Boolean {
+        return readCoordinator.repeatReading()
+    }
+
+    override fun stopReading() {
+        readCoordinator.stopReading()
+    }
+
     fun setTargetAnalysisFps(fps: Double) {
         frameScheduler.targetFps = fps
     }

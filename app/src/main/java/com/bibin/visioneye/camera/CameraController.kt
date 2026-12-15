@@ -130,6 +130,8 @@ interface CameraController : ModeAwareComponent {
     fun clearFrameAnalyzer()
     fun scanAgain() {}
     fun capturePageNow() {}
+    fun repeatReadText(): Boolean = false
+    fun stopReading() {}
     fun retryObjectDetection() {}
     fun retryPathDetection() {}
 

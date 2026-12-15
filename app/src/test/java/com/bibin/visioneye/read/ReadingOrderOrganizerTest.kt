@@ -162,4 +162,16 @@ class ReadingOrderOrganizerTest {
         assertFalse(result.contains("---"))
         assertFalse(result.contains("~"))
     }
+
+    @Test
+    fun organize_distinctMlKitBlocks_preservesParagraphBreaks() {
+        val lines = listOf(
+            RecognizedLine("CHAPTER ONE", 50f, 20f, 220f, 42f, blockIndex = 0),
+            RecognizedLine("First line of paragraph.", 50f, 60f, 320f, 80f, blockIndex = 1),
+            RecognizedLine("Second line of paragraph.", 50f, 86f, 320f, 106f, blockIndex = 1)
+        )
+
+        val result = organizer.organize(lines)
+        assertEquals("CHAPTER ONE\n\nFirst line of paragraph.\nSecond line of paragraph.", result)
+    }
 }

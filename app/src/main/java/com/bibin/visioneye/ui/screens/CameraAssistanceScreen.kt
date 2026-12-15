@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
@@ -504,6 +505,11 @@ fun CameraAssistanceScreen(
                         onRetryPath = { cameraController.retryPathDetection() },
                         onCapturePageNow = { cameraController.capturePageNow() },
                         onScanAgain = { cameraController.scanAgain() },
+                        onRepeatRead = { cameraController.repeatReadText() },
+                        onStopReading = {
+                            cameraController.stopReading()
+                            voiceController?.stopSpeakingOutput()
+                        },
                         onOpenSavedPeople = onOpenSavedPeople,
                         onCheckNavigateStatus = {
                             if (voiceController?.executeActionById("camera_navigate_status") != true) {
@@ -564,6 +570,8 @@ private fun ModeResultAndActionPanel(
     onRetryPath: () -> Unit = {},
     onCapturePageNow: () -> Unit,
     onScanAgain: () -> Unit,
+    onRepeatRead: () -> Unit = {},
+    onStopReading: () -> Unit = {},
     onOpenSavedPeople: () -> Unit,
     onCheckNavigateStatus: () -> Unit = {},
     onRepeatAlert: () -> Unit = {},
@@ -819,8 +827,8 @@ private fun ModeResultAndActionPanel(
                     val statusHeading = when (readState) {
                         is ReadState.Searching -> "Searching for printed text"
                         is ReadState.PageDetected -> "Page detected — hold steady"
-                        is ReadState.PageBoundaryNotDetected -> "Page boundary not clear"
-                        is ReadState.Capturing -> "Capturing page"
+                        is ReadState.PageBoundaryNotDetected -> "No clear page border — tap Capture page"
+                        is ReadState.Capturing -> if (readState.isVerifiedPage) "Capturing page" else "Capturing full view"
                         is ReadState.ProcessingOcr -> "Reading text"
                         is ReadState.Reading -> "Reading aloud (${readState.chunkIndex + 1} of ${readState.totalChunks})"
                         is ReadState.Completed -> "Reading complete"
@@ -832,40 +840,84 @@ private fun ModeResultAndActionPanel(
                         color = colors.primaryText,
                         modifier = Modifier.semantics { heading() }
                     )
-                    val detailText = when (readState) {
-                        is ReadState.Searching -> "Align a page, sign, or label in front of the camera."
-                        is ReadState.PageDetected -> "Hold steady for capture, or select Capture page."
-                        is ReadState.PageBoundaryNotDetected -> readState.message
-                        is ReadState.Capturing -> "Taking high-resolution photo."
-                        is ReadState.ProcessingOcr -> "Extracting text from image."
-                        is ReadState.Reading -> readState.currentChunk
-                        is ReadState.Completed -> "Select Scan again to read another page."
-                        is ReadState.Error -> readState.message
+                    when (readState) {
+                        is ReadState.Reading -> {
+                            Text(
+                                text = readState.currentChunk,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.supportingText
+                            )
+                        }
+                        is ReadState.Completed -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 150.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = readState.fullText,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.supportingText
+                                )
+                            }
+                        }
+                        else -> {
+                            val detailText = when (readState) {
+                                is ReadState.Searching -> "Align a page, sign, or label in front of the camera."
+                                is ReadState.PageDetected -> "Hold steady for auto capture, or select Capture page."
+                                is ReadState.PageBoundaryNotDetected -> "Point at a sign, label, or page and select Capture page."
+                                is ReadState.Capturing -> "Taking high-resolution photo."
+                                is ReadState.ProcessingOcr -> "Extracting text from image."
+                                is ReadState.Error -> readState.message
+                                else -> ""
+                            }
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.supportingText
+                            )
+                        }
                     }
-                    Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.supportingText
-                    )
 
                     if (readState is ReadState.Searching ||
                         readState is ReadState.PageDetected ||
-                        readState is ReadState.PageBoundaryNotDetected
+                        readState is ReadState.PageBoundaryNotDetected ||
+                        readState is ReadState.Error
                     ) {
                         VisionPrimaryButton(
                             text = "Capture page",
                             iconType = VisionIconType.READ_TEXT,
-                            onClick = onCapturePageNow
+                            onClick = onCapturePageNow,
+                            accessibilityLabel = "Capture text in front of camera"
                         )
                     }
-                    if (readState is ReadState.PageBoundaryNotDetected ||
-                        readState is ReadState.Completed ||
-                        readState is ReadState.Error
-                    ) {
+                    if (readState is ReadState.Reading) {
                         VisionSecondaryButton(
-                            text = "Scan again",
+                            text = "Stop reading",
+                            onClick = onStopReading,
+                            accessibilityLabel = "Stop reading captured text"
+                        )
+                    }
+                    if (readState is ReadState.Completed) {
+                        VisionPrimaryButton(
+                            text = "Repeat text",
+                            iconType = VisionIconType.READ_TEXT,
+                            onClick = onRepeatRead,
+                            accessibilityLabel = "Repeat captured document text aloud"
+                        )
+                        VisionSecondaryButton(
+                            text = "Scan another document",
                             iconType = VisionIconType.RETRY,
-                            onClick = onScanAgain
+                            onClick = onScanAgain,
+                            accessibilityLabel = "Scan another document or sign"
+                        )
+                    } else if (readState is ReadState.PageBoundaryNotDetected || readState is ReadState.Error) {
+                        VisionSecondaryButton(
+                            text = "Scan another document",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onScanAgain,
+                            accessibilityLabel = "Scan another document or sign"
                         )
                     }
                 }

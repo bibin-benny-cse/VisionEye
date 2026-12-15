@@ -105,70 +105,59 @@ class ReadCoordinatorLifecycleTest {
     }
 
     @Test
-    fun capturePageNow_withoutDetectedPage_refusesFullFrameCaptureAndSpeaksGuidance() {
+    fun capturePageNow_withoutDetectedPage_triggersFullFrameManualCapture() {
         coordinator.activate()
         assertNull(coordinator.lastDetectedPage)
 
-        var captureInvoked = false
-        coordinator.captureProvider = { _, _ -> captureInvoked = true }
+        var capturedPage: DetectedPage? = null
+        coordinator.captureProvider = { _, _ ->
+            capturedPage = (coordinator.readState.value as? ReadState.Capturing)?.detectedPage
+        }
 
         coordinator.capturePageNow()
 
-        assertFalse("CaptureProvider must not be invoked when no page boundary is detected", captureInvoked)
-        assertFalse("Capture must not be in progress", coordinator.isCaptureInProgress)
-        val currentState = coordinator.readState.value
-        assertTrue("State must transition to PageBoundaryNotDetected", currentState is ReadState.PageBoundaryNotDetected)
-        assertEquals(
-            "Page boundary not detected. Reposition the book and try again.",
-            (currentState as ReadState.PageBoundaryNotDetected).message
-        )
-        assertEquals(
-            "Page boundary not detected. Reposition the book and try again.",
-            fakeSpeech.lastSpokenUtterance
-        )
+        assertTrue("Full-frame capture must be in progress", coordinator.isCaptureInProgress)
+        val capturingState = coordinator.readState.value as ReadState.Capturing
+        assertFalse("Full-frame fallback must mark isVerifiedPage = false", capturingState.isVerifiedPage)
+        assertNotNull(capturedPage)
+        assertFalse(capturedPage!!.isVerifiedBoundary)
+        assertEquals("Capturing page. Hold still.", fakeSpeech.lastSpokenUtterance)
     }
 
     @Test
-    fun noPageDetectedPath_unverifiedFullFrameNeverReachesOcrOrTts() {
-        var rectifyCalled = false
-        var extractTextCalled = false
+    fun manualFullFrameCapture_bypassesPerspectiveWarpAndReachesOcr() {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val mockBitmap = unsafe.allocateInstance(android.graphics.Bitmap::class.java) as android.graphics.Bitmap
 
-        val trackingProcessor = object : PageImageProcessor() {
-            override fun rectifyPage(bitmap: android.graphics.Bitmap, page: DetectedPage): android.graphics.Bitmap {
-                rectifyCalled = true
-                return bitmap
-            }
-        }
-        val trackingOcr = object : OcrTextExtractor() {
+        val processor = PageImageProcessor()
+        var ocrInvoked = false
+        val mockOcr = object : OcrTextExtractor() {
             override suspend fun extractText(bitmap: android.graphics.Bitmap): String {
-                extractTextCalled = true
-                return "unexpected"
+                ocrInvoked = true
+                return "EXIT DOOR"
             }
         }
 
         val testCoordinator = ReadCoordinator(
             speechController = fakeSpeech,
-            pageImageProcessor = trackingProcessor,
-            ocrTextExtractor = trackingOcr,
+            pageImageProcessor = processor,
+            ocrTextExtractor = mockOcr,
             backgroundDispatcher = Dispatchers.Unconfined
         )
         testCoordinator.activate()
         assertNull(testCoordinator.lastDetectedPage)
+        testCoordinator.captureProvider = { onSuccess, _ -> onSuccess(mockBitmap) }
 
-        var captureInvoked = false
-        testCoordinator.captureProvider = { _, _ -> captureInvoked = true }
-
-        // Trigger manual capture with no detected page
         testCoordinator.capturePageNow()
+        kotlinx.coroutines.runBlocking {
+            testCoordinator.activeJob?.join()
+        }
 
-        assertFalse("Capture must not be invoked", captureInvoked)
-        assertFalse("Perspective rectification must not be called", rectifyCalled)
-        assertFalse("OCR extraction must not be called", extractTextCalled)
-        assertTrue(testCoordinator.readState.value is ReadState.PageBoundaryNotDetected)
-        assertEquals(
-            "Page boundary not detected. Reposition the book and try again.",
-            fakeSpeech.lastSpokenUtterance
-        )
+        assertTrue("OCR extraction must run on full-frame manual capture", ocrInvoked)
+        assertFalse("Full-frame capture must bypass perspective warp", processor.lastWasPerspectiveRectified)
+        assertTrue(testCoordinator.readState.value is ReadState.Completed)
+        assertTrue(fakeSpeech.spokenUtterances.any { it.first == "EXIT DOOR" })
     }
 
     @Test
@@ -217,7 +206,7 @@ class ReadCoordinatorLifecycleTest {
     }
 
     @Test
-    fun capturePageNow_unverifiedCandidate_refusesCaptureAndSpeaksGuidance() {
+    fun missingBoundaryCandidate_usesFullFrameManualCaptureFallback() {
         coordinator.activate()
         val unverifiedPage = DetectedPage(
             bounds = BoundingBox(0.1f, 0.1f, 0.9f, 0.9f),
@@ -238,13 +227,10 @@ class ReadCoordinatorLifecycleTest {
 
         coordinator.capturePageNow()
 
-        assertFalse("Capture must never be triggered for unverified boundary", captureTriggered)
-        assertFalse("Capture in progress must be false", coordinator.isCaptureInProgress)
-        assertTrue(coordinator.readState.value is ReadState.PageBoundaryNotDetected)
-        assertEquals(
-            "Page boundary not detected. Reposition the book and try again.",
-            fakeSpeech.lastSpokenUtterance
-        )
+        assertTrue("Manual capture should proceed using full-frame fallback", captureTriggered)
+        assertTrue("Capture in progress must be true", coordinator.isCaptureInProgress)
+        val capturing = coordinator.readState.value as ReadState.Capturing
+        assertFalse(capturing.isVerifiedPage)
     }
 
     @Test
@@ -367,15 +353,60 @@ class ReadCoordinatorLifecycleTest {
         // 1. Verify speechController.stop() was called to flush stale preview guidance
         assertTrue("Speech stop must be invoked to flush stale announcements", fakeSpeech.stopInvocationCount >= 1)
 
-        // 2. Verify reading announcement was made
-        assertTrue(fakeSpeech.spokenUtterances.any { it.first == "Reading." })
+        // 2. Verify recognized text is spoken directly without introductory filler
+        assertFalse(fakeSpeech.spokenUtterances.any { it.first == "Reading." })
 
         // 3. Verify chunks were spoken
         assertTrue(fakeSpeech.spokenUtterances.any { it.first.contains("quick brown fox") })
 
-        // 4. Verify ReadDebugStore preserved pipeline state
+        // 4. Verify ReadDebugStore preserved pipeline state while active
         assertEquals(mockBitmap, ReadDebugStore.lastCapturedBitmap)
         assertEquals("The quick brown fox jumps over the lazy dog.", ReadDebugStore.lastOrganizedText)
         assertTrue(ReadDebugStore.lastSpeechChunks.isNotEmpty())
+
+        // 5. Verify repeatReading replays captured document and deactivate clears ReadDebugStore
+        fakeSpeech.spokenUtterances.clear()
+        assertTrue(testCoordinator.repeatReading())
+        kotlinx.coroutines.runBlocking {
+            testCoordinator.activeJob?.join()
+        }
+        assertTrue(fakeSpeech.spokenUtterances.any { it.first.contains("quick brown fox") })
+
+        testCoordinator.deactivate()
+        assertNull(ReadDebugStore.lastCapturedBitmap)
+        assertNull(ReadDebugStore.lastRectifiedBitmap)
+        assertNull(ReadDebugStore.lastRawOcrText)
+        assertNull(ReadDebugStore.lastOrganizedText)
+        assertTrue(ReadDebugStore.lastSpeechChunks.isEmpty())
+    }
+
+    @Test
+    fun emptyOcr_reportsStandardEmptyMessageAndAllowsRetry() {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val mockBitmap = unsafe.allocateInstance(android.graphics.Bitmap::class.java) as android.graphics.Bitmap
+
+        val testCoordinator = ReadCoordinator(
+            speechController = fakeSpeech,
+            pageImageProcessor = object : PageImageProcessor() {
+                override fun rectifyPage(bitmap: android.graphics.Bitmap, page: DetectedPage) = bitmap
+            },
+            ocrTextExtractor = object : OcrTextExtractor() {
+                override suspend fun extractText(bitmap: android.graphics.Bitmap): String = ""
+            },
+            backgroundDispatcher = Dispatchers.Unconfined
+        )
+        testCoordinator.activate()
+        testCoordinator.captureProvider = { onSuccess, _ -> onSuccess(mockBitmap) }
+
+        testCoordinator.capturePageNow()
+        kotlinx.coroutines.runBlocking {
+            testCoordinator.activeJob?.join()
+        }
+
+        val err = testCoordinator.readState.value as ReadState.Error
+        assertEquals(ReadCoordinator.EMPTY_OCR_MESSAGE, err.message)
+        assertEquals(ReadCoordinator.EMPTY_OCR_MESSAGE, fakeSpeech.lastSpokenUtterance)
+        assertFalse(testCoordinator.isCaptureInProgress)
     }
 }

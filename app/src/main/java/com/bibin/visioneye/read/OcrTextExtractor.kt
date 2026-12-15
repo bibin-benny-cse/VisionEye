@@ -49,13 +49,14 @@ open class OcrTextExtractor(
 
         recognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
+                if (!continuation.isActive) return@addOnSuccessListener
                 val lines = mutableListOf<RecognizedLine>()
                 var totalCharacters = 0
                 var singleCharCount = 0
                 var suspiciousSingleCharCount = 0
                 val rawTextSb = StringBuilder()
 
-                for (block in visionText.textBlocks) {
+                visionText.textBlocks.forEachIndexed { blockIdx, block ->
                     for (line in block.lines) {
                         val rawLineText = line.text
                         rawTextSb.append(rawLineText).append("\n")
@@ -83,7 +84,8 @@ open class OcrTextExtractor(
                                     left = box.left.toFloat(),
                                     top = box.top.toFloat(),
                                     right = box.right.toFloat(),
-                                    bottom = box.bottom.toFloat()
+                                    bottom = box.bottom.toFloat(),
+                                    blockIndex = blockIdx
                                 )
                             )
                         } else {
@@ -94,7 +96,8 @@ open class OcrTextExtractor(
                                         left = 0f,
                                         top = 0f,
                                         right = 0f,
-                                        bottom = 0f
+                                        bottom = 0f,
+                                        blockIndex = blockIdx
                                     )
                                 )
                             }
@@ -127,12 +130,16 @@ open class OcrTextExtractor(
                 )
 
                 val orderedText = readingOrderOrganizer.organize(lines)
-                continuation.resume(orderedText)
+                if (continuation.isActive) {
+                    continuation.resume(orderedText)
+                }
             }
             .addOnFailureListener { exception ->
                 lastOcrDurationMs = System.currentTimeMillis() - startTime
                 Log.e(TAG, "OCR extraction failed after ${lastOcrDurationMs}ms", exception)
-                continuation.resumeWithException(exception)
+                if (continuation.isActive) {
+                    continuation.resumeWithException(exception)
+                }
             }
     }
 

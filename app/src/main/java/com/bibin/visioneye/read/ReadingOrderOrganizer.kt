@@ -11,7 +11,8 @@ data class RecognizedLine(
     val left: Float,
     val top: Float,
     val right: Float,
-    val bottom: Float
+    val bottom: Float,
+    val blockIndex: Int = -1
 ) {
     val width: Float get() = (right - left).coerceAtLeast(0f)
     val height: Float get() = (bottom - top).coerceAtLeast(0f)
@@ -128,10 +129,30 @@ class ReadingOrderOrganizer {
 
         // Within each row, sort left-to-right by horizontal coordinate
         val formattedRows = rows.map { row ->
-            row.sortedBy { it.left }.joinToString(" ") { it.text }
+            val sortedRow = row.sortedBy { it.left }
+            Triple(
+                sortedRow.joinToString(" ") { it.text },
+                row.minOf { it.top } to row.maxOf { it.bottom },
+                sortedRow.first().blockIndex to sortedRow.last().blockIndex
+            )
         }
 
-        return formattedRows.joinToString("\n")
+        val rowHeights = formattedRows.map { (_, tb, _) -> max(1f, tb.second - tb.first) }.sorted()
+        val medianRowHeight = if (rowHeights.isNotEmpty()) rowHeights[rowHeights.size / 2] else 20f
+
+        val sb = StringBuilder()
+        for (i in formattedRows.indices) {
+            if (i > 0) {
+                val prevEndBlock = formattedRows[i - 1].third.second
+                val currStartBlock = formattedRows[i].third.first
+                val gap = formattedRows[i].second.first - formattedRows[i - 1].second.second
+                val isBlockParagraphBreak = prevEndBlock >= 0 && currStartBlock >= 0 && prevEndBlock != currStartBlock
+                val isLargeVerticalGap = gap > medianRowHeight * 2.2f
+                sb.append(if (isBlockParagraphBreak || isLargeVerticalGap) "\n\n" else "\n")
+            }
+            sb.append(formattedRows[i].first)
+        }
+        return sb.toString()
     }
 
     private data class ColumnPartition(
