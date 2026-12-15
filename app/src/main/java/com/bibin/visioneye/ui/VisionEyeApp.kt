@@ -75,7 +75,8 @@ fun VisionEyeApp(
                         onBack = {
                             cameraController.stopDiagnosticPreview()
                             isCameraTestOpen = false
-                        }
+                        },
+                        voiceController = voiceController
                     )
                 }
                 isEnrollingPerson -> {
@@ -129,6 +130,9 @@ fun VisionEyeApp(
                         cameraController = cameraController,
                         onStopCamera = {
                             isCameraActive = false
+                        },
+                        onSwitchMode = { targetMode ->
+                            modeManager.setMode(targetMode)
                         },
                         onOpenSavedPeople = {
                             cameraController.stopCamera()

@@ -66,7 +66,8 @@ data class YoloDebugState(
     val eligibleSpeechCandidateCount: Int = selectedAlerts.size,
     val trackingDiagnostics: TrackingDiagnostics = TrackingDiagnostics(),
     val spatialConfig: SpatialConfigSnapshot = SpatialConfigSnapshot(),
-    val announcementDiagnostics: SpeechArbitratorState = SpeechArbitratorState()
+    val announcementDiagnostics: SpeechArbitratorState = SpeechArbitratorState(),
+    val visibilityDiagnostics: VisibilityDiagnostics = VisibilityDiagnostics()
 ) {
     /** Always derived dynamically so `.copy(relevantObstacles = ...)` can never leave primaryAlert stale. */
     val primaryAlert: AlertCandidate?
@@ -103,7 +104,8 @@ class YoloFrameAnalyzer(
             clock = { safeMonotonicMs() }
         )
     },
-    initializeEagerly: Boolean = true
+    initializeEagerly: Boolean = true,
+    val visibilityAssessor: VisibilityAssessor = VisibilityAssessor()
 ) : VisionFrameAnalyzer {
 
     private val _yoloState = MutableStateFlow(YoloDebugState())
@@ -150,6 +152,7 @@ class YoloFrameAnalyzer(
         hasAnnouncedInferenceFailureForSession = false
         hasAnnouncedFrameStallForSession = false
         decisionEngine.resetTracking("Session started")
+        visibilityAssessor.reset()
         speechEventArbitrator?.clear(stopActiveSpeech = false)
         speechEventArbitrator?.beginSession(
             sessionId = speechController?.currentSessionId(VisionMode.NAVIGATE),
@@ -372,6 +375,7 @@ class YoloFrameAnalyzer(
         var frameBitmap: android.graphics.Bitmap? = null
         try {
             val rotationDegrees = frame.rotationDegrees
+            val visibilityEval = visibilityAssessor.assessFrame(frame, nowUptime)
             frameBitmap = try {
                 frame.toBitmap()
             } catch (t: Throwable) {
@@ -379,7 +383,8 @@ class YoloFrameAnalyzer(
                 _yoloState.value = _yoloState.value.copy(
                     lastValidFrameTimestampMs = nowUptime,
                     isFrameStale = false,
-                    newAlertEvent = null
+                    newAlertEvent = null,
+                    visibilityDiagnostics = visibilityEval.diagnostics
                 )
                 return
             }
@@ -403,7 +408,8 @@ class YoloFrameAnalyzer(
                     lastValidFrameTimestampMs = nowUptime,
                     currentInferenceError = currentDetectorState.diagnosticDetails,
                     recoveryAttemptCount = detector.recoveryAttemptCount,
-                    isRecoveryExhausted = detector.isRecoveryExhausted
+                    isRecoveryExhausted = detector.isRecoveryExhausted,
+                    visibilityDiagnostics = visibilityEval.diagnostics
                 )
                 return
             }
@@ -411,6 +417,19 @@ class YoloFrameAnalyzer(
             if (hasAnnouncedInferenceFailureForSession) {
                 hasAnnouncedInferenceFailureForSession = false
                 announceNavigateNotice("Visual assistance restored.")
+            }
+
+            if (visibilityEval.shouldSpeakLimitedWarning && visibilityEval.warningMessage != null) {
+                speechController?.submit(
+                    SpeechEvent(
+                        message = visibilityEval.warningMessage,
+                        source = SpeechSource.SYSTEM,
+                        priority = SpeechPriority.BACKGROUND_INFO,
+                        mode = VisionMode.NAVIGATE,
+                        deduplicationKey = "navigate_limited_visibility",
+                        sessionId = speechController.currentSessionId(VisionMode.NAVIGATE)
+                    )
+                )
             }
 
             // Execute rule-based context-aware decision engine with monotonic elapsed time
@@ -517,7 +536,8 @@ class YoloFrameAnalyzer(
                 eligibleSpeechCandidateCount = decisionResult.trackingDiagnostics.speechEligibleCount,
                 trackingDiagnostics = decisionResult.trackingDiagnostics,
                 spatialConfig = currentSpatialConfigSnapshot(),
-                announcementDiagnostics = arbState
+                announcementDiagnostics = arbState,
+                visibilityDiagnostics = visibilityEval.diagnostics
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Error executing YOLO frame analysis", t)
@@ -612,6 +632,7 @@ class YoloFrameAnalyzer(
 
     private fun clearActiveObstacleState(reason: String = "Obstacle state cleared") {
         decisionEngine.resetTracking(reason)
+        visibilityAssessor.reset()
         if (speechEventArbitrator != null) {
             speechEventArbitrator.clear(stopActiveSpeech = true)
         } else {

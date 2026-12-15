@@ -69,6 +69,7 @@ import com.bibin.visioneye.ui.components.VisionStatusIndicator
 import com.bibin.visioneye.ui.components.VisionStatusSeverity
 import com.bibin.visioneye.ui.theme.VisionEyeTheme
 import com.bibin.visioneye.ui.theme.VisionEyeTokens
+import com.bibin.visioneye.voice.VoiceController
 import java.util.Locale
 
 /**
@@ -79,6 +80,7 @@ import java.util.Locale
 fun CameraTestScreen(
     cameraController: CameraController,
     onBack: () -> Unit,
+    voiceController: VoiceController? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
@@ -97,6 +99,9 @@ fun CameraTestScreen(
     val feasibilityState by cameraController.externalFeasibilityState.collectAsState()
     val diagnosticFrameSummary by cameraController.diagnosticFrameSummary.collectAsState()
     val uvcState by directUvcBridge.uvcState.collectAsState()
+    val accessibilityDiag by cameraController.accessibilityDiagnostics.collectAsState()
+    val voiceDiagStateFlow = remember(voiceController) { voiceController?.diagnostics }
+    val voiceDiag = if (voiceDiagStateFlow != null) voiceDiagStateFlow.collectAsState().value else null
 
     var selectedSource by remember { mutableStateOf(CameraSourceType.PHONE_BACK) }
     var selectedExternalId by remember { mutableStateOf<String?>(null) }
@@ -481,7 +486,9 @@ fun CameraTestScreen(
             usbSnapshot = usbDiagnostics,
             uvcState = uvcState,
             yoloState = yoloState,
-            objectDetectionEnabled = enableObjectDetection
+            objectDetectionEnabled = enableObjectDetection,
+            voiceDiagnostics = voiceDiag,
+            accessibilityDiagnostics = accessibilityDiag
         )
 
         // 11. Copy Diagnostic Report
@@ -493,6 +500,19 @@ fun CameraTestScreen(
                     append(cameraController.buildDiagnosticReport())
                     appendLine()
                     append(directUvcBridge.formatDiagnosticReportSection())
+                    voiceDiag?.let { vd ->
+                        appendLine()
+                        appendLine("Voice coordination:")
+                        appendLine(
+                            "  state=${vd.recognitionState} sessionId=${vd.activeSessionId} " +
+                                "micPerm=${vd.microphonePermissionGranted} suspended=${vd.speechSuspendedForListening} " +
+                                "listening=${vd.listeningActive} offlineAvail=${vd.offlineRecognitionAvailable}"
+                        )
+                        appendLine(
+                            "  commandType=${vd.lastCommandType ?: "None"} outcome=${vd.lastCommandOutcome ?: "None"} " +
+                                "error=${vd.lastRecognitionError ?: "None"} termReason=${vd.lastSessionTerminationReason ?: "None"}"
+                        )
+                    }
                 }
                 clipboardManager.setText(AnnotatedString(report))
                 reportCopied = true
@@ -960,7 +980,9 @@ private fun DiagnosticMetricsSection(
     usbSnapshot: UsbHostDiagnosticSnapshot,
     uvcState: UvcDiagnosticState,
     yoloState: com.bibin.visioneye.ai.YoloDebugState,
-    objectDetectionEnabled: Boolean
+    objectDetectionEnabled: Boolean,
+    voiceDiagnostics: com.bibin.visioneye.voice.VoiceCoordinationDiagnostics? = null,
+    accessibilityDiagnostics: com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState = com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState()
 ) {
     val colors = VisionEyeTheme.colors
     Surface(
@@ -1136,6 +1158,30 @@ private fun DiagnosticMetricsSection(
                             "Primary track #${sa.trackId ?: "?"}",
                             "${sa.rawDirection}->${sa.stabilizedDirection}, area=${String.format(Locale.US, "%.2f", sa.apparentArea)}, overlap=${sa.centerOverlapPercent}%, bot=${String.format(Locale.US, "%.2f", sa.bottomEdge)}, ${sa.proximity}/${sa.uncertainty}"
                         )
+                    }
+                    val vis = yoloState.visibilityDiagnostics
+                    MetricLine(
+                        "Visibility",
+                        "${vis.status.displayLabel} (luma=${vis.meanLuma?.let { String.format(Locale.US, "%.1f", it) } ?: "-"}, std=${vis.lumaStdDev?.let { String.format(Locale.US, "%.1f", it) } ?: "-"}, warn=${vis.warningActive})"
+                    )
+                }
+
+                MetricLine(
+                    "Accessibility & haptics",
+                    "keepAwake=${accessibilityDiagnostics.keepScreenOnActive}, hapticPref=${accessibilityDiagnostics.hapticPreferenceEnabled}, sysHaptic=${accessibilityDiagnostics.systemHapticAvailable}, last=${accessibilityDiagnostics.latestHapticEvent?.name ?: "-"}"
+                )
+
+                voiceDiagnostics?.let { vd ->
+                    MetricLine(
+                        "Voice session #${vd.activeSessionId}",
+                        "${vd.recognitionState} (micPerm=${vd.microphonePermissionGranted}, suspended=${vd.speechSuspendedForListening}, active=${vd.listeningActive})"
+                    )
+                    MetricLine(
+                        "Voice outcome",
+                        "${vd.lastCommandType ?: "-"} -> ${vd.lastCommandOutcome ?: "-"} (${vd.lastSessionTerminationReason ?: "-"})"
+                    )
+                    if (vd.lastRecognitionError != null) {
+                        MetricLine("Voice error", vd.lastRecognitionError)
                     }
                 }
 

@@ -12,6 +12,7 @@ import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import com.bibin.visioneye.camera.uvc.DirectUvcBridge
 import com.bibin.visioneye.core.contract.ModeAwareComponent
 import com.bibin.visioneye.core.mode.VisionMode
+import com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -83,6 +84,11 @@ interface CameraController : ModeAwareComponent {
 
     val diagnosticFrameSummary: StateFlow<DiagnosticFrameSummary>
         get() = MutableStateFlow(DiagnosticFrameSummary())
+
+    val accessibilityDiagnostics: StateFlow<AccessibilityDiagnosticsState>
+        get() = MutableStateFlow(AccessibilityDiagnosticsState())
+
+    fun updateAccessibilityDiagnostics(diagnostics: AccessibilityDiagnosticsState) {}
 
     val isEnrollmentActive: Boolean
         get() = false

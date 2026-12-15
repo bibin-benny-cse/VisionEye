@@ -152,6 +152,18 @@ class CameraManager(
     override val externalFeasibilityState: StateFlow<ExternalCameraFeasibilityState> =
         _externalFeasibilityState.asStateFlow()
 
+    private val _accessibilityDiagnostics = MutableStateFlow(
+        com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState()
+    )
+    override val accessibilityDiagnostics: StateFlow<com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState> =
+        _accessibilityDiagnostics.asStateFlow()
+
+    override fun updateAccessibilityDiagnostics(
+        diagnostics: com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState
+    ) {
+        _accessibilityDiagnostics.value = diagnostics
+    }
+
     @Volatile
     private var isDiagnosticSessionActive = false
     @Volatile
@@ -1334,6 +1346,18 @@ class CameraManager(
                 "  spatialConfig: zones=[${sc.leftZoneBoundary}, ${sc.rightZoneBoundary}] " +
                     "dirHyst=${sc.directionHysteresisMargin} dirPersist=${sc.directionPersistenceObservations} " +
                     "proxAlpha=${sc.proximitySmoothingAlpha} proxHyst=${sc.proximityHysteresisMargin} proxPersist=${sc.proximityPersistenceObservations}"
+            )
+            val vis = yolo.visibilityDiagnostics
+            val acc = _accessibilityDiagnostics.value
+            appendLine(
+                "  visibility: status=${vis.status} meanLuma=${vis.meanLuma?.let { String.format(Locale.US, "%.1f", it) } ?: "Unavailable"} " +
+                    "stdDev=${vis.lumaStdDev?.let { String.format(Locale.US, "%.1f", it) } ?: "Unavailable"} " +
+                    "warningActive=${vis.warningActive} sampleCount=${vis.sampleCount} sampleMs=${vis.lastSampleTimestampMs}"
+            )
+            appendLine(
+                "  accessibility: keepScreenOn=${acc.keepScreenOnActive} hapticPref=${acc.hapticPreferenceEnabled} " +
+                    "sysHaptic=${acc.systemHapticAvailable} lastHaptic=${acc.latestHapticEvent?.name ?: "None"} " +
+                    "accErr=${acc.accessibilityErrorState ?: "None"}"
             )
             if (tr.spatialAssessments.isNotEmpty()) {
                 tr.spatialAssessments.forEach { sa ->

@@ -1,6 +1,11 @@
 package com.bibin.visioneye.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.View
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,9 +41,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -45,6 +52,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.DetectorStatusCode
@@ -55,9 +64,14 @@ import com.bibin.visioneye.camera.CameraState
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.currency.CurrencyState
+import com.bibin.visioneye.data.model.UserPreferences
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import com.bibin.visioneye.people.PeopleState
 import com.bibin.visioneye.read.ReadState
+import com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState
+import com.bibin.visioneye.ui.accessibility.AssistiveHapticTracker
+import com.bibin.visioneye.ui.accessibility.HapticEventType
+import com.bibin.visioneye.ui.accessibility.NativeHapticFeedbackHelper
 import com.bibin.visioneye.ui.components.VisionAssistanceScaffold
 import com.bibin.visioneye.ui.components.VisionHomeAndVoiceBar
 import com.bibin.visioneye.ui.components.VisionIconType
@@ -72,6 +86,7 @@ import com.bibin.visioneye.ui.theme.VisionEyeTheme
 import com.bibin.visioneye.ui.theme.VisionEyeTokens
 import com.bibin.visioneye.voice.ScreenVoiceActions
 import com.bibin.visioneye.voice.VoiceController
+import com.bibin.visioneye.voice.VoiceInputState
 import com.bibin.visioneye.voice.VoiceScreenContext
 
 /**
@@ -91,18 +106,34 @@ fun CameraAssistanceScreen(
     onStopCamera: () -> Unit,
     onOpenSavedPeople: () -> Unit = {},
     voiceController: VoiceController? = null,
+    onSwitchMode: (VisionMode) -> Unit = {},
+    hapticFeedbackEnabled: Boolean = UserPreferences().hapticFeedbackEnabled,
     modifier: Modifier = Modifier
 ) {
     val colors = VisionEyeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
+    val hostView = LocalView.current
     val cameraState by cameraController.state.collectAsState()
     val diagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
     val readState by cameraController.readState.collectAsState()
     val peopleState by cameraController.peopleState.collectAsState()
     val currencyState by cameraController.currencyState.collectAsState()
+    val voiceState = if (voiceController != null) voiceController.state.collectAsState().value else null
+    val voiceDiagnostics = if (voiceController != null) voiceController.diagnostics.collectAsState().value else null
 
     var showDebugOverlay by remember { mutableStateOf(true) }
+    var isForegroundStarted by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(cameraController.checkCameraPermission())
+    }
+    val hapticTracker = remember { AssistiveHapticTracker() }
+    val systemHapticAvailable = remember(hostView) {
+        NativeHapticFeedbackHelper.isSystemHapticEnabled(hostView)
+    }
+    var lastHapticEvent by remember { mutableStateOf<HapticEventType?>(null) }
 
     val screenTitle = when (currentMode) {
         VisionMode.NAVIGATE -> "Obstacle Detection"
@@ -112,9 +143,127 @@ fun CameraAssistanceScreen(
         else -> currentMode.displayName
     }
 
+    fun triggerRestrainedHaptic(type: HapticEventType, failureSignature: String? = null) {
+        val shouldFire = when (type) {
+            HapticEventType.VOICE_ACTIVATION ->
+                hapticTracker.shouldTriggerVoiceActivation(hapticFeedbackEnabled, systemHapticAvailable)
+            HapticEventType.COMMAND_ACCEPTED ->
+                hapticTracker.shouldTriggerCommandAccepted(hapticFeedbackEnabled, systemHapticAvailable)
+            HapticEventType.ASSISTANCE_FAILURE ->
+                hapticTracker.shouldTriggerFailure(
+                    failureSignature = failureSignature ?: "FAILURE",
+                    hapticPreferenceEnabled = hapticFeedbackEnabled,
+                    systemHapticAvailable = systemHapticAvailable
+                )
+            HapticEventType.ASSISTANCE_STOPPED ->
+                hapticTracker.shouldTriggerAssistanceStopped(hapticFeedbackEnabled, systemHapticAvailable)
+        }
+        if (shouldFire) {
+            NativeHapticFeedbackHelper.perform(hostView, type)
+            lastHapticEvent = hapticTracker.latestHapticEvent
+        }
+    }
+
     fun exitToHome() {
+        triggerRestrainedHaptic(HapticEventType.ASSISTANCE_STOPPED)
         cameraController.stopCamera()
         onStopCamera()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isForegroundStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isForegroundStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            cameraController.unbindCamera()
+        }
+    }
+
+    val isTerminalModelError = isTerminalModelFailure(yoloState.statusCode)
+    val shouldKeepScreenOn = currentMode.requiresCamera &&
+        hasCameraPermission &&
+        isForegroundStarted &&
+        cameraState !is CameraState.Error &&
+        cameraState !is CameraState.Paused &&
+        cameraState !is CameraState.PermissionRequired &&
+        !isTerminalModelError
+
+    DisposableEffect(shouldKeepScreenOn, hostView) {
+        val activity = findHostActivity(hostView.context)
+        hostView.keepScreenOn = shouldKeepScreenOn
+        if (shouldKeepScreenOn) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            hostView.keepScreenOn = false
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Restrained transition haptic feedback for voice recognition and failure transitions
+    var wasVoiceListening by remember { mutableStateOf(false) }
+    LaunchedEffect(voiceState, voiceDiagnostics?.lastCommandOutcome) {
+        val nowListening = voiceState is VoiceInputState.Listening || voiceState is VoiceInputState.Dictating
+        if (nowListening && !wasVoiceListening) {
+            triggerRestrainedHaptic(HapticEventType.VOICE_ACTIVATION)
+        }
+        wasVoiceListening = nowListening
+
+        if (voiceState is VoiceInputState.SpeakingResult && voiceDiagnostics?.lastCommandOutcome == "Success") {
+            triggerRestrainedHaptic(HapticEventType.COMMAND_ACCEPTED)
+        }
+    }
+
+    LaunchedEffect(cameraState, yoloState.statusCode, yoloState.isReady, yoloState.isInitializing) {
+        val failureKey = when {
+            cameraState is CameraState.Error -> "CAMERA:${cameraState.message}"
+            currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing &&
+                (isTerminalModelError || yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR) ->
+                "YOLO:${yoloState.statusCode}"
+            else -> null
+        }
+        if (failureKey != null) {
+            triggerRestrainedHaptic(HapticEventType.ASSISTANCE_FAILURE, failureSignature = failureKey)
+        } else if (cameraState is CameraState.Streaming && (currentMode != VisionMode.NAVIGATE || yoloState.isReady)) {
+            hapticTracker.clearFailureSignature()
+        }
+
+        val errorLabel = when {
+            cameraState is CameraState.Error -> cameraState.message
+            cameraState is CameraState.PermissionRequired -> "Camera permission required"
+            currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing ->
+                yoloState.initializationError ?: yoloState.currentInferenceError ?: yoloState.statusMessage
+            else -> null
+        }
+        cameraController.updateAccessibilityDiagnostics(
+            AccessibilityDiagnosticsState(
+                keepScreenOnActive = shouldKeepScreenOn,
+                hapticPreferenceEnabled = hapticFeedbackEnabled,
+                systemHapticAvailable = systemHapticAvailable,
+                latestHapticEvent = lastHapticEvent,
+                accessibilityErrorState = errorLabel
+            )
+        )
+    }
+
+    LaunchedEffect(shouldKeepScreenOn, lastHapticEvent) {
+        cameraController.updateAccessibilityDiagnostics(
+            AccessibilityDiagnosticsState(
+                keepScreenOnActive = shouldKeepScreenOn,
+                hapticPreferenceEnabled = hapticFeedbackEnabled,
+                systemHapticAvailable = systemHapticAvailable,
+                latestHapticEvent = lastHapticEvent,
+                accessibilityErrorState = cameraController.accessibilityDiagnostics.value.accessibilityErrorState
+            )
+        )
     }
 
     DisposableEffect(currentMode, showDebugOverlay, voiceController) {
@@ -132,17 +281,15 @@ fun CameraAssistanceScreen(
                 cameraController = cameraController,
                 onStopCamera = ::exitToHome,
                 getShowDebugOverlay = { showDebugOverlay },
-                onToggleOverlay = { showDebugOverlay = !showDebugOverlay }
+                onToggleOverlay = { showDebugOverlay = !showDebugOverlay },
+                onSwitchMode = onSwitchMode,
+                onStopSpeaking = { voiceController.stopSpeakingOutput() }
             )
             voiceController.registry.registerAll(actions)
         }
         onDispose {
             voiceController?.registry?.unregisterForContext(screenContext)
         }
-    }
-
-    var hasCameraPermission by remember {
-        mutableStateOf(cameraController.checkCameraPermission())
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -156,12 +303,6 @@ fun CameraAssistanceScreen(
 
     BackHandler {
         exitToHome()
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        onDispose {
-            cameraController.unbindCamera()
-        }
     }
 
     if (!hasCameraPermission) {
@@ -180,13 +321,14 @@ fun CameraAssistanceScreen(
         color = colors.background
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 1. Live CameraX preview
+            // 1. Live CameraX preview (hidden from TalkBack so preview surface does not steal focus)
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     PreviewView(ctx).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         cameraController.bindCamera(lifecycleOwner, this.surfaceProvider)
                     }
                 },
@@ -256,16 +398,22 @@ fun CameraAssistanceScreen(
                             onBack = ::exitToHome,
                             backLabel = "Back to Home",
                             trailingAction = {
-                                val (statusText, severity) = when (cameraState) {
-                                    is CameraState.Streaming -> "Live" to VisionStatusSeverity.SUCCESS
-                                    is CameraState.Initializing -> "Starting" to VisionStatusSeverity.WARNING
-                                    is CameraState.Error -> "Error" to VisionStatusSeverity.ERROR
-                                    is CameraState.Paused -> "Paused" to VisionStatusSeverity.NEUTRAL
+                                val (statusText, severity) = when {
+                                    cameraState is CameraState.Error -> "Unavailable" to VisionStatusSeverity.ERROR
+                                    cameraState is CameraState.Paused -> "Stopped" to VisionStatusSeverity.NEUTRAL
+                                    cameraState is CameraState.Initializing -> "Starting" to VisionStatusSeverity.WARNING
+                                    currentMode == VisionMode.NAVIGATE && yoloState.isInitializing ->
+                                        "Model loading" to VisionStatusSeverity.WARNING
+                                    currentMode == VisionMode.NAVIGATE &&
+                                        yoloState.visibilityDiagnostics.warningActive ->
+                                        "Low light" to VisionStatusSeverity.WARNING
+                                    cameraState is CameraState.Streaming -> "Live" to VisionStatusSeverity.SUCCESS
                                     else -> "Ready" to VisionStatusSeverity.NEUTRAL
                                 }
                                 VisionStatusIndicator(
                                     text = statusText,
-                                    severity = severity
+                                    severity = severity,
+                                    announceChanges = false
                                 )
                             }
                         )
@@ -292,7 +440,21 @@ fun CameraAssistanceScreen(
                         onRetryDetection = { cameraController.retryObjectDetection() },
                         onCapturePageNow = { cameraController.capturePageNow() },
                         onScanAgain = { cameraController.scanAgain() },
-                        onOpenSavedPeople = onOpenSavedPeople
+                        onOpenSavedPeople = onOpenSavedPeople,
+                        onCheckNavigateStatus = {
+                            if (voiceController?.executeActionById("camera_navigate_status") != true) {
+                                cameraController.startCamera()
+                            }
+                        },
+                        onRepeatAlert = {
+                            voiceController?.executeActionById("camera_navigate_repeat")
+                        },
+                        onStopSpeech = {
+                            if (voiceController?.executeActionById("camera_stop_speaking") != true) {
+                                voiceController?.stopSpeakingOutput()
+                            }
+                        },
+                        hasSpeechControl = voiceController != null
                     )
 
                     Surface(
@@ -330,7 +492,11 @@ private fun ModeResultAndActionPanel(
     onRetryDetection: () -> Unit,
     onCapturePageNow: () -> Unit,
     onScanAgain: () -> Unit,
-    onOpenSavedPeople: () -> Unit
+    onOpenSavedPeople: () -> Unit,
+    onCheckNavigateStatus: () -> Unit = {},
+    onRepeatAlert: () -> Unit = {},
+    onStopSpeech: () -> Unit = {},
+    hasSpeechControl: Boolean = false
 ) {
     val colors = VisionEyeTheme.colors
 
@@ -361,66 +527,122 @@ private fun ModeResultAndActionPanel(
                 VisionPrimaryButton(
                     text = "Retry camera",
                     iconType = VisionIconType.RETRY,
-                    onClick = onRetryCamera
+                    onClick = onRetryCamera,
+                    accessibilityLabel = "Retry camera initialization"
                 )
                 return@Column
             }
 
             when (currentMode) {
                 VisionMode.NAVIGATE -> {
+                    val isModelTerminal = isTerminalModelFailure(yoloState.statusCode)
+                    val isPausedOrStopped = cameraState is CameraState.Idle || cameraState is CameraState.Paused
+                    val isLimitedVisibility = yoloState.visibilityDiagnostics.warningActive
+
                     val primaryAlert = when {
+                        isPausedOrStopped -> "Visual assistance stopped"
                         cameraState is CameraState.Initializing -> "Starting visual assistance"
-                        yoloState.isInitializing -> "Starting visual assistance"
-                        yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR -> "Visual assistance interrupted"
-                        !yoloState.isReady -> "Object detection unavailable"
-                        yoloState.isFrameStale -> "Visual assistance interrupted"
-                        else -> yoloState.relevantObstacles.firstOrNull()?.message
-                            ?: yoloState.selectedAlerts.firstOrNull()?.message
+                        yoloState.isInitializing -> "Camera ready — model initializing"
+                        yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR || yoloState.isFrameStale ->
+                            "Inference interrupted"
+                        isModelTerminal || !yoloState.isReady -> "Model unavailable"
+                        else -> yoloState.relevantObstacles.firstOrNull()?.spokenMessage
+                            ?: yoloState.selectedAlerts.firstOrNull()?.spokenMessage
                             ?: "No objects detected at the moment"
                     }
                     val detailText = when {
-                        cameraState is CameraState.Initializing -> "Initializing rear camera"
-                        yoloState.isInitializing -> "Loading object detection model"
+                        isPausedOrStopped ->
+                            "Camera is currently paused or stopped. Use Retry camera or Return home."
+                        cameraState is CameraState.Initializing ->
+                            "Initializing rear camera."
+                        yoloState.isInitializing ->
+                            "Loading object detection model. Live preview is active."
                         yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR ->
-                            yoloState.currentInferenceError ?: yoloState.diagnosticDetails ?: "Inference error"
-                        !yoloState.isReady ->
-                            yoloState.initializationError ?: yoloState.diagnosticDetails ?: yoloState.statusMessage
-                        yoloState.isFrameStale -> "Waiting for live camera frames"
-                        yoloState.detections.isNotEmpty() -> {
-                            val tr = yoloState.trackingDiagnostics
-                            if (tr.activeTrackCount > 0) {
-                                "${yoloState.detections.size} object(s) • ${tr.confirmedTrackCount}/${tr.activeTrackCount} tracked • ${yoloState.alertStatus}"
-                            } else {
-                                "${yoloState.detections.size} object(s) detected • ${yoloState.alertStatus}"
-                            }
-                        }
-                        else -> "Point rear camera forward. Continue using your white cane."
+                            yoloState.currentInferenceError ?: yoloState.diagnosticDetails ?: "Object detection encountered an error."
+                        yoloState.isFrameStale ->
+                            "Waiting for live camera frames."
+                        isModelTerminal || !yoloState.isReady ->
+                            yoloState.initializationError ?: yoloState.diagnosticDetails ?: "Object detection model is unavailable."
+                        yoloState.relevantObstacles.isNotEmpty() ->
+                            "${yoloState.relevantObstacles.size} relevant obstacle(s) in view. Continue using your white cane."
+                        else ->
+                            "Active visual assistance. Point rear camera forward and continue using your white cane."
                     }
+
                     Text(
                         text = primaryAlert,
                         style = MaterialTheme.typography.titleLarge,
-                        color = if (!yoloState.isReady && !yoloState.isInitializing && cameraState !is CameraState.Initializing) {
+                        color = if (!isPausedOrStopped && !yoloState.isReady && !yoloState.isInitializing && cameraState !is CameraState.Initializing) {
                             colors.emergencyAccent
                         } else {
                             colors.primaryText
-                        }
+                        },
+                        modifier = Modifier.semantics { heading() }
                     )
                     Text(
                         text = detailText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.supportingText
                     )
-                    if (!yoloState.isReady && !yoloState.isInitializing) {
+
+                    if (isLimitedVisibility && cameraState is CameraState.Streaming && yoloState.isReady && !yoloState.isFrameStale) {
+                        VisionStatusIndicator(
+                            text = "Visibility may be limited. Try better lighting.",
+                            severity = VisionStatusSeverity.WARNING,
+                            announceChanges = false
+                        )
+                    }
+
+                    if (isPausedOrStopped) {
+                        VisionPrimaryButton(
+                            text = "Start visual assistance",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onRetryCamera,
+                            accessibilityLabel = "Start visual assistance camera"
+                        )
+                    } else if (!yoloState.isReady && !yoloState.isInitializing && cameraState !is CameraState.Initializing) {
                         VisionPrimaryButton(
                             text = "Retry detection",
                             iconType = VisionIconType.RETRY,
-                            onClick = onRetryDetection
+                            enabled = !yoloState.isInitializing,
+                            stateLabel = if (yoloState.isInitializing) "Retrying" else "Available",
+                            onClick = onRetryDetection,
+                            accessibilityLabel = "Retry object detection initialization"
                         )
-                    } else if (yoloState.isReady) {
+                    }
+
+                    if (hasSpeechControl) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VisionSecondaryButton(
+                                text = "Status",
+                                onClick = onCheckNavigateStatus,
+                                modifier = Modifier.weight(1f),
+                                stateLabel = if (yoloState.isReady) "Ready" else "Starting",
+                                accessibilityLabel = "Check current visual assistance status"
+                            )
+                            VisionSecondaryButton(
+                                text = "Repeat",
+                                onClick = onRepeatAlert,
+                                modifier = Modifier.weight(1f),
+                                accessibilityLabel = "Repeat current valid obstacle announcement"
+                            )
+                        }
+                        VisionSecondaryButton(
+                            text = "Stop speech",
+                            onClick = onStopSpeech,
+                            accessibilityLabel = "Stop current non-emergency obstacle speech"
+                        )
+                    }
+
+                    if (yoloState.isReady) {
                         VisionSecondaryButton(
                             text = if (showDebugOverlay) "Hide visual boxes" else "Show visual boxes",
                             onClick = onToggleOverlay,
-                            accessibilityLabel = "Toggle visual detection boxes. Currently ${if (showDebugOverlay) "shown" else "hidden"}."
+                            stateLabel = if (showDebugOverlay) "Shown" else "Hidden",
+                            accessibilityLabel = "Visual detection overlay boxes. Currently ${if (showDebugOverlay) "shown" else "hidden"}."
                         )
                     }
                 }
@@ -613,7 +835,11 @@ internal fun DetectionOverlay(
 ) {
     val textMeasurer = rememberTextMeasurer()
 
-    Canvas(modifier = modifier.fillMaxSize()) {
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clearAndSetSemantics {}
+    ) {
         val viewW = size.width
         val viewH = size.height
 
@@ -716,4 +942,19 @@ internal fun DetectionOverlay(
             )
         }
     }
+}
+
+private fun isTerminalModelFailure(statusCode: DetectorStatusCode): Boolean =
+    statusCode == DetectorStatusCode.MODEL_MISSING ||
+        statusCode == DetectorStatusCode.MODEL_LOAD_ERROR ||
+        statusCode == DetectorStatusCode.MODEL_SCHEMA_MISMATCH ||
+        statusCode == DetectorStatusCode.CLOSED
+
+private fun findHostActivity(context: Context): Activity? {
+    var current: Context? = context
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }

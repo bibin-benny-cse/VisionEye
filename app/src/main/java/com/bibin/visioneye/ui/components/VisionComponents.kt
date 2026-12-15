@@ -169,6 +169,7 @@ fun VisionSecondaryButton(
     containerColor: Color = VisionEyeTheme.colors.surface,
     contentColor: Color = VisionEyeTheme.colors.primaryText,
     borderColor: Color = VisionEyeTheme.colors.border,
+    stateLabel: String? = null,
     accessibilityLabel: String? = null
 ) {
     val shape = RoundedCornerShape(VisionEyeTokens.CardCornerRadius)
@@ -182,6 +183,9 @@ fun VisionSecondaryButton(
             .defaultMinSize(minWidth = VisionEyeTokens.MinTouchTarget, minHeight = minHeight)
             .semantics {
                 contentDescription = resolvedDescription
+                if (stateLabel != null) {
+                    stateDescription = stateLabel
+                }
             },
         shape = shape,
         colors = ButtonDefaults.outlinedButtonColors(
