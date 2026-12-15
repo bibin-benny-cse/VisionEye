@@ -69,6 +69,7 @@ class CameraManager(
     private val context: Context,
     targetAnalysisFps: Double = 5.0,
     val objectDetector: ObjectDetector = YoloV8Detector(context),
+    val pathSegmenter: com.bibin.visioneye.path.PathSurfaceSegmenter = com.bibin.visioneye.path.BiSeNetV2PathSegmenter(context),
     override val speechController: com.bibin.visioneye.speech.SpeechController? = null,
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "VisionEye-FrameAnalyzer").apply {
@@ -101,6 +102,12 @@ class CameraManager(
 
     val readCoordinator = ReadCoordinator(speechController = speechController)
     override val readState: StateFlow<ReadState> = readCoordinator.readState
+
+    val pathAnalyzer = com.bibin.visioneye.path.PathFrameAnalyzer(
+        segmenter = pathSegmenter,
+        speechController = speechController
+    )
+    override val pathState: StateFlow<com.bibin.visioneye.path.PathAssistanceState> = pathAnalyzer.pathState
 
     val currencyCoordinator = CurrencyCoordinator(context, speechController = speechController)
     override val currencyState: StateFlow<CurrencyState> = currencyCoordinator.currencyState
@@ -273,6 +280,7 @@ class CameraManager(
     override fun startPersonEnrollment(name: String) {
         _isEnrollmentActive = true
         yoloAnalyzer.reset("Face enrollment started")
+        pathAnalyzer.reset("Face enrollment started")
         readCoordinator.deactivate()
         currencyCoordinator.deactivate()
         peopleCoordinator.deactivate()
@@ -289,6 +297,11 @@ class CameraManager(
                 yoloAnalyzer.activateSession()
                 setVisionFrameAnalyzer(yoloAnalyzer)
                 yoloAnalyzer.ensureInitializedAsync(analysisExecutor, announceOnReady = false)
+            }
+            VisionMode.PATH_ASSISTANCE -> {
+                pathAnalyzer.activateSession()
+                setVisionFrameAnalyzer(pathAnalyzer)
+                pathAnalyzer.ensureInitializedAsync(analysisExecutor, announceOnReady = false)
             }
             VisionMode.READ -> {
                 readCoordinator.activate()
@@ -604,6 +617,7 @@ class CameraManager(
             )
             if (!isDiagnostic) {
                 yoloAnalyzer.onCameraUnavailable("Camera permission not granted", announce = false)
+                pathAnalyzer.onCameraUnavailable("Camera permission not granted")
                 announceCameraUnavailableOnce("Camera permission is required for visual assistance.")
             }
             recomputeFeasibility()
@@ -707,6 +721,7 @@ class CameraManager(
                     // Start clean; only attach YOLO once fresh analysis frames are actually arriving
                     clearFrameAnalyzer()
                     yoloAnalyzer.reset()
+                    pathAnalyzer.reset()
                     if (!enableObjectDetection) {
                         readCoordinator.deactivate()
                         currencyCoordinator.deactivate()
@@ -717,9 +732,19 @@ class CameraManager(
                 } else {
                     when (currentActiveMode) {
                         VisionMode.NAVIGATE -> {
+                            pathAnalyzer.reset("NAVIGATE active")
                             yoloAnalyzer.activateSession()
                             setVisionFrameAnalyzer(yoloAnalyzer)
                             yoloAnalyzer.ensureInitializedAsync(analysisExecutor, announceOnReady = true)
+                        }
+                        VisionMode.PATH_ASSISTANCE -> {
+                            yoloAnalyzer.reset("PATH_ASSISTANCE active")
+                            readCoordinator.deactivate()
+                            currencyCoordinator.deactivate()
+                            peopleCoordinator.deactivate()
+                            pathAnalyzer.activateSession()
+                            setVisionFrameAnalyzer(pathAnalyzer)
+                            pathAnalyzer.ensureInitializedAsync(analysisExecutor, announceOnReady = true)
                         }
                         VisionMode.READ -> {
                             readCoordinator.activate()
@@ -813,8 +838,10 @@ class CameraManager(
         clearFrameAnalyzer()
         if (isDiagnosticSessionActive) {
             yoloAnalyzer.reset()
+            pathAnalyzer.reset()
         } else {
             yoloAnalyzer.onCameraUnavailable(errorMsg, announce = false)
+            pathAnalyzer.onCameraUnavailable(errorMsg)
             announceCameraUnavailableOnce("Camera unavailable. Visual assistance stopped.")
         }
         _state.value = CameraState.Error(errorMsg, cause)
@@ -912,6 +939,7 @@ class CameraManager(
         camera = null
         frameScheduler.reset()
         yoloAnalyzer.onCameraUnavailable(errorMessage, announce = false)
+        pathAnalyzer.onCameraUnavailable(errorMessage)
         _state.value = CameraState.Error(errorMessage)
         _activeSessionInfo.value = _activeSessionInfo.value.copy(
             activeCameraId = null,
@@ -1025,6 +1053,7 @@ class CameraManager(
         detachCameraXStateObserver()
         clearFrameAnalyzer()
         yoloAnalyzer.reset("Camera bindings released")
+        pathAnalyzer.reset("Camera bindings released")
         readCoordinator.deactivate()
         currencyCoordinator.deactivate()
         peopleCoordinator.deactivate()
@@ -1088,6 +1117,13 @@ class CameraManager(
         if (currentActiveMode == VisionMode.NAVIGATE && !isDiagnosticSessionActive) {
             yoloAnalyzer.activateSession()
             yoloAnalyzer.retryInitialization(analysisExecutor)
+        }
+    }
+
+    override fun retryPathDetection() {
+        if (currentActiveMode == VisionMode.PATH_ASSISTANCE && !isDiagnosticSessionActive) {
+            pathAnalyzer.activateSession()
+            pathAnalyzer.retryInitialization(analysisExecutor)
         }
     }
 
@@ -1191,6 +1227,7 @@ class CameraManager(
         stopFrameStallWatchdog()
         when (newMode) {
             VisionMode.NAVIGATE -> {
+                pathAnalyzer.reset("Mode changed to NAVIGATE")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
@@ -1210,8 +1247,26 @@ class CameraManager(
                     clearFrameAnalyzer()
                 }
             }
+            VisionMode.PATH_ASSISTANCE -> {
+                yoloAnalyzer.reset("Mode changed to PATH_ASSISTANCE")
+                readCoordinator.deactivate()
+                peopleCoordinator.deactivate()
+                currencyCoordinator.deactivate()
+                if (_state.value is CameraState.Streaming || _state.value is CameraState.Initializing) {
+                    pathAnalyzer.activateSession()
+                    setVisionFrameAnalyzer(pathAnalyzer)
+                    pathAnalyzer.ensureInitializedAsync(
+                        executor = analysisExecutor,
+                        announceOnReady = (_state.value is CameraState.Streaming)
+                    )
+                } else {
+                    pathAnalyzer.reset()
+                    clearFrameAnalyzer()
+                }
+            }
             VisionMode.READ -> {
                 yoloAnalyzer.reset("Mode changed to READ")
+                pathAnalyzer.reset("Mode changed to READ")
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 readCoordinator.activate()
@@ -1219,6 +1274,7 @@ class CameraManager(
             }
             VisionMode.PEOPLE -> {
                 yoloAnalyzer.reset("Mode changed to PEOPLE")
+                pathAnalyzer.reset("Mode changed to PEOPLE")
                 readCoordinator.deactivate()
                 currencyCoordinator.deactivate()
                 peopleCoordinator.activate()
@@ -1226,6 +1282,7 @@ class CameraManager(
             }
             VisionMode.CURRENCY -> {
                 yoloAnalyzer.reset("Mode changed to CURRENCY")
+                pathAnalyzer.reset("Mode changed to CURRENCY")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.activate()
@@ -1234,6 +1291,7 @@ class CameraManager(
             else -> {
                 clearFrameAnalyzer()
                 yoloAnalyzer.reset("Mode changed to $newMode")
+                pathAnalyzer.reset("Mode changed to $newMode")
                 readCoordinator.deactivate()
                 peopleCoordinator.deactivate()
                 currencyCoordinator.deactivate()
@@ -1423,6 +1481,7 @@ class CameraManager(
         stopDiagnosticMonitoring()
         stopCamera()
         objectDetector.close()
+        pathSegmenter.close()
         readCoordinator.release()
         currencyCoordinator.release()
         peopleCoordinator.release()

@@ -81,9 +81,9 @@ class DesignSystemContrastTest {
     }
 
     @Test
-    fun homeFeatureCatalogMapsAllSixModesAndPreservesNavigateVsNavigationDistinction() {
+    fun homeFeatureCatalogMapsAllModesAndPreservesNavigateVsNavigationDistinction() {
         val allHomeSpecs = HomeFeatureCatalog.assistanceModes + HomeFeatureCatalog.emergencyFeature
-        assertEquals(6, allHomeSpecs.size)
+        assertEquals(VisionMode.entries.size, allHomeSpecs.size)
         assertEquals(VisionMode.entries.toSet(), allHomeSpecs.map { it.mode }.toSet())
 
         val obstacle = HomeFeatureCatalog.assistanceModes.first { it.mode == VisionMode.NAVIGATE }

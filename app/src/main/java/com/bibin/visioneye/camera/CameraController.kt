@@ -58,6 +58,9 @@ interface CameraController : ModeAwareComponent {
     val readState: StateFlow<com.bibin.visioneye.read.ReadState>
         get() = MutableStateFlow(com.bibin.visioneye.read.ReadState.Searching)
 
+    val pathState: StateFlow<com.bibin.visioneye.path.PathAssistanceState>
+        get() = MutableStateFlow(com.bibin.visioneye.path.PathAssistanceState())
+
     val currencyState: StateFlow<com.bibin.visioneye.currency.CurrencyState>
         get() = MutableStateFlow(com.bibin.visioneye.currency.CurrencyState())
 
@@ -107,6 +110,7 @@ interface CameraController : ModeAwareComponent {
     override val supportedModes: Set<VisionMode>
         get() = setOf(
             VisionMode.NAVIGATE,
+            VisionMode.PATH_ASSISTANCE,
             VisionMode.READ,
             VisionMode.CURRENCY,
             VisionMode.PEOPLE
@@ -127,6 +131,7 @@ interface CameraController : ModeAwareComponent {
     fun scanAgain() {}
     fun capturePageNow() {}
     fun retryObjectDetection() {}
+    fun retryPathDetection() {}
 
     // Debug-only external camera diagnostic operations
     fun startDiagnosticMonitoring() {}

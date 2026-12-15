@@ -17,6 +17,7 @@ import com.bibin.visioneye.navigation.guidance.GuidanceStatus
 import com.bibin.visioneye.people.PeopleRepository
 import com.bibin.visioneye.people.PeopleState
 import com.bibin.visioneye.people.SavedPerson
+import com.bibin.visioneye.path.PathAssistanceState
 import com.bibin.visioneye.read.ReadState
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -35,6 +36,7 @@ object ScreenVoiceActions {
 
     fun createMainScreenActions(
         onStartCamera: () -> Unit,
+        onStartPathAssistance: () -> Unit = {},
         onStartReadMode: () -> Unit,
         onStartCurrencyMode: () -> Unit,
         onStartPeopleMode: () -> Unit,
@@ -54,6 +56,18 @@ object ScreenVoiceActions {
                 onExecute = {
                     onStartCamera()
                     VoiceActionResult.Success("Opening Navigate mode. Starting visual assistance.")
+                }
+            ),
+            VoiceAction(
+                id = "main_path_assistance",
+                screenContext = VoiceScreenContext.MAIN_DASHBOARD,
+                visibleLabel = "WALKABLE PATH ASSISTANCE",
+                canonicalCommand = "Walkable path assistance",
+                aliases = listOf("Walkable path", "Walkable path mode", "Path assistance", "Sidewalk mode"),
+                description = "Open walkable path semantic segmentation assistance",
+                onExecute = {
+                    onStartPathAssistance()
+                    VoiceActionResult.Success("Opening Walkable Path Assistance. Starting visual assistance.")
                 }
             ),
             VoiceAction(
@@ -161,6 +175,7 @@ object ScreenVoiceActions {
     ): List<VoiceAction> {
         val screenContext = when (currentMode) {
             VisionMode.NAVIGATE -> VoiceScreenContext.CAMERA_NAVIGATE
+            VisionMode.PATH_ASSISTANCE -> VoiceScreenContext.CAMERA_PATH_ASSISTANCE
             VisionMode.READ -> VoiceScreenContext.CAMERA_READ
             VisionMode.CURRENCY -> VoiceScreenContext.CAMERA_CURRENCY
             VisionMode.PEOPLE -> VoiceScreenContext.CAMERA_PEOPLE
@@ -176,10 +191,10 @@ object ScreenVoiceActions {
                 screenContext = screenContext,
                 visibleLabel = "STOP CAMERA",
                 canonicalCommand = "Stop camera",
-                aliases = if (currentMode == VisionMode.NAVIGATE) {
-                    listOf("Stop", "Exit camera", "Close camera", "Back", "Stop obstacle detection", "Go home", "Return home", "Home")
-                } else {
-                    listOf("Stop", "Exit camera", "Close camera", "Back", "Go home")
+                aliases = when (currentMode) {
+                    VisionMode.NAVIGATE -> listOf("Stop", "Exit camera", "Close camera", "Back", "Stop obstacle detection", "Go home", "Return home", "Home")
+                    VisionMode.PATH_ASSISTANCE -> listOf("Stop", "Exit camera", "Close camera", "Back", "Stop path assistance", "Go home", "Return home", "Home")
+                    else -> listOf("Stop", "Exit camera", "Close camera", "Back", "Go home")
                 },
                 description = "Stop camera assistance and return to mode selection",
                 onExecute = {
@@ -364,6 +379,115 @@ object ScreenVoiceActions {
                             onExecute = {
                                 onSwitchMode(VisionMode.PEOPLE)
                                 VoiceActionResult.Success("Switching to People mode.")
+                            }
+                        )
+                    )
+                    actions.add(
+                        VoiceAction(
+                            id = "camera_switch_path",
+                            screenContext = screenContext,
+                            visibleLabel = "WALKABLE PATH MODE",
+                            canonicalCommand = "Walkable path mode",
+                            aliases = listOf("Path assistance", "Walkable path", "Switch to path assistance"),
+                            description = "Switch from obstacle detection to walkable path segmentation mode",
+                            onExecute = {
+                                onSwitchMode(VisionMode.PATH_ASSISTANCE)
+                                VoiceActionResult.Success("Switching to Walkable path mode.")
+                            }
+                        )
+                    )
+                }
+            }
+
+            VisionMode.PATH_ASSISTANCE -> {
+                actions.add(
+                    VoiceAction(
+                        id = "camera_boxes_toggle",
+                        screenContext = screenContext,
+                        visibleLabel = if (getShowDebugOverlay()) "MASK: ON" else "MASK: OFF",
+                        canonicalCommand = if (getShowDebugOverlay()) "Mask off" else "Mask on",
+                        aliases = listOf("Toggle mask", "Mask on", "Mask off", "Show mask", "Hide mask"),
+                        description = "Toggle sidewalk and road segmentation mask overlay",
+                        onExecute = {
+                            onToggleOverlay()
+                            val newState = if (getShowDebugOverlay()) "on" else "off"
+                            VoiceActionResult.Success("Segmentation mask turned $newState.")
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_path_status",
+                        screenContext = screenContext,
+                        visibleLabel = "STATUS",
+                        canonicalCommand = "Status",
+                        aliases = listOf("Path status", "Path assistance", "Walkable path mode", "Walkable path", "What is ahead", "What's ahead", "Scan path"),
+                        description = "Report current sidewalk or road status",
+                        onExecute = {
+                            val msg = buildPathStatusMessage(
+                                cameraState = cameraController.state.value,
+                                pathState = cameraController.pathState.value,
+                                monotonicNowMs = monotonicClock(),
+                                maxFrameAgeMs = repeatMaxAgeMs
+                            )
+                            VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_path_repeat",
+                        screenContext = screenContext,
+                        visibleLabel = "REPEAT",
+                        canonicalCommand = "Repeat",
+                        aliases = listOf("Repeat alert", "Say again"),
+                        description = "Repeat the latest current walkable path announcement if still valid",
+                        onExecute = {
+                            val cam = cameraController.state.value
+                            val path = cameraController.pathState.value
+                            val nowMs = monotonicClock()
+                            val recentAnn = path.lastSpokenAnnouncement
+                            val ageValid = path.lastSpokenTimestampMs > 0L && (nowMs - path.lastSpokenTimestampMs) <= repeatMaxAgeMs
+                            val msg = if (cam is CameraState.Streaming && path.isReady && !path.isInitializing && recentAnn != null && ageValid) {
+                                recentAnn
+                            } else {
+                                buildPathStatusMessage(
+                                    cameraState = cam,
+                                    pathState = path,
+                                    monotonicNowMs = nowMs,
+                                    maxFrameAgeMs = repeatMaxAgeMs
+                                )
+                            }
+                            VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_stop_speaking",
+                        screenContext = screenContext,
+                        visibleLabel = "STOP SPEAKING",
+                        canonicalCommand = "Stop speaking",
+                        aliases = listOf("Stop speech", "Be quiet", "Silence", "Quiet"),
+                        description = "Stop current non-emergency speech output",
+                        onExecute = {
+                            onStopSpeaking?.invoke()
+                            VoiceActionResult.HandledSilently
+                        }
+                    )
+                )
+                if (onSwitchMode != null) {
+                    actions.add(
+                        VoiceAction(
+                            id = "camera_switch_navigate",
+                            screenContext = screenContext,
+                            visibleLabel = "NAVIGATE MODE",
+                            canonicalCommand = "Navigate mode",
+                            aliases = listOf("Obstacle detection", "Switch to navigate"),
+                            description = "Switch to object detection mode",
+                            onExecute = {
+                                onSwitchMode(VisionMode.NAVIGATE)
+                                VoiceActionResult.Success("Switching to Navigate mode.")
                             }
                         )
                     )
@@ -1284,6 +1408,38 @@ object ScreenVoiceActions {
             result = result.replace(word, digit)
         }
         return result.replace(Regex("[^0-9+]"), "")
+    }
+
+    private fun buildPathStatusMessage(
+        cameraState: CameraState,
+        pathState: PathAssistanceState,
+        monotonicNowMs: Long,
+        maxFrameAgeMs: Long
+    ): String {
+        return when {
+            cameraState is CameraState.PermissionRequired ->
+                "Camera permission is required for visual assistance."
+            cameraState is CameraState.Error ->
+                "Camera unavailable. Visual assistance stopped."
+            cameraState is CameraState.Idle || cameraState is CameraState.Paused ->
+                "Camera is not active. Visual assistance stopped."
+            cameraState is CameraState.Initializing ->
+                "Starting walkable path assistance."
+            pathState.isInitializing || pathState.statusCode == DetectorStatusCode.INITIALIZING ->
+                "Starting walkable path assistance. Model is initializing."
+            pathState.statusCode == DetectorStatusCode.MODEL_MISSING ||
+                pathState.statusCode == DetectorStatusCode.MODEL_LOAD_ERROR ||
+                pathState.statusCode == DetectorStatusCode.MODEL_SCHEMA_MISMATCH ||
+                pathState.statusCode == DetectorStatusCode.CLOSED ->
+                "Walkable path assistance unavailable."
+            pathState.statusCode == DetectorStatusCode.INFERENCE_ERROR || pathState.isFrameStale ->
+                "Walkable path assistance interrupted."
+            pathState.lastValidFrameTimestampMs > 0L && (monotonicNowMs - pathState.lastValidFrameTimestampMs) > maxFrameAgeMs ->
+                "Walkable path assistance interrupted. Waiting for live camera frames."
+            !pathState.isReady ->
+                "Walkable path assistance unavailable."
+            else -> pathState.surfaceType.spokenPhrase ?: "Surface uncertain ahead."
+        }
     }
 
     private fun buildNavigateStatusMessage(

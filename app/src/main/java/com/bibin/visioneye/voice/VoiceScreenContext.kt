@@ -7,6 +7,7 @@ package com.bibin.visioneye.voice
 enum class VoiceScreenContext(val displayName: String) {
     MAIN_DASHBOARD("Main Dashboard"),
     CAMERA_NAVIGATE("Navigate Mode"),
+    CAMERA_PATH_ASSISTANCE("Walkable Path Mode"),
     CAMERA_READ("Read Text Mode"),
     CAMERA_CURRENCY("Scan Currency Mode"),
     CAMERA_PEOPLE("Recognize People Mode"),

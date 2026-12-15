@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 enum class SpeechSource {
     OBSTACLE,
+    PATH_ASSISTANCE,
     OCR,
     CURRENCY,
     PEOPLE,

@@ -36,6 +36,23 @@ enum class VisionMode(
     ),
 
     /**
+     * Walkable Path Assistance mode using on-device semantic segmentation (BiSeNetV2 Cityscapes)
+     * to recognize sidewalks and roads in the lower camera view.
+     * Voice command: "Walkable path mode" / "Path assistance"
+     */
+    PATH_ASSISTANCE(
+        displayName = "Walkable Path",
+        description = "Sidewalk and road semantic segmentation assistance",
+        announcement = "Walkable path mode active. Point rear camera slightly downward ahead.",
+        requiresCamera = true,
+        requiresLocation = false,
+        requiresHighFrequencyAi = true,
+        voiceCommands = listOf("Walkable path mode", "Path assistance"),
+        sampleAlerts = listOf("Sidewalk ahead.", "Sidewalk on the left.", "Road ahead."),
+        pipelineDescription = "Camera frames -> BiSeNetV2 Cityscapes segmentation -> Lower-region surface classification -> Voice feedback"
+    ),
+
+    /**
      * Optical Character Recognition (OCR) mode for reading text, signs, and documents.
      * Voice command: "Read"
      * Pipeline: Camera -> OCR -> text -> Text-to-Speech

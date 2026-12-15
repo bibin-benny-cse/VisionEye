@@ -23,7 +23,15 @@ class ModeManagerTest {
 
     @Test
     fun allExpectedModesExist() {
-        val expectedModes = setOf("NAVIGATE", "READ", "CURRENCY", "PEOPLE", "NAVIGATION", "SOS")
+        val expectedModes = setOf(
+            "NAVIGATE",
+            "PATH_ASSISTANCE",
+            "READ",
+            "CURRENCY",
+            "PEOPLE",
+            "NAVIGATION",
+            "SOS"
+        )
         val actualModes = VisionMode.entries.map { it.name }.toSet()
         assertEquals(expectedModes, actualModes)
     }
@@ -72,6 +80,11 @@ class ModeManagerTest {
 
     @Test
     fun architectureRule_modelRequirementFlags() {
+        // PATH_ASSISTANCE requires camera and real-time segmentation AI
+        assertTrue(VisionMode.PATH_ASSISTANCE.requiresCamera)
+        assertTrue(VisionMode.PATH_ASSISTANCE.requiresHighFrequencyAi)
+        assertFalse(VisionMode.PATH_ASSISTANCE.requiresLocation)
+
         // NAVIGATE requires camera and real-time obstacle AI
         assertTrue(VisionMode.NAVIGATE.requiresCamera)
         assertTrue(VisionMode.NAVIGATE.requiresHighFrequencyAi)
@@ -99,12 +112,12 @@ class ModeManagerTest {
     fun modeEntryAnnouncements_areConsistentConciseAndUniqueAcrossAllModes() {
         val announcements = VisionMode.entries.map { it.announcement }
 
-        // All 6 modes must have announcements
-        assertEquals(6, announcements.size)
+        // All modes must have announcements
+        assertEquals(VisionMode.entries.size, announcements.size)
 
         // Announcements must be unique across modes
         val uniqueAnnouncements = announcements.toSet()
-        assertEquals(6, uniqueAnnouncements.size)
+        assertEquals(VisionMode.entries.size, uniqueAnnouncements.size)
 
         // Every mode announcement must state the active mode, purpose, and guidance
         VisionMode.entries.forEach { mode ->

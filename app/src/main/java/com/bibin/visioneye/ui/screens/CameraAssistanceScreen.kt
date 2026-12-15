@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -36,10 +37,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -51,6 +55,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,8 +74,11 @@ import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.currency.CurrencyState
 import com.bibin.visioneye.data.model.UserPreferences
 import com.bibin.visioneye.fusion.decision.AlertCandidate
+import com.bibin.visioneye.path.PathAssistanceState
+import com.bibin.visioneye.path.PathSegmentationMask
 import com.bibin.visioneye.people.PeopleState
 import com.bibin.visioneye.read.ReadState
+import kotlin.math.roundToInt
 import com.bibin.visioneye.ui.accessibility.AccessibilityDiagnosticsState
 import com.bibin.visioneye.ui.accessibility.AssistiveHapticTracker
 import com.bibin.visioneye.ui.accessibility.HapticEventType
@@ -118,6 +127,7 @@ fun CameraAssistanceScreen(
     val cameraState by cameraController.state.collectAsState()
     val diagnostics by cameraController.diagnostics.collectAsState()
     val yoloState by cameraController.yoloState.collectAsState()
+    val pathState by cameraController.pathState.collectAsState()
     val readState by cameraController.readState.collectAsState()
     val peopleState by cameraController.peopleState.collectAsState()
     val currencyState by cameraController.currencyState.collectAsState()
@@ -139,6 +149,7 @@ fun CameraAssistanceScreen(
 
     val screenTitle = when (currentMode) {
         VisionMode.NAVIGATE -> "Obstacle Detection"
+        VisionMode.PATH_ASSISTANCE -> "Walkable Path"
         VisionMode.READ -> "Read Text"
         VisionMode.CURRENCY -> "Identify Money"
         VisionMode.PEOPLE -> "Recognize People"
@@ -197,7 +208,11 @@ fun CameraAssistanceScreen(
         }
     }
 
-    val isTerminalModelError = isTerminalModelFailure(yoloState.statusCode)
+    val isTerminalModelError = when (currentMode) {
+        VisionMode.NAVIGATE -> isTerminalModelFailure(yoloState.statusCode)
+        VisionMode.PATH_ASSISTANCE -> isTerminalModelFailure(pathState.statusCode)
+        else -> false
+    }
     val shouldKeepScreenOn = currentMode.requiresCamera &&
         hasCameraPermission &&
         isForegroundStarted &&
@@ -234,18 +249,34 @@ fun CameraAssistanceScreen(
         }
     }
 
-    LaunchedEffect(cameraState, yoloState.statusCode, yoloState.isReady, yoloState.isInitializing) {
+    LaunchedEffect(
+        cameraState,
+        yoloState.statusCode,
+        yoloState.isReady,
+        yoloState.isInitializing,
+        pathState.statusCode,
+        pathState.isReady,
+        pathState.isInitializing
+    ) {
         val currentCameraState = cameraState
         val failureKey = when {
             currentCameraState is CameraState.Error -> "CAMERA:${currentCameraState.message}"
             currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing &&
                 (isTerminalModelError || yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR) ->
                 "YOLO:${yoloState.statusCode}"
+            currentMode == VisionMode.PATH_ASSISTANCE && !pathState.isReady && !pathState.isInitializing &&
+                (isTerminalModelError || pathState.statusCode == DetectorStatusCode.INFERENCE_ERROR) ->
+                "PATH:${pathState.statusCode}"
             else -> null
+        }
+        val modeReady = when (currentMode) {
+            VisionMode.NAVIGATE -> yoloState.isReady
+            VisionMode.PATH_ASSISTANCE -> pathState.isReady
+            else -> true
         }
         if (failureKey != null) {
             triggerRestrainedHaptic(HapticEventType.ASSISTANCE_FAILURE, failureSignature = failureKey)
-        } else if (currentCameraState is CameraState.Streaming && (currentMode != VisionMode.NAVIGATE || yoloState.isReady)) {
+        } else if (currentCameraState is CameraState.Streaming && modeReady) {
             hapticTracker.clearFailureSignature()
         }
 
@@ -254,6 +285,8 @@ fun CameraAssistanceScreen(
             currentCameraState is CameraState.PermissionRequired -> "Camera permission required"
             currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing ->
                 yoloState.initializationError ?: yoloState.currentInferenceError ?: yoloState.statusMessage
+            currentMode == VisionMode.PATH_ASSISTANCE && !pathState.isReady && !pathState.isInitializing ->
+                pathState.diagnosticDetails ?: pathState.statusMessage
             else -> null
         }
         cameraController.updateAccessibilityDiagnostics(
@@ -282,6 +315,7 @@ fun CameraAssistanceScreen(
     DisposableEffect(currentMode, showDebugOverlay, voiceController) {
         val screenContext = when (currentMode) {
             VisionMode.NAVIGATE -> VoiceScreenContext.CAMERA_NAVIGATE
+            VisionMode.PATH_ASSISTANCE -> VoiceScreenContext.CAMERA_PATH_ASSISTANCE
             VisionMode.READ -> VoiceScreenContext.CAMERA_READ
             VisionMode.CURRENCY -> VoiceScreenContext.CAMERA_CURRENCY
             VisionMode.PEOPLE -> VoiceScreenContext.CAMERA_PEOPLE
@@ -354,6 +388,7 @@ fun CameraAssistanceScreen(
 
             // 2. Preserved detection overlays for low-vision & visual debugging
             if (showDebugOverlay) {
+                val currentPathMask = pathState.mask
                 if (currentMode == VisionMode.NAVIGATE &&
                     cameraState is CameraState.Streaming &&
                     yoloState.isReady &&
@@ -368,6 +403,16 @@ fun CameraAssistanceScreen(
                         leftZoneBoundary = yoloState.spatialConfig.leftZoneBoundary,
                         rightZoneBoundary = yoloState.spatialConfig.rightZoneBoundary,
                         showZoneGuides = true
+                    )
+                } else if (currentMode == VisionMode.PATH_ASSISTANCE &&
+                    cameraState is CameraState.Streaming &&
+                    pathState.isReady &&
+                    currentPathMask != null
+                ) {
+                    PathMaskOverlay(
+                        mask = currentPathMask,
+                        streamWidth = diagnostics.imageWidth,
+                        streamHeight = diagnostics.imageHeight
                     )
                 } else if (currentMode == VisionMode.CURRENCY && currencyState.isReady && currencyState.detections.isNotEmpty()) {
                     DetectionOverlay(
@@ -417,6 +462,10 @@ fun CameraAssistanceScreen(
                                     cameraState is CameraState.Initializing -> "Starting" to VisionStatusSeverity.WARNING
                                     currentMode == VisionMode.NAVIGATE && yoloState.isInitializing ->
                                         "Model loading" to VisionStatusSeverity.WARNING
+                                    currentMode == VisionMode.PATH_ASSISTANCE && pathState.isInitializing ->
+                                        "Model loading" to VisionStatusSeverity.WARNING
+                                    currentMode == VisionMode.PATH_ASSISTANCE && !pathState.isReady ->
+                                        "Unavailable" to VisionStatusSeverity.ERROR
                                     currentMode == VisionMode.NAVIGATE &&
                                         yoloState.visibilityDiagnostics.warningActive ->
                                         "Low light" to VisionStatusSeverity.WARNING
@@ -444,6 +493,7 @@ fun CameraAssistanceScreen(
                         currentMode = currentMode,
                         cameraState = cameraState,
                         yoloState = yoloState,
+                        pathState = pathState,
                         readState = readState,
                         currencyState = currencyState,
                         peopleState = peopleState,
@@ -451,6 +501,7 @@ fun CameraAssistanceScreen(
                         onToggleOverlay = { showDebugOverlay = !showDebugOverlay },
                         onRetryCamera = { cameraController.startCamera() },
                         onRetryDetection = { cameraController.retryObjectDetection() },
+                        onRetryPath = { cameraController.retryPathDetection() },
                         onCapturePageNow = { cameraController.capturePageNow() },
                         onScanAgain = { cameraController.scanAgain() },
                         onOpenSavedPeople = onOpenSavedPeople,
@@ -461,6 +512,12 @@ fun CameraAssistanceScreen(
                         },
                         onRepeatAlert = {
                             voiceController?.executeActionById("camera_navigate_repeat")
+                        },
+                        onCheckPathStatus = {
+                            voiceController?.executeActionById("camera_path_status")
+                        },
+                        onRepeatPath = {
+                            voiceController?.executeActionById("camera_path_repeat")
                         },
                         onStopSpeech = {
                             if (voiceController?.executeActionById("camera_stop_speaking") != true) {
@@ -496,6 +553,7 @@ private fun ModeResultAndActionPanel(
     currentMode: VisionMode,
     cameraState: CameraState,
     yoloState: YoloDebugState,
+    pathState: PathAssistanceState = PathAssistanceState(),
     readState: ReadState,
     currencyState: CurrencyState,
     peopleState: PeopleState,
@@ -503,11 +561,14 @@ private fun ModeResultAndActionPanel(
     onToggleOverlay: () -> Unit,
     onRetryCamera: () -> Unit,
     onRetryDetection: () -> Unit,
+    onRetryPath: () -> Unit = {},
     onCapturePageNow: () -> Unit,
     onScanAgain: () -> Unit,
     onOpenSavedPeople: () -> Unit,
     onCheckNavigateStatus: () -> Unit = {},
     onRepeatAlert: () -> Unit = {},
+    onCheckPathStatus: () -> Unit = {},
+    onRepeatPath: () -> Unit = {},
     onStopSpeech: () -> Unit = {},
     hasSpeechControl: Boolean = false
 ) {
@@ -656,6 +717,100 @@ private fun ModeResultAndActionPanel(
                             onClick = onToggleOverlay,
                             stateLabel = if (showDebugOverlay) "Shown" else "Hidden",
                             accessibilityLabel = "Visual detection overlay boxes. Currently ${if (showDebugOverlay) "shown" else "hidden"}."
+                        )
+                    }
+                }
+
+                VisionMode.PATH_ASSISTANCE -> {
+                    val isPausedOrStopped = cameraState is CameraState.Idle || cameraState is CameraState.Paused
+                    val isModelTerminal = isTerminalModelFailure(pathState.statusCode)
+                    val headline = when {
+                        isPausedOrStopped -> "Walkable path stopped"
+                        cameraState is CameraState.Initializing -> "Starting walkable path assistance"
+                        pathState.isInitializing -> "Camera ready — loading path model"
+                        pathState.statusCode == DetectorStatusCode.INFERENCE_ERROR || pathState.isFrameStale ->
+                            "Walkable path interrupted"
+                        isModelTerminal || !pathState.isReady -> pathState.surfaceDescription
+                        else -> pathState.surfaceDescription
+                    }
+                    val detailText = when {
+                        isPausedOrStopped ->
+                            "Camera is paused or stopped. Start camera or return home."
+                        cameraState is CameraState.Initializing ->
+                            "Initializing rear camera."
+                        pathState.isInitializing ->
+                            "Loading BiSeNetV2 Cityscapes segmentation model."
+                        isModelTerminal || !pathState.isReady ->
+                            pathState.diagnosticDetails
+                                ?: "Place bisenetv2_cityscapes.tflite in assets/models/ (see PATH_MODEL_SETUP.md)."
+                        else ->
+                            "Segmentation guide only (green = sidewalk, purple = road). Sidewalk ${(pathState.centerSidewalkRatio * 100).toInt()}% ahead. Continue using your white cane."
+                    }
+
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (!isPausedOrStopped && !pathState.isReady && !pathState.isInitializing && cameraState !is CameraState.Initializing) {
+                            colors.emergencyAccent
+                        } else {
+                            colors.primaryText
+                        },
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.supportingText
+                    )
+
+                    if (isPausedOrStopped) {
+                        VisionPrimaryButton(
+                            text = "Start visual assistance",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onRetryCamera,
+                            accessibilityLabel = "Start walkable path assistance"
+                        )
+                    } else if (!pathState.isReady && !pathState.isInitializing && cameraState !is CameraState.Initializing) {
+                        VisionPrimaryButton(
+                            text = "Retry path model",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onRetryPath,
+                            accessibilityLabel = "Retry walkable path model initialization"
+                        )
+                    }
+
+                    if (hasSpeechControl) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VisionSecondaryButton(
+                                text = "Status",
+                                onClick = onCheckPathStatus,
+                                modifier = Modifier.weight(1f),
+                                stateLabel = if (pathState.isReady) "Ready" else "Starting",
+                                accessibilityLabel = "Check current walkable path status"
+                            )
+                            VisionSecondaryButton(
+                                text = "Repeat",
+                                onClick = onRepeatPath,
+                                modifier = Modifier.weight(1f),
+                                accessibilityLabel = "Repeat current walkable path announcement"
+                            )
+                        }
+                        VisionSecondaryButton(
+                            text = "Stop speech",
+                            onClick = onStopSpeech,
+                            accessibilityLabel = "Stop current speech output"
+                        )
+                    }
+
+                    if (pathState.isReady) {
+                        VisionSecondaryButton(
+                            text = if (showDebugOverlay) "Hide mask" else "Show mask",
+                            onClick = onToggleOverlay,
+                            stateLabel = if (showDebugOverlay) "Shown" else "Hidden",
+                            accessibilityLabel = "Segmentation mask overlay. Currently ${if (showDebugOverlay) "shown" else "hidden"}."
                         )
                     }
                 }
@@ -954,6 +1109,66 @@ internal fun DetectionOverlay(
                 )
             )
         }
+    }
+}
+
+@Composable
+internal fun PathMaskOverlay(
+    mask: PathSegmentationMask,
+    streamWidth: Int,
+    streamHeight: Int,
+    modifier: Modifier = Modifier
+) {
+    if (mask.width <= 0 || mask.height <= 0 || mask.classes.size < mask.width * mask.height) return
+
+    val maskImage = remember(mask) {
+        val pixels = IntArray(mask.classes.size)
+        for (i in mask.classes.indices) {
+            pixels[i] = when (mask.classes[i]) {
+                PathSegmentationMask.CLASS_SIDEWALK -> 0x6600E676 // Translucent green
+                PathSegmentationMask.CLASS_ROAD -> 0x66AA00FF     // Translucent purple
+                else -> 0x00000000                                // Transparent
+            }
+        }
+        Bitmap.createBitmap(pixels, mask.width, mask.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .clearAndSetSemantics {}
+    ) {
+        val viewW = size.width
+        val viewH = size.height
+        val effectiveStreamW = if (streamWidth > 0) streamWidth.toFloat() else 480f
+        val effectiveStreamH = if (streamHeight > 0) streamHeight.toFloat() else 640f
+
+        val (leftF, topF) = PreviewCoordinateMapper.mapPointToView(
+            normX = 0f,
+            normY = 0f,
+            viewWidth = viewW,
+            viewHeight = viewH,
+            streamWidth = effectiveStreamW,
+            streamHeight = effectiveStreamH
+        )
+        val (rightF, bottomF) = PreviewCoordinateMapper.mapPointToView(
+            normX = 1f,
+            normY = 1f,
+            viewWidth = viewW,
+            viewHeight = viewH,
+            streamWidth = effectiveStreamW,
+            streamHeight = effectiveStreamH
+        )
+        val dstW = (rightF - leftF).roundToInt().coerceAtLeast(1)
+        val dstH = (bottomF - topF).roundToInt().coerceAtLeast(1)
+
+        drawImage(
+            image = maskImage,
+            dstOffset = IntOffset(leftF.roundToInt(), topF.roundToInt()),
+            dstSize = IntSize(dstW, dstH),
+            filterQuality = FilterQuality.None
+        )
     }
 }
 

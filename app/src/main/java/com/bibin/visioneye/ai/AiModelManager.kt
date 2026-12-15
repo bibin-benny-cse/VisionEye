@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
  */
 enum class AiTaskType(val associatedMode: VisionMode) {
     OBJECT_AND_DEPTH_DETECTION(VisionMode.NAVIGATE),
+    PATH_SEGMENTATION(VisionMode.PATH_ASSISTANCE),
     DOCUMENT_OCR(VisionMode.READ),
     CURRENCY_RECOGNITION(VisionMode.CURRENCY),
     FACE_RECOGNITION(VisionMode.PEOPLE)
@@ -49,6 +50,7 @@ interface AiModelManager : ModeAwareComponent {
     override val supportedModes: Set<VisionMode>
         get() = setOf(
             VisionMode.NAVIGATE,
+            VisionMode.PATH_ASSISTANCE,
             VisionMode.READ,
             VisionMode.CURRENCY,
             VisionMode.PEOPLE

@@ -74,6 +74,13 @@ object HomeFeatureCatalog {
             accessibilityLabel = "Obstacle Detection. Camera alerts for obstacles ahead."
         ),
         HomeFeatureSpec(
+            mode = VisionMode.PATH_ASSISTANCE,
+            title = "Walkable Path Assistance",
+            description = "Recognize sidewalks and roads",
+            iconType = VisionIconType.OBSTACLE_DETECTION,
+            accessibilityLabel = "Walkable Path Assistance. Semantic segmentation guidance for sidewalks and roads."
+        ),
+        HomeFeatureSpec(
             mode = VisionMode.READ,
             title = "Read Text",
             description = "Read printed text aloud",
@@ -132,6 +139,7 @@ fun MainScreen(
     currentMode: VisionMode,
     onModeSelected: (VisionMode) -> Unit,
     onStartCamera: () -> Unit = {},
+    onStartPathAssistance: () -> Unit = {},
     onStartReadMode: () -> Unit = {},
     onStartCurrencyMode: () -> Unit = {},
     onStartPeopleMode: () -> Unit = {},
@@ -160,6 +168,7 @@ fun MainScreen(
             voiceController.setScreenContext(VoiceScreenContext.MAIN_DASHBOARD)
             val actions = ScreenVoiceActions.createMainScreenActions(
                 onStartCamera = onStartCamera,
+                onStartPathAssistance = onStartPathAssistance,
                 onStartReadMode = onStartReadMode,
                 onStartCurrencyMode = onStartCurrencyMode,
                 onStartPeopleMode = onStartPeopleMode,
@@ -263,6 +272,7 @@ fun MainScreen(
                 HomeFeatureCatalog.assistanceModes.forEach { feature ->
                     val action = when (feature.mode) {
                         VisionMode.NAVIGATE -> onStartCamera
+                        VisionMode.PATH_ASSISTANCE -> onStartPathAssistance
                         VisionMode.READ -> onStartReadMode
                         VisionMode.CURRENCY -> onStartCurrencyMode
                         VisionMode.PEOPLE -> onStartPeopleMode
@@ -378,6 +388,10 @@ private fun VisionHelpDialog(
                 HelpItem(
                     title = "Obstacle Detection",
                     detail = "Uses the rear camera to detect nearby obstacles and estimate close/medium/far distance. Voice: \"Navigate\"."
+                )
+                HelpItem(
+                    title = "Walkable Path Assistance",
+                    detail = "Uses Cityscapes semantic segmentation to recognize sidewalks and roads in the lower camera view. Voice: \"Walkable path mode\" or \"Path assistance\"."
                 )
                 HelpItem(
                     title = "Read Text",

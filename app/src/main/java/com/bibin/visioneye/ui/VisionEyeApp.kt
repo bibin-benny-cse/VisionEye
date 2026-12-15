@@ -173,6 +173,12 @@ fun VisionEyeApp(
                                 isCameraActive = true
                             }
                         },
+                        onStartPathAssistance = {
+                            if (!isCameraActive) {
+                                modeManager.setMode(VisionMode.PATH_ASSISTANCE)
+                                isCameraActive = true
+                            }
+                        },
                         onStartReadMode = {
                             if (!isCameraActive) {
                                 modeManager.setMode(VisionMode.READ)
