@@ -37,18 +37,28 @@ data class LetterboxTransform(
      * back to a normalized [BoundingBox] on the original upright frame.
      */
     fun mapBoxToNormalized(cx: Float, cy: Float, width: Float, height: Float): BoundingBox {
-        // Remove letterbox padding and rescale
+        if (!cx.isFinite() || !cy.isFinite() || !width.isFinite() || !height.isFinite() ||
+            width <= 0f || height <= 0f || scale <= 0f || originalWidth <= 0 || originalHeight <= 0
+        ) {
+            return BoundingBox(0f, 0f, 0f, 0f)
+        }
+
+        // Remove letterbox padding and rescale back to upright source image coordinates
         val left = (cx - width / 2f - padX) / scale
         val top = (cy - height / 2f - padY) / scale
         val right = (cx + width / 2f - padX) / scale
         val bottom = (cy + height / 2f - padY) / scale
 
-        // Normalize to [0.0, 1.0] and clamp to frame boundaries
+        val normLeft = (left / originalWidth).coerceIn(0f, 1f)
+        val normTop = (top / originalHeight).coerceIn(0f, 1f)
+        val normRight = (right / originalWidth).coerceIn(normLeft, 1f)
+        val normBottom = (bottom / originalHeight).coerceIn(normTop, 1f)
+
         return BoundingBox(
-            left = (left / originalWidth).coerceIn(0f, 1f),
-            top = (top / originalHeight).coerceIn(0f, 1f),
-            right = (right / originalWidth).coerceIn(0f, 1f),
-            bottom = (bottom / originalHeight).coerceIn(0f, 1f)
+            left = normLeft,
+            top = normTop,
+            right = normRight,
+            bottom = normBottom
         )
     }
 }

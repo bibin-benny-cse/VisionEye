@@ -1,6 +1,8 @@
 package com.bibin.visioneye.voice
 
+import com.bibin.visioneye.ai.DetectorStatusCode
 import com.bibin.visioneye.camera.CameraController
+import com.bibin.visioneye.camera.CameraState
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.emergency.EmergencyContact
@@ -47,7 +49,7 @@ object ScreenVoiceActions {
                 description = "Open camera-based obstacle detection",
                 onExecute = {
                     onStartCamera()
-                    VoiceActionResult.Success("Opening Navigate mode. Scanning path for obstacles.")
+                    VoiceActionResult.Success("Opening Navigate mode. Starting visual assistance.")
                 }
             ),
             VoiceAction(
@@ -203,12 +205,43 @@ object ScreenVoiceActions {
                         aliases = listOf("Status", "Obstacle status"),
                         description = "Report current obstacle detection status",
                         onExecute = {
+                            val cameraState = cameraController.state.value
                             val yolo = cameraController.yoloState.value
-                            val count = yolo.detections.size
-                            val msg = if (count > 0) {
-                                "$count object(s) detected in forward path."
-                            } else {
-                                "Path clear. Scanning forward for obstacles."
+                            val diagnostics = cameraController.diagnostics.value
+                            val msg = when {
+                                cameraState is CameraState.PermissionRequired ->
+                                    "Camera permission is required for visual assistance."
+                                cameraState is CameraState.Error ->
+                                    "Camera unavailable. Visual assistance stopped."
+                                cameraState is CameraState.Idle || cameraState is CameraState.Paused ->
+                                    "Camera is not active. Visual assistance stopped."
+                                cameraState is CameraState.Initializing ->
+                                    "Starting visual assistance."
+                                yolo.isInitializing || yolo.statusCode == DetectorStatusCode.INITIALIZING ->
+                                    "Starting visual assistance. Object detection is initializing."
+                                yolo.statusCode == DetectorStatusCode.MODEL_MISSING ||
+                                    yolo.statusCode == DetectorStatusCode.MODEL_LOAD_ERROR ||
+                                    yolo.statusCode == DetectorStatusCode.MODEL_SCHEMA_MISMATCH ||
+                                    yolo.statusCode == DetectorStatusCode.CLOSED ->
+                                    "Object detection unavailable."
+                                yolo.statusCode == DetectorStatusCode.INFERENCE_ERROR ->
+                                    "Visual assistance interrupted."
+                                yolo.isFrameStale ->
+                                    "Visual assistance interrupted. Waiting for live camera frames."
+                                cameraState is CameraState.Streaming &&
+                                    diagnostics.receivedFrameCount == 0L &&
+                                    yolo.lastValidFrameTimestampMs == 0L ->
+                                    "Starting visual assistance."
+                                !yolo.isReady ->
+                                    "Object detection unavailable."
+                                yolo.relevantObstacles.isNotEmpty() -> {
+                                    val top = yolo.relevantObstacles.first()
+                                    "${yolo.detections.size} object(s) detected. Primary: ${top.message}."
+                                }
+                                yolo.detections.isNotEmpty() ->
+                                    "${yolo.detections.size} object(s) detected."
+                                else ->
+                                    "No objects detected at the moment."
                             }
                             VoiceActionResult.Success(msg)
                         }

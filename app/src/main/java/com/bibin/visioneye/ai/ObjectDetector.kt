@@ -120,12 +120,35 @@ interface ObjectDetector : AutoCloseable {
     val labels: List<String>
 
     /**
+     * Number of automatic recovery attempts performed since the last healthy inference.
+     */
+    val recoveryAttemptCount: Int
+        get() = 0
+
+    /**
+     * True once bounded automatic recovery attempts have been exhausted without restoring Ready state.
+     */
+    val isRecoveryExhausted: Boolean
+        get() = false
+
+    /**
      * Initializes the underlying runtime and loads the model asset.
      *
      * @return True if model loaded successfully and state is [DetectorState.Ready],
      *         false if model asset is missing or initialization failed.
      */
     fun initialize(): Boolean
+
+    /**
+     * Attempts bounded automatic recovery after a recoverable [DetectorState.InferenceError].
+     * Deterministic model failures (missing file, load error, schema mismatch, closed) must not auto-retry.
+     */
+    fun attemptBoundedRecovery(nowMs: Long = android.os.SystemClock.uptimeMillis()): Boolean = false
+
+    /**
+     * Explicit user-triggered retry that resets recovery counters and attempts re-initialization.
+     */
+    fun retryInitialize(): Boolean = initialize()
 
     /**
      * Executes object detection on the provided [bitmap] taking into account

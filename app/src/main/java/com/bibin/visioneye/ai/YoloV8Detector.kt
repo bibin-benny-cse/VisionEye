@@ -54,11 +54,66 @@ class YoloV8Detector(
     private var outputDim1: Int = 84
     private var outputDim2: Int = 8400
 
-    private val initLock = Any()
+    private val interpreterLock = Any()
 
-    override fun initialize(): Boolean = synchronized(initLock) {
+    @Volatile
+    private var _recoveryAttemptCount: Int = 0
+    override val recoveryAttemptCount: Int
+        get() = _recoveryAttemptCount
+
+    @Volatile
+    private var _isRecoveryExhausted: Boolean = false
+    override val isRecoveryExhausted: Boolean
+        get() = _isRecoveryExhausted
+
+    private var lastRecoveryAttemptMs: Long = 0L
+    private var hasLoggedFirstInference: Boolean = false
+
+    override fun initialize(): Boolean = synchronized(interpreterLock) {
+        initializeLocked()
+    }
+
+    override fun retryInitialize(): Boolean = synchronized(interpreterLock) {
+        if (_state.value is DetectorState.Closed) {
+            return@synchronized false
+        }
+        _recoveryAttemptCount = 0
+        _isRecoveryExhausted = false
+        lastRecoveryAttemptMs = 0L
+        closeInterpreterLocked()
+        initializeLocked()
+    }
+
+    override fun attemptBoundedRecovery(nowMs: Long): Boolean = synchronized(interpreterLock) {
+        val currentState = _state.value
+        if (currentState !is DetectorState.InferenceError) {
+            return@synchronized currentState is DetectorState.Ready
+        }
+        if (_recoveryAttemptCount >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+            _isRecoveryExhausted = true
+            return@synchronized false
+        }
+        if (lastRecoveryAttemptMs > 0L && (nowMs - lastRecoveryAttemptMs) < RECOVERY_COOLDOWN_MS) {
+            return@synchronized false
+        }
+
+        lastRecoveryAttemptMs = nowMs
+        _recoveryAttemptCount++
+        Log.w(TAG, "Attempting bounded YOLO interpreter recovery ($_recoveryAttemptCount/$MAX_AUTO_RECOVERY_ATTEMPTS)")
+        closeInterpreterLocked()
+        val recovered = initializeLocked()
+        if (!recovered && _recoveryAttemptCount >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+            _isRecoveryExhausted = true
+        }
+        recovered
+    }
+
+    private fun initializeLocked(): Boolean {
         if (_state.value is DetectorState.Ready && interpreter != null) {
             return true
+        }
+        if (_state.value is DetectorState.Closed) {
+            return false
         }
 
         // 1. Load labels
@@ -115,6 +170,7 @@ class YoloV8Detector(
             }
             cachedPixelArray = IntArray(config.inputWidth * config.inputHeight)
 
+            hasLoggedFirstInference = false
             _state.value = DetectorState.Ready
             Log.i(TAG, "YoloV8Detector successfully initialized and ready for inference.")
             true
@@ -126,33 +182,43 @@ class YoloV8Detector(
         }
     }
 
-    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> {
+    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> = synchronized(interpreterLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
-            return emptyList()
+            return@synchronized emptyList()
         }
 
-        if (bitmap.isRecycled) {
-            Log.w(TAG, "Received recycled bitmap for detection. Skipping.")
-            return emptyList()
+        // Guard invalid or unsupported input frames without poisoning the interpreter
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            Log.w(TAG, "Received invalid/recycled bitmap (${bitmap.width}x${bitmap.height}). Skipping frame.")
+            return@synchronized emptyList()
+        }
+        if (bitmap.config == Bitmap.Config.HARDWARE) {
+            Log.w(TAG, "Unsupported HARDWARE bitmap passed to YoloV8Detector. Skipping frame.")
+            return@synchronized emptyList()
         }
 
         val startTime = SystemClock.uptimeMillis()
+        var uprightBitmap: Bitmap? = null
+        var letterboxedBitmap: Bitmap? = null
 
-        return try {
+        return@synchronized try {
+            val normalizedDegrees = ((orientationDegrees % 360) + 360) % 360
+
             // 1. Rotate to upright orientation
-            val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
+            uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, normalizedDegrees)
 
             // 2. Letterbox to model dimensions (preserving aspect ratio and coordinate transform)
-            val (letterboxedBitmap, transform) = ImagePreprocessor.letterbox(
+            val (boxed, transform) = ImagePreprocessor.letterbox(
                 uprightBitmap = uprightBitmap,
                 targetWidth = config.inputWidth,
                 targetHeight = config.inputHeight
             )
+            letterboxedBitmap = boxed
 
             // 3. Convert to Float32 ByteBuffer in NCHW planar layout
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
-                bitmap = letterboxedBitmap,
+                bitmap = boxed,
                 layout = config.inputLayout,
                 targetBuffer = cachedInputBuffer,
                 reusablePixelArray = cachedPixelArray
@@ -170,14 +236,28 @@ class YoloV8Detector(
             // 7. Non-Maximum Suppression (NMS)
             val nmsDetections = applyNms(candidates, config.iouThreshold, config.maxDetections)
 
-            val elapsedMs = SystemClock.uptimeMillis() - startTime
-            Log.d(TAG, "YOLO inference complete in ${elapsedMs}ms: found ${nmsDetections.size} objects.")
+            // Successful inference resets bounded recovery counters
+            _recoveryAttemptCount = 0
+            _isRecoveryExhausted = false
+
+            if (!hasLoggedFirstInference) {
+                hasLoggedFirstInference = true
+                val elapsedMs = SystemClock.uptimeMillis() - startTime
+                Log.i(TAG, "First YOLO inference succeeded in ${elapsedMs}ms (${nmsDetections.size} objects).")
+            }
 
             nmsDetections
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception during YOLO detection: ${e.localizedMessage}", e)
-            _state.value = DetectorState.InferenceError(e.localizedMessage ?: "Inference failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Exception during YOLO detection: ${t.localizedMessage}", t)
+            _state.value = DetectorState.InferenceError(t.localizedMessage ?: "Inference failed", t)
             emptyList()
+        } finally {
+            if (letterboxedBitmap != null && !letterboxedBitmap.isRecycled) {
+                letterboxedBitmap.recycle()
+            }
+            if (uprightBitmap != null && uprightBitmap !== bitmap && !uprightBitmap.isRecycled) {
+                uprightBitmap.recycle()
+            }
         }
     }
 
@@ -216,6 +296,10 @@ class YoloV8Detector(
                     var w = output[2][b]
                     var h = output[3][b]
 
+                    if (!cx.isFinite() || !cy.isFinite() || !w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) {
+                        continue
+                    }
+
                     // Some exports provide normalized [0..1] coordinates; convert to pixel if needed
                     if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
                         cx *= config.inputWidth
@@ -224,7 +308,7 @@ class YoloV8Detector(
                         h *= config.inputHeight
                     }
 
-                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
+                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h).sanitized() ?: continue
                     candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
                 }
             }
@@ -251,6 +335,10 @@ class YoloV8Detector(
                     var w = output[b][2]
                     var h = output[b][3]
 
+                    if (!cx.isFinite() || !cy.isFinite() || !w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) {
+                        continue
+                    }
+
                     if (cx <= 1.0f && w <= 1.0f && config.inputWidth > 10) {
                         cx *= config.inputWidth
                         cy *= config.inputHeight
@@ -258,7 +346,7 @@ class YoloV8Detector(
                         h *= config.inputHeight
                     }
 
-                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h)
+                    val normalizedBox = transform.mapBoxToNormalized(cx, cy, w, h).sanitized() ?: continue
                     candidates.add(CandidateBox(maxClassId, maxScore, normalizedBox))
                 }
             }
@@ -366,23 +454,30 @@ class YoloV8Detector(
         return DEFAULT_COCO_LABELS
     }
 
+    private fun closeInterpreterLocked() {
+        try {
+            interpreter?.close()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error closing TFLite interpreter: ${e.localizedMessage}", e)
+        } finally {
+            interpreter = null
+            cachedInputBuffer = null
+            cachedPixelArray = null
+        }
+    }
+
     override fun close() {
-        synchronized(initLock) {
-            try {
-                interpreter?.close()
-                interpreter = null
-                cachedInputBuffer = null
-                cachedPixelArray = null
-                _state.value = DetectorState.Closed
-                Log.i(TAG, "YoloV8Detector closed and resources released.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing TFLite interpreter: ${e.localizedMessage}", e)
-            }
+        synchronized(interpreterLock) {
+            closeInterpreterLocked()
+            _state.value = DetectorState.Closed
+            Log.i(TAG, "YoloV8Detector closed and resources released.")
         }
     }
 
     companion object {
         private const val TAG = "YoloV8Detector"
+        const val MAX_AUTO_RECOVERY_ATTEMPTS = 2
+        const val RECOVERY_COOLDOWN_MS = 1500L
 
         val DEFAULT_COCO_LABELS = listOf(
             "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
