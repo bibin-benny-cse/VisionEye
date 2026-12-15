@@ -126,8 +126,40 @@ class DefaultSpeechController(
         speechEngine.initialize(this)
     }
 
-    fun currentSessionIdFor(mode: VisionMode): String? = synchronized(lock) {
+    override fun currentClockMs(): Long = clock()
+
+    override fun currentSessionId(mode: VisionMode): String? = synchronized(lock) {
         activeSessionIds[mode]
+    }
+
+    fun currentSessionIdFor(mode: VisionMode): String? = currentSessionId(mode)
+
+    override fun invalidateSession(sessionId: String) {
+        val notifications = mutableListOf<ListenerNotification>()
+        synchronized(lock) {
+            invalidatedSessionIds.add(sessionId)
+            val affectedModes = activeSessionIds.entries
+                .filter { it.value == sessionId }
+                .map { it.key }
+            for (mode in affectedModes) {
+                activeSessionIds[mode] = SpeechIdGenerator.nextSessionId(mode)
+            }
+            cancelPendingMatchingLocked(
+                predicate = { it.sessionId == sessionId && it.priority < SpeechPriority.IMMEDIATE_SAFETY },
+                notifications = notifications
+            )
+            val current = activeUtterance
+            if (current != null &&
+                current.entry.event.sessionId == sessionId &&
+                current.entry.event.priority < SpeechPriority.IMMEDIATE_SAFETY
+            ) {
+                cancelActiveLocked(current, notifications)
+                drainNextLocked(notifications)
+            } else {
+                updateStateSnapshotsLocked(lifecycleState = "SESSION_INVALIDATED")
+            }
+        }
+        dispatchNotifications(notifications)
     }
 
     override fun addUtteranceListener(listener: SpeechUtteranceListener) {

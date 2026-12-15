@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bibin.visioneye.ai.Detection
+import com.bibin.visioneye.ai.DetectorStatusCode
 import com.bibin.visioneye.ai.PreviewCoordinateMapper
 import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.camera.CameraController
@@ -200,12 +199,20 @@ fun CameraAssistanceScreen(
 
             // 2. Preserved detection overlays for low-vision & visual debugging
             if (showDebugOverlay) {
-                if (currentMode == VisionMode.NAVIGATE && yoloState.isReady && yoloState.detections.isNotEmpty()) {
+                if (currentMode == VisionMode.NAVIGATE &&
+                    cameraState is CameraState.Streaming &&
+                    yoloState.isReady &&
+                    !yoloState.isFrameStale &&
+                    yoloState.detections.isNotEmpty()
+                ) {
                     DetectionOverlay(
                         detections = yoloState.detections,
                         streamWidth = diagnostics.imageWidth,
                         streamHeight = diagnostics.imageHeight,
-                        selectedAlerts = yoloState.selectedAlerts
+                        selectedAlerts = yoloState.relevantObstacles.ifEmpty { yoloState.selectedAlerts },
+                        leftZoneBoundary = yoloState.spatialConfig.leftZoneBoundary,
+                        rightZoneBoundary = yoloState.spatialConfig.rightZoneBoundary,
+                        showZoneGuides = true
                     )
                 } else if (currentMode == VisionMode.CURRENCY && currencyState.isReady && currencyState.detections.isNotEmpty()) {
                     DetectionOverlay(
@@ -281,6 +288,8 @@ fun CameraAssistanceScreen(
                         peopleState = peopleState,
                         showDebugOverlay = showDebugOverlay,
                         onToggleOverlay = { showDebugOverlay = !showDebugOverlay },
+                        onRetryCamera = { cameraController.startCamera() },
+                        onRetryDetection = { cameraController.retryObjectDetection() },
                         onCapturePageNow = { cameraController.capturePageNow() },
                         onScanAgain = { cameraController.scanAgain() },
                         onOpenSavedPeople = onOpenSavedPeople
@@ -317,6 +326,8 @@ private fun ModeResultAndActionPanel(
     peopleState: PeopleState,
     showDebugOverlay: Boolean,
     onToggleOverlay: () -> Unit,
+    onRetryCamera: () -> Unit,
+    onRetryDetection: () -> Unit,
     onCapturePageNow: () -> Unit,
     onScanAgain: () -> Unit,
     onOpenSavedPeople: () -> Unit
@@ -347,29 +358,65 @@ private fun ModeResultAndActionPanel(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.primaryText
                 )
+                VisionPrimaryButton(
+                    text = "Retry camera",
+                    iconType = VisionIconType.RETRY,
+                    onClick = onRetryCamera
+                )
                 return@Column
             }
 
             when (currentMode) {
                 VisionMode.NAVIGATE -> {
-                    val primaryAlert = yoloState.selectedAlerts.firstOrNull()?.message
-                        ?: if (yoloState.isReady) "Scanning path ahead" else yoloState.statusMessage
+                    val primaryAlert = when {
+                        cameraState is CameraState.Initializing -> "Starting visual assistance"
+                        yoloState.isInitializing -> "Starting visual assistance"
+                        yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR -> "Visual assistance interrupted"
+                        !yoloState.isReady -> "Object detection unavailable"
+                        yoloState.isFrameStale -> "Visual assistance interrupted"
+                        else -> yoloState.relevantObstacles.firstOrNull()?.message
+                            ?: yoloState.selectedAlerts.firstOrNull()?.message
+                            ?: "No objects detected at the moment"
+                    }
+                    val detailText = when {
+                        cameraState is CameraState.Initializing -> "Initializing rear camera"
+                        yoloState.isInitializing -> "Loading object detection model"
+                        yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR ->
+                            yoloState.currentInferenceError ?: yoloState.diagnosticDetails ?: "Inference error"
+                        !yoloState.isReady ->
+                            yoloState.initializationError ?: yoloState.diagnosticDetails ?: yoloState.statusMessage
+                        yoloState.isFrameStale -> "Waiting for live camera frames"
+                        yoloState.detections.isNotEmpty() -> {
+                            val tr = yoloState.trackingDiagnostics
+                            if (tr.activeTrackCount > 0) {
+                                "${yoloState.detections.size} object(s) • ${tr.confirmedTrackCount}/${tr.activeTrackCount} tracked • ${yoloState.alertStatus}"
+                            } else {
+                                "${yoloState.detections.size} object(s) detected • ${yoloState.alertStatus}"
+                            }
+                        }
+                        else -> "Point rear camera forward. Continue using your white cane."
+                    }
                     Text(
                         text = primaryAlert,
                         style = MaterialTheme.typography.titleLarge,
-                        color = colors.primaryText,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        color = if (!yoloState.isReady && !yoloState.isInitializing && cameraState !is CameraState.Initializing) {
+                            colors.emergencyAccent
+                        } else {
+                            colors.primaryText
+                        }
                     )
                     Text(
-                        text = if (yoloState.detections.isNotEmpty()) {
-                            "${yoloState.detections.size} object(s) detected in view"
-                        } else {
-                            "Point rear camera forward"
-                        },
+                        text = detailText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.supportingText
                     )
-                    if (yoloState.isReady) {
+                    if (!yoloState.isReady && !yoloState.isInitializing) {
+                        VisionPrimaryButton(
+                            text = "Retry detection",
+                            iconType = VisionIconType.RETRY,
+                            onClick = onRetryDetection
+                        )
+                    } else if (yoloState.isReady) {
                         VisionSecondaryButton(
                             text = if (showDebugOverlay) "Hide visual boxes" else "Show visual boxes",
                             onClick = onToggleOverlay,
@@ -559,6 +606,9 @@ internal fun DetectionOverlay(
     streamWidth: Int,
     streamHeight: Int,
     selectedAlerts: List<AlertCandidate> = emptyList(),
+    leftZoneBoundary: Float = 0.33f,
+    rightZoneBoundary: Float = 0.67f,
+    showZoneGuides: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -570,9 +620,42 @@ internal fun DetectionOverlay(
         val effectiveStreamW = if (streamWidth > 0) streamWidth.toFloat() else 480f
         val effectiveStreamH = if (streamHeight > 0) streamHeight.toFloat() else 640f
 
+        if (showZoneGuides) {
+            val (leftTopX, _) = PreviewCoordinateMapper.mapPointToView(
+                normX = leftZoneBoundary,
+                normY = 0f,
+                viewWidth = viewW,
+                viewHeight = viewH,
+                streamWidth = effectiveStreamW,
+                streamHeight = effectiveStreamH
+            )
+            val (rightTopX, _) = PreviewCoordinateMapper.mapPointToView(
+                normX = rightZoneBoundary,
+                normY = 0f,
+                viewWidth = viewW,
+                viewHeight = viewH,
+                streamWidth = effectiveStreamW,
+                streamHeight = effectiveStreamH
+            )
+            val guideColor = PaletteAmberPrimary.copy(alpha = 0.35f)
+            drawLine(
+                color = guideColor,
+                start = Offset(leftTopX, 0f),
+                end = Offset(leftTopX, viewH),
+                strokeWidth = 1.5.dp.toPx()
+            )
+            drawLine(
+                color = guideColor,
+                start = Offset(rightTopX, 0f),
+                end = Offset(rightTopX, viewH),
+                strokeWidth = 1.5.dp.toPx()
+            )
+        }
+
         detections.forEach { det ->
+            val boxToDraw = det.smoothedBoundingBox ?: det.boundingBox
             val viewRect = PreviewCoordinateMapper.mapBoxToView(
-                box = det.boundingBox,
+                box = boxToDraw,
                 viewWidth = viewW,
                 viewHeight = viewH,
                 streamWidth = effectiveStreamW,
@@ -586,11 +669,16 @@ internal fun DetectionOverlay(
                 style = Stroke(width = 3.dp.toPx())
             )
 
-            val matchingAlert = selectedAlerts.find {
-                it.className.equals(det.className, ignoreCase = true) && it.position == det.position
+            val matchingAlert = if (det.trackId != null) {
+                selectedAlerts.find { it.trackId == det.trackId }
+            } else {
+                selectedAlerts.find {
+                    it.className.equals(det.className, ignoreCase = true) && it.position == det.position
+                }
             }
+            val trackPrefix = det.trackId?.let { "#$it " } ?: ""
             val proximityBadge = matchingAlert?.let { " ${it.proximity.name}" } ?: ""
-            val labelText = "${det.className} ${(det.confidence * 100).toInt()}% ${det.position.name}$proximityBadge"
+            val labelText = "$trackPrefix${det.className} ${(det.confidence * 100).toInt()}% ${det.position.name}$proximityBadge"
             val textLayoutResult = textMeasurer.measure(
                 text = labelText,
                 style = TextStyle(

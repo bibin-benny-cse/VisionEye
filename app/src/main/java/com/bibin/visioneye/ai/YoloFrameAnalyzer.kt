@@ -2,43 +2,43 @@ package com.bibin.visioneye.ai
 
 import android.os.SystemClock
 import android.util.Log
-import androidx.camera.core.ImageProxy
-import com.bibin.visioneye.camera.FrameAnalyzer
+import com.bibin.visioneye.camera.frame.VisionFrame
+import com.bibin.visioneye.camera.frame.VisionFrameAnalyzer
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.fusion.decision.AlertCandidate
 import com.bibin.visioneye.fusion.decision.DecisionEngine
 import com.bibin.visioneye.fusion.decision.DefaultDecisionEngine
-import com.bibin.visioneye.speech.SpeechEventArbitrator
+import com.bibin.visioneye.fusion.decision.TrackingDiagnostics
 import com.bibin.visioneye.speech.DefaultSpeechEventArbitrator
+import com.bibin.visioneye.speech.SpeechArbitratorState
 import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechEvent
+import com.bibin.visioneye.speech.SpeechEventArbitrator
 import com.bibin.visioneye.speech.SpeechPriority
 import com.bibin.visioneye.speech.SpeechSource
 import com.bibin.visioneye.speech.toSpeechPriority
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+data class SpatialConfigSnapshot(
+    val leftZoneBoundary: Float = 0.33f,
+    val rightZoneBoundary: Float = 0.67f,
+    val directionHysteresisMargin: Float = 0.03f,
+    val directionPersistenceObservations: Int = 2,
+    val proximitySmoothingAlpha: Float = 0.35f,
+    val proximityHysteresisMargin: Float = 0.04f,
+    val proximityPersistenceObservations: Int = 2
+)
 
 /**
  * Diagnostic and development output state for YOLO object detection and alert selection.
  *
- * Clearly demarcated as development information to verify model inference,
- * schema validation, and frame delivery during testing.
- *
- * @property isReady True if model is loaded and ready to process incoming frames.
- * @property statusCode Distinct diagnostic status identifier.
- * @property statusMessage Clean, non-technical status summary suitable for UI display.
- * @property diagnosticDetails Optional detailed diagnostic or recovery information for developers.
- * @property inferenceTimeMs Latency in milliseconds for the most recent frame analysis.
- * @property detections Immutable list of detected objects with normalized bounding boxes.
- * @property lastInferenceTimestamp Epoch timestamp when the last frame was processed.
- * @property selectedAlerts Context-aware prioritized alerts chosen by the [DecisionEngine].
- * @property suppressedAlertCount Count of detections suppressed by cooldown or capacity limit.
- * @property primaryAlert The top-ranked active alert candidate, if any.
- * @property alertStatus High-level alert status indicator ("ACTIVE", "COOLDOWN", "IDLE").
- * @property ttsStatus Current TextToSpeech status string.
- * @property ttsQueuedCount Number of pending alerts in the speech arbitrator queue.
- * @property ttsActiveMessage Message currently being spoken by TTS, if any.
+ * Separates raw valid detections, stabilized active obstacle candidates ([relevantObstacles]),
+ * cooldown-gated speech selection ([selectedAlerts]), and suppression/recovery diagnostics.
  */
 data class YoloDebugState(
     val isReady: Boolean = false,
@@ -49,19 +49,47 @@ data class YoloDebugState(
     val detections: List<Detection> = emptyList(),
     val lastInferenceTimestamp: Long = 0L,
     val selectedAlerts: List<AlertCandidate> = emptyList(),
+    val relevantObstacles: List<AlertCandidate> = emptyList(),
     val suppressedAlertCount: Int = 0,
-    val primaryAlert: AlertCandidate? = selectedAlerts.firstOrNull(),
-    val alertStatus: String = if (selectedAlerts.isNotEmpty()) "ACTIVE" else if (detections.isNotEmpty()) "COOLDOWN" else "IDLE",
     val ttsStatus: String = "IDLE",
     val newAlertEvent: AlertCandidate? = null,
     val ttsQueuedCount: Int = 0,
-    val ttsActiveMessage: String? = null
-)
+    val ttsActiveMessage: String? = null,
+    val isInitializing: Boolean = statusCode == DetectorStatusCode.INITIALIZING,
+    val initializationError: String? = null,
+    val lastValidFrameTimestampMs: Long = 0L,
+    val currentInferenceError: String? = null,
+    val recoveryAttemptCount: Int = 0,
+    val isRecoveryExhausted: Boolean = false,
+    val isFrameStale: Boolean = false,
+    val activeDetectionCount: Int = detections.size,
+    val eligibleSpeechCandidateCount: Int = selectedAlerts.size,
+    val trackingDiagnostics: TrackingDiagnostics = TrackingDiagnostics(),
+    val spatialConfig: SpatialConfigSnapshot = SpatialConfigSnapshot(),
+    val announcementDiagnostics: SpeechArbitratorState = SpeechArbitratorState()
+) {
+    /** Always derived dynamically so `.copy(relevantObstacles = ...)` can never leave primaryAlert stale. */
+    val primaryAlert: AlertCandidate?
+        get() = relevantObstacles.firstOrNull() ?: selectedAlerts.firstOrNull()
+
+    /** Always derived dynamically from current alert/detection lists. */
+    val alertStatus: String
+        get() = when {
+            selectedAlerts.isNotEmpty() -> "ACTIVE"
+            relevantObstacles.isNotEmpty() -> "COOLDOWN"
+            detections.isNotEmpty() -> "STABILIZING"
+            else -> "IDLE"
+        }
+
+    /** True when relevant obstacles exist visually while speech selection is in cooldown. */
+    val isInSpeechCooldown: Boolean
+        get() = relevantObstacles.isNotEmpty() && selectedAlerts.isEmpty()
+}
 
 /**
- * Connects the CameraX frame analysis pipeline to [ObjectDetector] and [DecisionEngine].
+ * Connects the source-independent frame pipeline to [ObjectDetector] and [DecisionEngine].
  *
- * Implements [FrameAnalyzer] to consume scheduled frames at the configured rate (~5 FPS),
+ * Implements [VisionFrameAnalyzer] to consume scheduled [VisionFrame] instances at the configured rate (~5 FPS),
  * offloaded to a background thread, arbitrates alerts via [decisionEngine], triggers
  * single-channel acoustic feedback via [speechEventArbitrator], and streams detection results to [yoloState].
  */
@@ -69,39 +97,354 @@ class YoloFrameAnalyzer(
     private val detector: ObjectDetector,
     val decisionEngine: DecisionEngine = DefaultDecisionEngine(),
     val speechController: SpeechController? = null,
-    val speechEventArbitrator: SpeechEventArbitrator? = speechController?.let { DefaultSpeechEventArbitrator(it) }
-) : FrameAnalyzer {
+    val speechEventArbitrator: SpeechEventArbitrator? = speechController?.let {
+        DefaultSpeechEventArbitrator(
+            speechController = it,
+            clock = { safeMonotonicMs() }
+        )
+    },
+    initializeEagerly: Boolean = true
+) : VisionFrameAnalyzer {
 
     private val _yoloState = MutableStateFlow(YoloDebugState())
     val yoloState: StateFlow<YoloDebugState> = _yoloState.asStateFlow()
 
+    private val activeSessionGeneration = AtomicLong(0L)
+    private val initInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var isSessionActive: Boolean = initializeEagerly
+
+    @Volatile
+    private var hasAnnouncedModeReadyForSession: Boolean = false
+
+    @Volatile
+    private var hasAnnouncedFailureForSession: Boolean = false
+
+    @Volatile
+    private var hasAnnouncedInferenceFailureForSession: Boolean = false
+
+    @Volatile
+    private var hasAnnouncedFrameStallForSession: Boolean = false
+
     init {
-        // Initialize detector when analyzer is created
-        val success = detector.initialize()
-        updateStatusFromDetectorState(success)
+        speechEventArbitrator?.setOnAnnouncementRejectedOrCancelledCallback { unspokenTrackIds ->
+            unspokenTrackIds.forEach { decisionEngine.onTrackAnnouncementNotSpoken(it) }
+        }
+        if (initializeEagerly) {
+            val success = detector.initialize()
+            updateStatusFromDetectorState(success)
+        } else {
+            updateStatusFromDetectorState(detector.state.value is DetectorState.Ready)
+        }
     }
 
-    override fun analyze(imageProxy: ImageProxy) {
-        val detectorState = detector.state.value
-        if (detectorState !is DetectorState.Ready) {
-            updateStatusFromDetectorState(false)
+    /**
+     * Marks a NAVIGATE (or diagnostic detection) session active so frames can be processed.
+     */
+    fun activateSession(announceReadyIfAlreadyInitialized: Boolean = false) {
+        val gen = activeSessionGeneration.incrementAndGet()
+        isSessionActive = true
+        hasAnnouncedModeReadyForSession = false
+        hasAnnouncedFailureForSession = false
+        hasAnnouncedInferenceFailureForSession = false
+        hasAnnouncedFrameStallForSession = false
+        decisionEngine.resetTracking("Session started")
+        speechEventArbitrator?.clear(stopActiveSpeech = false)
+        speechEventArbitrator?.beginSession(
+            sessionId = speechController?.currentSessionId(VisionMode.NAVIGATE),
+            sessionGeneration = gen
+        )
+        val currentState = detector.state.value
+        updateStatusFromDetectorState(currentState is DetectorState.Ready)
+        if (announceReadyIfAlreadyInitialized && currentState is DetectorState.Ready) {
+            hasAnnouncedModeReadyForSession = true
+            speechController?.announceMode(VisionMode.NAVIGATE)
+        }
+    }
+
+    /**
+     * Serializes off-main-thread model initialization on [executor].
+     */
+    fun ensureInitializedAsync(executor: Executor, announceOnReady: Boolean = true) {
+        val currentState = detector.state.value
+        if (currentState is DetectorState.Ready) {
+            updateStatusFromDetectorState(true)
+            if (announceOnReady && isSessionActive && !hasAnnouncedModeReadyForSession) {
+                hasAnnouncedModeReadyForSession = true
+                speechController?.announceMode(VisionMode.NAVIGATE)
+            }
             return
         }
 
-        val startTime = SystemClock.uptimeMillis()
-        try {
-            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val bitmap = imageProxy.toBitmap()
+        if (isDeterministicFailureState(currentState)) {
+            updateStatusFromDetectorState(false)
+            if (isSessionActive && !hasAnnouncedFailureForSession) {
+                hasAnnouncedFailureForSession = true
+                announceNavigateUnavailable("Object detection unavailable.")
+            }
+            return
+        }
 
-            val detections = detector.detect(bitmap, rotationDegrees)
+        if (!initInFlight.compareAndSet(false, true)) {
+            return
+        }
+
+        val targetGen = activeSessionGeneration.get()
+        _yoloState.value = _yoloState.value.copy(
+            isReady = false,
+            statusCode = DetectorStatusCode.INITIALIZING,
+            statusMessage = "INITIALIZING",
+            detections = emptyList(),
+            selectedAlerts = emptyList(),
+            relevantObstacles = emptyList(),
+            suppressedAlertCount = 0,
+            newAlertEvent = null,
+            activeDetectionCount = 0,
+            eligibleSpeechCandidateCount = 0,
+            isInitializing = true,
+            initializationError = null
+        )
+
+        executor.execute {
+            try {
+                val success = detector.initialize()
+                if (!isSessionActive || activeSessionGeneration.get() != targetGen) {
+                    return@execute
+                }
+                updateStatusFromDetectorState(success)
+                if (success) {
+                    if (announceOnReady && !hasAnnouncedModeReadyForSession) {
+                        hasAnnouncedModeReadyForSession = true
+                        speechController?.announceMode(VisionMode.NAVIGATE)
+                    }
+                } else if (!hasAnnouncedFailureForSession) {
+                    hasAnnouncedFailureForSession = true
+                    announceNavigateUnavailable("Object detection unavailable.")
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Background YOLO initialization failed", t)
+                if (isSessionActive && activeSessionGeneration.get() == targetGen) {
+                    _yoloState.value = _yoloState.value.copy(
+                        isReady = false,
+                        statusCode = DetectorStatusCode.MODEL_LOAD_ERROR,
+                        statusMessage = "MODEL LOAD ERROR",
+                        diagnosticDetails = t.localizedMessage,
+                        initializationError = t.localizedMessage,
+                        isInitializing = false
+                    )
+                    if (!hasAnnouncedFailureForSession) {
+                        hasAnnouncedFailureForSession = true
+                        announceNavigateUnavailable("Object detection unavailable.")
+                    }
+                }
+            } finally {
+                initInFlight.set(false)
+            }
+        }
+    }
+
+    /**
+     * Explicit user-triggered retry after automatic recovery is exhausted or initialization failed.
+     */
+    fun retryInitialization(executor: Executor) {
+        if (!initInFlight.compareAndSet(false, true)) {
+            return
+        }
+        val targetGen = activeSessionGeneration.get()
+        hasAnnouncedFailureForSession = false
+        hasAnnouncedInferenceFailureForSession = false
+        _yoloState.value = _yoloState.value.copy(
+            isReady = false,
+            statusCode = DetectorStatusCode.INITIALIZING,
+            statusMessage = "INITIALIZING",
+            detections = emptyList(),
+            selectedAlerts = emptyList(),
+            relevantObstacles = emptyList(),
+            suppressedAlertCount = 0,
+            newAlertEvent = null,
+            activeDetectionCount = 0,
+            eligibleSpeechCandidateCount = 0,
+            isInitializing = true,
+            initializationError = null,
+            currentInferenceError = null,
+            isRecoveryExhausted = false
+        )
+        executor.execute {
+            try {
+                val success = detector.retryInitialize()
+                if (!isSessionActive || activeSessionGeneration.get() != targetGen) {
+                    return@execute
+                }
+                updateStatusFromDetectorState(success)
+                if (success) {
+                    announceNavigateNotice("Object detection ready.")
+                } else {
+                    hasAnnouncedFailureForSession = true
+                    announceNavigateUnavailable("Object detection unavailable.")
+                }
+            } finally {
+                initInFlight.set(false)
+            }
+        }
+    }
+
+    override fun analyze(frame: VisionFrame) {
+        val sessionGen = activeSessionGeneration.get()
+        if (frame.isReleased || !isSessionActive) return
+
+        if (frame.width <= 0 || frame.height <= 0) {
+            Log.w(TAG, "Ignoring frame with invalid dimensions: ${frame.width}x${frame.height}")
+            return
+        }
+
+        val nowUptime = SystemClock.uptimeMillis()
+        var recoveredFromInferenceError = false
+
+        when (val detectorState = detector.state.value) {
+            is DetectorState.Uninitialized -> {
+                if (!initInFlight.compareAndSet(false, true)) {
+                    updateStatusFromDetectorState(false)
+                    return
+                }
+                val success = try {
+                    detector.initialize()
+                } finally {
+                    initInFlight.set(false)
+                }
+                if (!isSessionActive || activeSessionGeneration.get() != sessionGen) return
+                updateStatusFromDetectorState(success)
+                if (!success) {
+                    if (!hasAnnouncedFailureForSession) {
+                        hasAnnouncedFailureForSession = true
+                        announceNavigateUnavailable("Object detection unavailable.")
+                    }
+                    return
+                }
+            }
+            is DetectorState.InferenceError -> {
+                val recovered = detector.attemptBoundedRecovery(nowUptime)
+                if (!isSessionActive || activeSessionGeneration.get() != sessionGen) return
+                if (!recovered) {
+                    clearActiveObstacleState()
+                    val postRecoveryState = detector.state.value
+                    _yoloState.value = YoloDebugState(
+                        isReady = false,
+                        statusCode = postRecoveryState.statusCode,
+                        statusMessage = postRecoveryState.userStatusMessage,
+                        diagnosticDetails = postRecoveryState.diagnosticDetails,
+                        currentInferenceError = postRecoveryState.diagnosticDetails,
+                        recoveryAttemptCount = detector.recoveryAttemptCount,
+                        isRecoveryExhausted = detector.isRecoveryExhausted,
+                        lastValidFrameTimestampMs = nowUptime
+                    )
+                    if (detector.isRecoveryExhausted && !hasAnnouncedInferenceFailureForSession) {
+                        hasAnnouncedInferenceFailureForSession = true
+                        announceNavigateUnavailable("Visual assistance interrupted.")
+                    }
+                    return
+                }
+                recoveredFromInferenceError = true
+            }
+            is DetectorState.ModelMissing,
+            is DetectorState.ModelLoadError,
+            is DetectorState.ModelSchemaMismatch,
+            is DetectorState.Closed -> {
+                clearActiveObstacleState()
+                updateStatusFromDetectorState(false)
+                if (!hasAnnouncedFailureForSession) {
+                    hasAnnouncedFailureForSession = true
+                    announceNavigateUnavailable("Object detection unavailable.")
+                }
+                return
+            }
+            is DetectorState.Ready -> Unit
+            is DetectorState.ModelNotFound,
+            is DetectorState.Error -> {
+                clearActiveObstacleState()
+                updateStatusFromDetectorState(false)
+                return
+            }
+        }
+
+        hasAnnouncedFrameStallForSession = false
+        val startTime = SystemClock.uptimeMillis()
+        var frameBitmap: android.graphics.Bitmap? = null
+        try {
+            val rotationDegrees = frame.rotationDegrees
+            frameBitmap = try {
+                frame.toBitmap()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to decode camera frame to Bitmap: ${t.localizedMessage}")
+                _yoloState.value = _yoloState.value.copy(
+                    lastValidFrameTimestampMs = nowUptime,
+                    isFrameStale = false,
+                    newAlertEvent = null
+                )
+                return
+            }
+
+            val detections = detector.detect(frameBitmap, rotationDegrees)
             val elapsedMs = SystemClock.uptimeMillis() - startTime
 
-            // Execute rule-based context-aware decision engine with temporal stabilization
-            val decisionResult = decisionEngine.process(detections)
+            if (!isSessionActive || activeSessionGeneration.get() != sessionGen) {
+                return
+            }
+
+            val currentDetectorState = detector.state.value
+            if (currentDetectorState is DetectorState.InferenceError) {
+                clearActiveObstacleState()
+                _yoloState.value = YoloDebugState(
+                    isReady = false,
+                    statusCode = DetectorStatusCode.INFERENCE_ERROR,
+                    statusMessage = currentDetectorState.userStatusMessage,
+                    diagnosticDetails = currentDetectorState.diagnosticDetails,
+                    inferenceTimeMs = elapsedMs,
+                    lastValidFrameTimestampMs = nowUptime,
+                    currentInferenceError = currentDetectorState.diagnosticDetails,
+                    recoveryAttemptCount = detector.recoveryAttemptCount,
+                    isRecoveryExhausted = detector.isRecoveryExhausted
+                )
+                return
+            }
+
+            if (hasAnnouncedInferenceFailureForSession) {
+                hasAnnouncedInferenceFailureForSession = false
+                announceNavigateNotice("Visual assistance restored.")
+            }
+
+            // Execute rule-based context-aware decision engine with monotonic elapsed time
+            val monotonicTimestampMs = SystemClock.uptimeMillis().takeIf { it > 0L } ?: System.currentTimeMillis()
+            val decisionResult = decisionEngine.process(detections, monotonicTimestampMs)
+
+            // Notify SpeechEventArbitrator of genuinely expired tracks before submitting new alerts
+            if (speechEventArbitrator != null && decisionResult.disappearedObjects.isNotEmpty()) {
+                val activeKeys = decisionResult.relevantObstacles
+                    .map { "${it.className}|${it.position.name}|${it.proximity.name}" }
+                    .toSet()
+                val activeClasses = decisionResult.relevantObstacles
+                    .map { it.className.lowercase() }
+                    .toSet()
+
+                for (disappeared in decisionResult.disappearedObjects) {
+                    speechEventArbitrator.onTrackDisappeared(disappeared.trackId)
+                    val key = "${disappeared.className}|${disappeared.lastPosition.name}|${disappeared.lastProximity.name}"
+                    if (!activeKeys.contains(key)) {
+                        speechEventArbitrator.onAlertKeyDisappeared(
+                            disappeared.className,
+                            disappeared.lastPosition,
+                            disappeared.lastProximity
+                        )
+                    }
+                    if (!activeClasses.contains(disappeared.className.lowercase())) {
+                        speechEventArbitrator.onObjectDisappeared(disappeared.className)
+                    }
+                }
+            }
 
             // Authoritative Single-Channel Speech Arbitrator:
-            // Submit selected alerts sequentially to the arbitrator.
-            // Duplicate active/pending alerts are ignored, and alerts speak one at a time.
+            // Submit selected alerts through OD-3D bounded grouping/session-fenced pipeline.
+            val activeTrackIds = decisionResult.trackingDiagnostics.activeTrackIds.toSet()
             if (speechEventArbitrator != null) {
                 val alertsToSubmit = if (decisionResult.newAlertEvents.isNotEmpty()) {
                     decisionResult.newAlertEvents
@@ -110,37 +453,30 @@ class YoloFrameAnalyzer(
                 } else {
                     emptyList()
                 }
-                speechEventArbitrator.submit(alertsToSubmit)
+                speechEventArbitrator.submitObstacleBatch(
+                    alerts = alertsToSubmit,
+                    activeTrackIds = activeTrackIds,
+                    sessionGeneration = sessionGen
+                )
             } else {
                 decisionResult.newAlertEvent?.let { newAlert ->
                     speechController?.submit(
                         SpeechEvent(
-                            message = newAlert.message,
+                            message = newAlert.spokenMessage,
                             source = SpeechSource.OBSTACLE,
                             priority = newAlert.priority.toSpeechPriority(),
                             mode = VisionMode.NAVIGATE,
-                            deduplicationKey = newAlert.deduplicationKey
+                            deduplicationKey = newAlert.deduplicationKey,
+                            sessionId = speechController.currentSessionId(VisionMode.NAVIGATE)
                         )
                     )
                 }
             }
 
-            // Check if detector encountered an inference error
-            val currentDetectorState = detector.state.value
-            if (currentDetectorState is DetectorState.InferenceError) {
-                _yoloState.value = YoloDebugState(
-                    isReady = false,
-                    statusCode = DetectorStatusCode.INFERENCE_ERROR,
-                    statusMessage = currentDetectorState.userStatusMessage,
-                    diagnosticDetails = currentDetectorState.diagnosticDetails,
-                    inferenceTimeMs = elapsedMs
-                )
-                return
-            }
-
+            val arbState = speechEventArbitrator?.state?.value ?: SpeechArbitratorState()
             val arbitratorQueued = speechEventArbitrator?.queuedCount ?: 0
             val arbitratorSpeaking = speechEventArbitrator?.isSpeaking ?: false
-            val arbitratorActiveMsg = speechEventArbitrator?.activeAlert?.message
+            val arbitratorActiveMsg = arbState.activeAlertMessage ?: speechEventArbitrator?.activeAlert?.spokenMessage
 
             val currentTtsStatus = when {
                 arbitratorQueued > 0 -> "QUEUED ($arbitratorQueued)"
@@ -149,53 +485,224 @@ class YoloFrameAnalyzer(
                 else -> "IDLE"
             }
 
+            val observedDetections = if (decisionResult.trackedDetections.isNotEmpty()) {
+                decisionResult.trackedDetections
+            } else {
+                detections
+            }
+
             _yoloState.value = YoloDebugState(
                 isReady = true,
                 statusCode = DetectorStatusCode.MODEL_READY,
                 statusMessage = "READY",
                 diagnosticDetails = null,
                 inferenceTimeMs = elapsedMs,
-                detections = detections,
+                detections = observedDetections,
                 lastInferenceTimestamp = System.currentTimeMillis(),
                 selectedAlerts = decisionResult.selectedAlerts,
                 suppressedAlertCount = decisionResult.suppressedCount,
                 newAlertEvent = decisionResult.newAlertEvent,
                 ttsStatus = currentTtsStatus,
                 ttsQueuedCount = arbitratorQueued,
-                ttsActiveMessage = arbitratorActiveMsg
+                ttsActiveMessage = arbitratorActiveMsg,
+                relevantObstacles = decisionResult.relevantObstacles,
+                isInitializing = false,
+                initializationError = null,
+                lastValidFrameTimestampMs = nowUptime,
+                currentInferenceError = null,
+                recoveryAttemptCount = detector.recoveryAttemptCount,
+                isRecoveryExhausted = detector.isRecoveryExhausted,
+                isFrameStale = false,
+                activeDetectionCount = detections.size,
+                eligibleSpeechCandidateCount = decisionResult.trackingDiagnostics.speechEligibleCount,
+                trackingDiagnostics = decisionResult.trackingDiagnostics,
+                spatialConfig = currentSpatialConfigSnapshot(),
+                announcementDiagnostics = arbState
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Error executing YOLO frame analysis", t)
-            _yoloState.value = _yoloState.value.copy(
+            clearActiveObstacleState("Analysis exception")
+            _yoloState.value = YoloDebugState(
                 isReady = false,
                 statusCode = DetectorStatusCode.INFERENCE_ERROR,
                 statusMessage = "INFERENCE ERROR",
-                diagnosticDetails = t.localizedMessage ?: "Unknown analysis failure"
+                diagnosticDetails = t.localizedMessage ?: "Unknown analysis failure",
+                lastValidFrameTimestampMs = nowUptime,
+                currentInferenceError = t.localizedMessage ?: "Unknown analysis failure",
+                recoveryAttemptCount = detector.recoveryAttemptCount,
+                isRecoveryExhausted = detector.isRecoveryExhausted,
+                trackingDiagnostics = TrackingDiagnostics(
+                    lastResetReason = "Analysis exception",
+                    leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
+                    rightZoneBoundary = decisionEngine.config.rightZoneBoundary
+                ),
+                spatialConfig = currentSpatialConfigSnapshot()
             )
+        } finally {
+            if (frameBitmap != null && !frameBitmap.isRecycled) {
+                frameBitmap.recycle()
+            }
+        }
+    }
+
+    /**
+     * Clears stale detections and alerts when the camera becomes unavailable.
+     */
+    fun onCameraUnavailable(reason: String, announce: Boolean = true) {
+        activeSessionGeneration.incrementAndGet()
+        isSessionActive = false
+        val resetReason = "Camera unavailable: $reason"
+        clearActiveObstacleState(resetReason)
+        val detState = detector.state.value
+        val arbState = speechEventArbitrator?.state?.value ?: SpeechArbitratorState()
+        _yoloState.value = YoloDebugState(
+            isReady = detState is DetectorState.Ready,
+            statusCode = detState.statusCode,
+            statusMessage = detState.userStatusMessage,
+            diagnosticDetails = reason,
+            initializationError = if (isDeterministicFailureState(detState)) detState.diagnosticDetails else null,
+            recoveryAttemptCount = detector.recoveryAttemptCount,
+            isRecoveryExhausted = detector.isRecoveryExhausted,
+            trackingDiagnostics = TrackingDiagnostics(
+                lastResetReason = resetReason,
+                leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
+                rightZoneBoundary = decisionEngine.config.rightZoneBoundary
+            ),
+            spatialConfig = currentSpatialConfigSnapshot(),
+            announcementDiagnostics = arbState
+        )
+        if (announce && !hasAnnouncedFailureForSession) {
+            hasAnnouncedFailureForSession = true
+            announceNavigateUnavailable("Camera unavailable. Visual assistance stopped.")
+        }
+    }
+
+    /**
+     * Marks visual stream stale when no valid camera frames arrive within the watchdog window.
+     */
+    fun onFrameStalled(announce: Boolean = true) {
+        if (!isSessionActive) return
+        clearActiveObstacleState("Frame stream stalled")
+        val detState = detector.state.value
+        val arbState = speechEventArbitrator?.state?.value ?: SpeechArbitratorState()
+        _yoloState.value = _yoloState.value.copy(
+            detections = emptyList(),
+            selectedAlerts = emptyList(),
+            relevantObstacles = emptyList(),
+            suppressedAlertCount = 0,
+            newAlertEvent = null,
+            activeDetectionCount = 0,
+            eligibleSpeechCandidateCount = 0,
+            isFrameStale = true,
+            statusMessage = if (detState is DetectorState.Ready) "FRAME STALLED" else detState.userStatusMessage,
+            diagnosticDetails = "No recent camera frames received",
+            trackingDiagnostics = TrackingDiagnostics(
+                lastResetReason = "Frame stream stalled",
+                leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
+                rightZoneBoundary = decisionEngine.config.rightZoneBoundary
+            ),
+            spatialConfig = currentSpatialConfigSnapshot(),
+            announcementDiagnostics = arbState
+        )
+        if (announce && !hasAnnouncedFrameStallForSession) {
+            hasAnnouncedFrameStallForSession = true
+            announceNavigateUnavailable("Visual assistance interrupted. Waiting for live camera frames.")
+        }
+    }
+
+    private fun clearActiveObstacleState(reason: String = "Obstacle state cleared") {
+        decisionEngine.resetTracking(reason)
+        if (speechEventArbitrator != null) {
+            speechEventArbitrator.clear(stopActiveSpeech = true)
+        } else {
+            speechController?.stopForSource(SpeechSource.OBSTACLE)
         }
     }
 
     private fun updateStatusFromDetectorState(initSuccess: Boolean) {
         val state = detector.state.value
+        val initError = if (isDeterministicFailureState(state)) state.diagnosticDetails else null
+        val infError = if (state is DetectorState.InferenceError) state.diagnosticDetails else null
         _yoloState.value = YoloDebugState(
-            isReady = state is DetectorState.Ready,
+            isReady = state is DetectorState.Ready && initSuccess,
             statusCode = state.statusCode,
             statusMessage = state.userStatusMessage,
-            diagnosticDetails = state.diagnosticDetails
+            diagnosticDetails = state.diagnosticDetails,
+            isInitializing = state is DetectorState.Uninitialized,
+            initializationError = initError,
+            currentInferenceError = infError,
+            recoveryAttemptCount = detector.recoveryAttemptCount,
+            isRecoveryExhausted = detector.isRecoveryExhausted,
+            trackingDiagnostics = TrackingDiagnostics(
+                leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
+                rightZoneBoundary = decisionEngine.config.rightZoneBoundary
+            ),
+            spatialConfig = currentSpatialConfigSnapshot()
+        )
+    }
+
+    private fun currentSpatialConfigSnapshot(): SpatialConfigSnapshot {
+        val cfg = decisionEngine.config
+        return SpatialConfigSnapshot(
+            leftZoneBoundary = cfg.leftZoneBoundary,
+            rightZoneBoundary = cfg.rightZoneBoundary,
+            directionHysteresisMargin = cfg.directionHysteresisMargin,
+            directionPersistenceObservations = cfg.directionPersistenceObservations,
+            proximitySmoothingAlpha = cfg.proximitySmoothingAlpha,
+            proximityHysteresisMargin = cfg.proximityHysteresisMargin,
+            proximityPersistenceObservations = cfg.proximityPersistenceObservations
+        )
+    }
+
+    private fun isDeterministicFailureState(state: DetectorState): Boolean =
+        state is DetectorState.ModelMissing ||
+            state is DetectorState.ModelLoadError ||
+            state is DetectorState.ModelSchemaMismatch ||
+            state is DetectorState.Closed ||
+            state is DetectorState.ModelNotFound ||
+            state is DetectorState.Error
+
+    private fun announceNavigateUnavailable(message: String) {
+        speechController?.submit(
+            SpeechEvent(
+                message = message,
+                source = SpeechSource.SYSTEM,
+                priority = SpeechPriority.NORMAL,
+                mode = VisionMode.NAVIGATE,
+                deduplicationKey = "navigate_unavailable_${message.lowercase()}",
+                sessionId = speechController.currentSessionId(VisionMode.NAVIGATE)
+            )
+        )
+    }
+
+    private fun announceNavigateNotice(message: String) {
+        speechController?.submit(
+            SpeechEvent(
+                message = message,
+                source = SpeechSource.SYSTEM,
+                priority = SpeechPriority.NORMAL,
+                mode = VisionMode.NAVIGATE,
+                deduplicationKey = "navigate_notice_${message.lowercase()}",
+                sessionId = speechController.currentSessionId(VisionMode.NAVIGATE)
+            )
         )
     }
 
     /**
      * Resets detection output state when camera stops or mode changes.
      */
-    fun reset() {
-        decisionEngine.resetCooldowns()
-        if (speechEventArbitrator != null) {
-            speechEventArbitrator.clear(stopActiveSpeech = true)
-        } else {
-            speechController?.stopForSource(SpeechSource.OBSTACLE)
-        }
+    fun reset(reason: String = "Session reset") {
+        activeSessionGeneration.incrementAndGet()
+        isSessionActive = false
+        hasAnnouncedModeReadyForSession = false
+        hasAnnouncedFailureForSession = false
+        hasAnnouncedInferenceFailureForSession = false
+        hasAnnouncedFrameStallForSession = false
+        clearActiveObstacleState(reason)
         val state = detector.state.value
+        val initError = if (isDeterministicFailureState(state)) state.diagnosticDetails else null
+        val infError = if (state is DetectorState.InferenceError) state.diagnosticDetails else null
+        val arbState = speechEventArbitrator?.state?.value ?: SpeechArbitratorState()
         _yoloState.value = YoloDebugState(
             isReady = state is DetectorState.Ready,
             statusCode = state.statusCode,
@@ -203,12 +710,30 @@ class YoloFrameAnalyzer(
             diagnosticDetails = state.diagnosticDetails,
             ttsStatus = "IDLE",
             ttsQueuedCount = 0,
-            ttsActiveMessage = null
+            ttsActiveMessage = null,
+            isInitializing = state is DetectorState.Uninitialized,
+            initializationError = initError,
+            currentInferenceError = infError,
+            recoveryAttemptCount = detector.recoveryAttemptCount,
+            isRecoveryExhausted = detector.isRecoveryExhausted,
+            trackingDiagnostics = TrackingDiagnostics(
+                lastResetReason = reason,
+                leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
+                rightZoneBoundary = decisionEngine.config.rightZoneBoundary
+            ),
+            spatialConfig = currentSpatialConfigSnapshot(),
+            announcementDiagnostics = arbState
         )
     }
 
     companion object {
         private const val TAG = "YoloFrameAnalyzer"
+
+        private fun safeMonotonicMs(): Long = try {
+            SystemClock.uptimeMillis()
+        } catch (_: Throwable) {
+            System.currentTimeMillis()
+        }
     }
 }
 

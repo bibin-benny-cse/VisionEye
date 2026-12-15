@@ -168,4 +168,21 @@ interface SpeechController {
      * Unregisters an utterance playback lifecycle listener.
      */
     fun removeUtteranceListener(listener: SpeechUtteranceListener) {}
+
+    /**
+     * Returns the current timestamp on the clock used by this speech controller
+     * so TTL calculations stay synchronized with callers using monotonic uptime clocks.
+     */
+    fun currentClockMs(): Long = System.currentTimeMillis()
+
+    /**
+     * Returns the active speech session identifier for [mode], if tracked.
+     */
+    fun currentSessionId(mode: VisionMode): String? = null
+
+    /**
+     * Invalidates a specific speech [sessionId] (e.g., on camera stop/failure within the same mode)
+     * and drops pending non-critical utterances tagged with it.
+     */
+    fun invalidateSession(sessionId: String) {}
 }

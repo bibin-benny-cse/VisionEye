@@ -1,20 +1,154 @@
 package com.bibin.visioneye.fusion.decision
 
+import com.bibin.visioneye.ai.BoundingBox
 import com.bibin.visioneye.ai.Detection
+import com.bibin.visioneye.ai.HorizontalPosition
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
- * Pure, deterministic estimator for coarse relative proximity.
+ * Pure, deterministic estimator for camera-relative spatial zones, center overlap,
+ * coarse relative proximity, and spatial uncertainty.
  *
- * Computes proximity tiers (NEAR, MEDIUM, FAR) directly from normalized bounding-box
- * geometry produced by YOLOv8n, avoiding external depth neural networks.
+ * Computes relative visual heuristics directly from normalized upright bounding-box
+ * geometry produced by YOLOv8n without claiming metric distances or collision probabilities.
  */
 object ProximityEstimator {
+
+    /**
+     * Computes horizontal intersection fraction of [box] with `[leftBoundary, rightBoundary]`.
+     *
+     * Formula:
+     * - `intersectionWidth = max(0, min(x2, R) - max(x1, L))`
+     * - `centerOverlapFraction = intersectionWidth / (x2 - x1)`
+     */
+    fun computeCenterOverlapFraction(
+        box: BoundingBox,
+        leftBoundary: Float = 0.33f,
+        rightBoundary: Float = 0.67f
+    ): Float {
+        if (!box.left.isFinite() || !box.right.isFinite()) return 0f
+        val boxWidth = box.right - box.left
+        if (boxWidth <= 0f) return 0f
+        val intersectionWidth = max(0f, min(box.right, rightBoundary) - max(box.left, leftBoundary))
+        return (intersectionWidth / boxWidth).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Resolves camera-relative [HorizontalPosition] applying boundary hysteresis around
+     * [leftBoundary] and [rightBoundary] to prevent oscillation from minor box jitter.
+     */
+    fun resolveDirectionWithHysteresis(
+        normalizedX: Float,
+        currentDirection: HorizontalPosition,
+        leftBoundary: Float,
+        rightBoundary: Float,
+        hysteresis: Float
+    ): HorizontalPosition {
+        if (!normalizedX.isFinite()) return currentDirection
+        val leftExit = (leftBoundary + hysteresis).coerceAtMost(rightBoundary)
+        val rightEnter = rightBoundary
+        val rightExit = (rightBoundary - hysteresis).coerceAtLeast(leftBoundary)
+        val leftEnter = (leftBoundary - hysteresis).coerceAtLeast(0f)
+
+        return when (currentDirection) {
+            HorizontalPosition.LEFT -> when {
+                normalizedX >= rightEnter -> HorizontalPosition.RIGHT
+                normalizedX >= leftExit -> HorizontalPosition.CENTER
+                else -> HorizontalPosition.LEFT
+            }
+            HorizontalPosition.CENTER -> when {
+                normalizedX < leftEnter -> HorizontalPosition.LEFT
+                normalizedX >= (rightBoundary + hysteresis).coerceAtMost(1f) -> HorizontalPosition.RIGHT
+                else -> HorizontalPosition.CENTER
+            }
+            HorizontalPosition.RIGHT -> when {
+                normalizedX < leftEnter -> HorizontalPosition.LEFT
+                normalizedX < rightExit -> HorizontalPosition.CENTER
+                else -> HorizontalPosition.RIGHT
+            }
+        }
+    }
+
+    /**
+     * Checks whether [box] touches or is clipped by the camera frame boundary within [margin].
+     */
+    fun isEdgeTruncated(box: BoundingBox, margin: Float = 0.02f): Boolean {
+        return box.left <= margin ||
+            box.right >= (1f - margin) ||
+            box.top <= margin ||
+            box.bottom >= (1f - margin)
+    }
+
+    /**
+     * Computes an effective visual size score combining smoothed height and apparent area
+     * for large horizontally oriented objects (e.g., broadside vehicles or tables).
+     */
+    fun computeEffectiveSizeScore(
+        box: BoundingBox,
+        smoothedHeight: Float,
+        wideBoxAreaThreshold: Float = 0.20f
+    ): Float {
+        if (!smoothedHeight.isFinite() || smoothedHeight <= 0f) return 0f
+        val area = box.area
+        return if (box.width > smoothedHeight && area >= wideBoxAreaThreshold) {
+            max(smoothedHeight, sqrt(area))
+        } else {
+            smoothedHeight
+        }
+    }
+
+    /**
+     * Applies conservative proximity flooring only when a large object is vertically clipped
+     * at the camera frame edges (without assuming small lower-image objects are near).
+     */
+    fun applyTruncationFloor(
+        level: ProximityLevel,
+        box: BoundingBox,
+        areaThreshold: Float = 0.20f,
+        margin: Float = 0.02f
+    ): ProximityLevel {
+        val area = box.area
+        if (area < areaThreshold) return level
+        val clippedTopAndBottom = box.top <= margin && box.bottom >= (1f - margin)
+        val clippedVerticalEdge = box.top <= margin || box.bottom >= (1f - margin)
+        return when {
+            clippedTopAndBottom -> ProximityLevel.NEAR
+            clippedVerticalEdge && level == ProximityLevel.FAR -> ProximityLevel.MEDIUM
+            else -> level
+        }
+    }
+
+    /**
+     * Evaluates qualitative uncertainty for monocular spatial and proximity classification.
+     */
+    fun assessUncertainty(
+        confidence: Float,
+        isTruncated: Boolean,
+        observationCount: Int,
+        minimumStableObservations: Int,
+        missedFrames: Int,
+        isZoneTransitioning: Boolean
+    ): SpatialUncertainty {
+        return when {
+            (isTruncated && confidence < 0.55f) ||
+                missedFrames > 0 ||
+                (observationCount < minimumStableObservations && isTruncated) -> SpatialUncertainty.HIGH
+            isTruncated ||
+                confidence < 0.55f ||
+                isZoneTransitioning ||
+                observationCount < minimumStableObservations -> SpatialUncertainty.MEDIUM
+            else -> SpatialUncertainty.LOW
+        }
+    }
 
     /**
      * Estimates raw instantaneous [ProximityLevel] for a given [detection] using [thresholds].
      *
      * Primary measurement: normalized bounding-box height (`detection.boundingBox.height`).
-     * Secondary measurement: normalized bounding-box area is inspected only as a sanity signal.
+     * Secondary measurement: normalized bounding-box area is inspected only as a sanity signal
+     * and for wide-box area weighting when filling a substantial portion of the frame.
      *
      * @param detection Candidate YOLO detection with normalized bounding-box coordinates.
      * @param thresholds Class-specific or fallback [ProximityThresholds].
@@ -26,7 +160,7 @@ object ProximityEstimator {
         val height = box.height
 
         // Sanity signal: invalid or degenerate boxes classify safely as FAR
-        if (width <= 0f || height <= 0f) {
+        if (!box.isValid || width <= 0f || height <= 0f) {
             return ProximityLevel.FAR
         }
         val area = width * height
@@ -34,7 +168,9 @@ object ProximityEstimator {
             return ProximityLevel.FAR
         }
 
-        return estimateFromHeight(height, thresholds)
+        val effectiveScore = computeEffectiveSizeScore(box, height)
+        val baseLevel = estimateFromHeight(effectiveScore, thresholds)
+        return applyTruncationFloor(baseLevel, box)
     }
 
     /**

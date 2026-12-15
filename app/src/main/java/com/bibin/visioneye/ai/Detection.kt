@@ -45,8 +45,47 @@ data class BoundingBox(
 ) {
     val width: Float get() = (right - left).coerceAtLeast(0f)
     val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val area: Float get() = width * height
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
+
+    /**
+     * True if all coordinates are finite, within [0.0, 1.0], and span positive width/height.
+     */
+    val isValid: Boolean
+        get() = left.isFinite() &&
+            top.isFinite() &&
+            right.isFinite() &&
+            bottom.isFinite() &&
+            left >= 0f &&
+            top >= 0f &&
+            right <= 1f &&
+            bottom <= 1f &&
+            right > left &&
+            bottom > top &&
+            area > 0f
+
+    /**
+     * Returns a clamped [0.0, 1.0] box if finite and larger than [minDimension], or null if degenerate.
+     */
+    fun sanitized(minDimension: Float = 1e-4f): BoundingBox? {
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) {
+            return null
+        }
+        val clampedLeft = left.coerceIn(0f, 1f)
+        val clampedTop = top.coerceIn(0f, 1f)
+        val clampedRight = right.coerceIn(0f, 1f)
+        val clampedBottom = bottom.coerceIn(0f, 1f)
+        if ((clampedRight - clampedLeft) < minDimension || (clampedBottom - clampedTop) < minDimension) {
+            return null
+        }
+        return BoundingBox(
+            left = clampedLeft,
+            top = clampedTop,
+            right = clampedRight,
+            bottom = clampedBottom
+        )
+    }
 
     /**
      * Converts to Android [RectF] for Canvas/UI rendering.
@@ -73,7 +112,9 @@ data class Detection(
     val confidence: Float,
     val boundingBox: BoundingBox,
     val position: HorizontalPosition = HorizontalPosition.fromNormalizedX(boundingBox.centerX),
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val trackId: Int? = null,
+    val smoothedBoundingBox: BoundingBox? = null
 ) {
     /**
      * Standard human-readable name of the detected object class.

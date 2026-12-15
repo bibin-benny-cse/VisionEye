@@ -20,12 +20,44 @@ enum class NavigationAlertType {
 }
 
 /**
+ * Semantic obstacle classification derived from COCO classes actually supported by `yolov8n.tflite`.
+ *
+ * Provides contextual evidence alongside spatial assessment—never a standalone collision verdict.
+ */
+enum class ObstacleSemanticCategory(val tierRank: Int, val displayName: String) {
+    PEOPLE(5, "People"),
+    VEHICLES(4, "Vehicles"),
+    PHYSICAL_OBSTRUCTIONS(3, "Physical obstructions"),
+    ANIMALS(3, "Animals"),
+    FURNITURE_AND_FIXTURES(2, "Furniture & fixtures"),
+    GENERAL_OBJECTS(1, "General objects")
+}
+
+/**
+ * Lifecycle & selection state of a tracked obstacle candidate during a single decision cycle.
+ */
+enum class CandidateRelevanceState {
+    /** Relevant candidate selected for presentation/speech eligibility checks. */
+    ELIGIBLE,
+    /** Relevant obstacle retained visually on HUD while speech is suppressed by cooldown or unchanged state. */
+    SUPPRESSED_COOLDOWN,
+    /** Relevant obstacle ranked below [DecisionConfig.maxSelectedAlerts]. */
+    SUPPRESSED_CAPACITY,
+    /** Small/general object filtered out due to low spatial/contextual obstacle relevance. */
+    SUPPRESSED_IRRELEVANT,
+    /** Track still awaiting [DecisionConfig.minimumStableObservations] confirmation. */
+    SUPPRESSED_TRANSIENT,
+    /** Temporarily missing or expired track; never eligible for alerts. */
+    SUPPRESSED_STALE
+}
+
+/**
  * Immutable contextual alert candidate produced by the [DecisionEngine].
  *
  * Represents an object detection that has been prioritized and formatted
  * for user presentation.
  *
- * @property className Human-readable class or object name (e.g. "chair", "person").
+ * @property className Human-readable class or object name (e.g. "chair", "dining table", "person").
  * @property confidence Detection confidence score [0.0, 1.0].
  * @property position Spatial horizontal direction ([HorizontalPosition.LEFT], [CENTER], [RIGHT]).
  * @property priority Relative presentation priority tier.
@@ -35,6 +67,11 @@ enum class NavigationAlertType {
  * @property alertType Structured alert categorization ([NavigationAlertType.OBJECT_LEFT], etc.).
  * @property reason Human-readable explanation of why this alert was generated.
  * @property observationCount Number of consecutive frames this object was stably observed.
+ * @property canonicalClassName Canonical COCO label resolved by [DecisionConfig].
+ * @property semanticCategory Contextual obstacle category for semantic relevance arbitration.
+ * @property relevanceState Candidate eligibility or suppression disposition in this cycle.
+ * @property rankingPosition 1-based rank among ranked relevant obstacles (0 if unranked).
+ * @property selectionReason Short explanation of selection or suppression outcome.
  */
 data class AlertCandidate(
     val className: String,
@@ -48,7 +85,16 @@ data class AlertCandidate(
     val reason: String = "Stable detection in ${position.name} sector",
     val observationCount: Int = 1,
     val trackId: Int? = null,
-    val proximity: ProximityLevel = ProximityLevel.MEDIUM
+    val proximity: ProximityLevel = ProximityLevel.MEDIUM,
+    val spatialAssessment: SpatialAssessment? = null,
+    val canonicalClassName: String = className.trim().lowercase(),
+    val semanticCategory: ObstacleSemanticCategory = ObstacleSemanticCategory.GENERAL_OBJECTS,
+    val relevanceState: CandidateRelevanceState = CandidateRelevanceState.ELIGIBLE,
+    val rankingPosition: Int = 0,
+    val selectionReason: String = reason,
+    val spokenMessage: String = message,
+    val groupedTrackIds: List<Int> = trackId?.let { listOf(it) } ?: emptyList(),
+    val escalationReason: String? = null
 ) {
     /**
      * Unique semantic key used for cooldown duplicate suppression.
@@ -62,6 +108,18 @@ data class AlertCandidate(
      */
     val objectName: String
         get() = className
+
+    val centerOverlapFraction: Float
+        get() = spatialAssessment?.centerOverlapFraction ?: 0f
+
+    val apparentArea: Float
+        get() = spatialAssessment?.apparentArea ?: 0f
+
+    val bottomEdge: Float
+        get() = spatialAssessment?.bottomEdge ?: 0f
+
+    val uncertainty: SpatialUncertainty
+        get() = spatialAssessment?.uncertainty ?: SpatialUncertainty.LOW
 }
 
 /**
@@ -102,6 +160,19 @@ object AlertMessageFormatter {
     }
 
     /**
+     * Formats a spoken alert that hedges uncertain/truncated detections with "possible ".
+     */
+    fun formatWithUncertainty(
+        className: String,
+        position: HorizontalPosition,
+        proximity: ProximityLevel = ProximityLevel.MEDIUM,
+        uncertainty: SpatialUncertainty = SpatialUncertainty.LOW
+    ): String {
+        val base = format(className, position, proximity)
+        return if (uncertainty == SpatialUncertainty.HIGH) "possible $base" else base
+    }
+
+    /**
      * Formats an alert utterance with capitalized first character for display banners.
      */
     fun formatCapitalized(
@@ -112,4 +183,117 @@ object AlertMessageFormatter {
         val base = format(className, position, proximity)
         return base.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
+
+    /**
+     * Formats a concise, natural deterministic speech phrase for TTS playback
+     * using camera-relative directions ("ahead", "on the left", "on the right").
+     * Avoids metric distance, percentages, and unsupported safety/collision assertions.
+     */
+    fun formatSpoken(
+        className: String,
+        position: HorizontalPosition,
+        proximity: ProximityLevel = ProximityLevel.MEDIUM,
+        uncertainty: SpatialUncertainty = SpatialUncertainty.LOW
+    ): String {
+        val cleanLabel = className.trim().lowercase()
+        val directionPhrase = spokenDirectionPhrase(position)
+
+        if (cleanLabel.isEmpty()) {
+            return if (proximity == ProximityLevel.NEAR) {
+                "Possible nearby obstacle."
+            } else {
+                "Possible obstacle $directionPhrase."
+            }
+        }
+
+        val sentence = when {
+            uncertainty == SpatialUncertainty.HIGH && proximity == ProximityLevel.NEAR ->
+                "Possible $cleanLabel close $directionPhrase"
+            uncertainty == SpatialUncertainty.HIGH ->
+                "Possible $cleanLabel $directionPhrase"
+            proximity == ProximityLevel.NEAR ->
+                "${capitalizeFirst(cleanLabel)} close $directionPhrase"
+            proximity == ProximityLevel.MEDIUM ->
+                "${capitalizeFirst(cleanLabel)} $directionPhrase"
+            else ->
+                "${capitalizeFirst(cleanLabel)} far $directionPhrase"
+        }
+        return "$sentence."
+    }
+
+    /**
+     * Formats a concise grouped speech phrase for multiple confirmed distinct tracks
+     * sharing the same class, direction, and proximity (e.g., "Two people ahead.").
+     */
+    fun formatGroupedSameClass(
+        className: String,
+        count: Int,
+        position: HorizontalPosition,
+        proximity: ProximityLevel = ProximityLevel.MEDIUM,
+        uncertainty: SpatialUncertainty = SpatialUncertainty.LOW
+    ): String {
+        if (count <= 1) {
+            return formatSpoken(className, position, proximity, uncertainty)
+        }
+        val cleanLabel = className.trim().lowercase().ifEmpty { "obstacle" }
+        val plural = pluralizeLabel(cleanLabel)
+        val countWord = when (count) {
+            2 -> "two"
+            3 -> "three"
+            else -> count.toString()
+        }
+        val directionPhrase = spokenDirectionPhrase(position)
+        val core = when {
+            uncertainty == SpatialUncertainty.HIGH && proximity == ProximityLevel.NEAR ->
+                "Possible $countWord $plural close $directionPhrase"
+            uncertainty == SpatialUncertainty.HIGH ->
+                "Possible $countWord $plural $directionPhrase"
+            proximity == ProximityLevel.NEAR ->
+                "${capitalizeFirst(countWord)} $plural close $directionPhrase"
+            proximity == ProximityLevel.MEDIUM ->
+                "${capitalizeFirst(countWord)} $plural $directionPhrase"
+            else ->
+                "${capitalizeFirst(countWord)} $plural far $directionPhrase"
+        }
+        return "$core."
+    }
+
+    /**
+     * Combines up to 2 concise obstacle clauses into one short spoken sentence pair
+     * (e.g., "Person ahead. Chair on the left.").
+     */
+    fun formatMultiClause(clauses: List<String>): String {
+        return clauses
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .map { clause -> if (clause.endsWith(".")) clause else "$clause." }
+            .joinToString(" ")
+    }
+
+    fun pluralizeLabel(label: String): String {
+        val clean = label.trim().lowercase()
+        return when (clean) {
+            "person" -> "people"
+            "bus" -> "buses"
+            "bench" -> "benches"
+            "couch" -> "couches"
+            "toothbrush" -> "toothbrushes"
+            "mouse" -> "mice"
+            "knife" -> "knives"
+            "sandwich" -> "sandwiches"
+            "sheep", "skis", "scissors" -> clean
+            else -> if (clean.endsWith("s")) "${clean}es" else "${clean}s"
+        }
+    }
+
+    private fun spokenDirectionPhrase(position: HorizontalPosition): String = when (position) {
+        HorizontalPosition.LEFT -> "on the left"
+        HorizontalPosition.CENTER -> "ahead"
+        HorizontalPosition.RIGHT -> "on the right"
+    }
+
+    private fun capitalizeFirst(text: String): String =
+        text.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }
