@@ -2,6 +2,9 @@ package com.bibin.visioneye.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,9 +47,29 @@ class YoloV8Detector(
     override val labels: List<String>
         get() = _labels
 
-    // Cached buffers to avoid heap thrashing during inference
+    // Cached persistent buffers owned exclusively under interpreterLock to minimize GC churn
     private var cachedInputBuffer: ByteBuffer? = null
     private var cachedPixelArray: IntArray? = null
+    private var cachedOutputArray: Array<Array<FloatArray>>? = null
+    private var cachedLetterboxBitmap: Bitmap? = null
+    private var cachedLetterboxCanvas: Canvas? = null
+    private var cachedBoundsRect: RectF? = null
+    private var cachedRotationMatrix: Matrix? = null
+    private val cachedCandidates = ArrayList<CandidateBox>(128)
+    private val cachedNmsSelected = ArrayList<CandidateBox>(config.maxDetections)
+    private var hasValidOutputData: Boolean = false
+
+    // Lifetime buffer lifecycle counters
+    private var inputBufferAllocations: Long = 0L
+    private var outputBufferAllocations: Long = 0L
+    private var inputBufferReuses: Long = 0L
+    private var outputBufferReuses: Long = 0L
+    private var letterboxBitmapAllocations: Long = 0L
+    private var letterboxBitmapReuses: Long = 0L
+    private var intermediateRotationBitmapAllocations: Long = 0L
+    private var pixelScratchArrayAllocations: Long = 0L
+    private var pixelScratchArrayReuses: Long = 0L
+    private var lastBufferReallocationReason: String? = null
 
     // Shape metadata determined from loaded model
     private var outputShape: IntArray = intArrayOf(1, 84, 8400)
@@ -81,7 +104,11 @@ class YoloV8Detector(
         _isRecoveryExhausted = false
         lastRecoveryAttemptMs = 0L
         closeInterpreterLocked()
-        initializeLocked()
+        val ok = initializeLocked()
+        if (ok) {
+            lastBufferReallocationReason = "Explicit retry initialization"
+        }
+        ok
     }
 
     override fun attemptBoundedRecovery(nowMs: Long): Boolean = synchronized(interpreterLock) {
@@ -102,7 +129,9 @@ class YoloV8Detector(
         Log.w(TAG, "Attempting bounded YOLO interpreter recovery ($_recoveryAttemptCount/$MAX_AUTO_RECOVERY_ATTEMPTS)")
         closeInterpreterLocked()
         val recovered = initializeLocked()
-        if (!recovered && _recoveryAttemptCount >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+        if (recovered) {
+            lastBufferReallocationReason = "Bounded recovery #$_recoveryAttemptCount"
+        } else if (_recoveryAttemptCount >= MAX_AUTO_RECOVERY_ATTEMPTS) {
             _isRecoveryExhausted = true
         }
         recovered
@@ -163,12 +192,27 @@ class YoloV8Detector(
             outputDim2 = outputShape[2]
             isChannelsFirst = outputDim1 < outputDim2 // [1, 84, 8400] vs [1, 8400, 84]
 
-            // Pre-allocate cached input buffer
+            // Pre-allocate cached input/output tensors and scratch containers once per interpreter lifecycle
             val inputBytes = config.inputByteCount
             cachedInputBuffer = ByteBuffer.allocateDirect(inputBytes).apply {
                 order(ByteOrder.nativeOrder())
             }
+            inputBufferAllocations++
+
             cachedPixelArray = IntArray(config.inputWidth * config.inputHeight)
+            pixelScratchArrayAllocations++
+
+            cachedOutputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
+            outputBufferAllocations++
+
+            val lbBitmap = Bitmap.createBitmap(config.inputWidth, config.inputHeight, Bitmap.Config.ARGB_8888)
+            cachedLetterboxBitmap = lbBitmap
+            cachedLetterboxCanvas = Canvas(lbBitmap)
+            cachedBoundsRect = RectF()
+            cachedRotationMatrix = Matrix()
+            letterboxBitmapAllocations++
+            hasValidOutputData = false
+            lastBufferReallocationReason = "Interpreter initialized (${config.inputWidth}x${config.inputHeight})"
 
             hasLoggedFirstInference = false
             _state.value = DetectorState.Ready
@@ -182,59 +226,143 @@ class YoloV8Detector(
         }
     }
 
-    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> = synchronized(interpreterLock) {
+    override fun getBufferStats(): DetectorBufferStats = synchronized(interpreterLock) {
+        getBufferStatsLocked()
+    }
+
+    private fun getBufferStatsLocked(): DetectorBufferStats = DetectorBufferStats(
+        inputBufferAllocations = inputBufferAllocations,
+        outputBufferAllocations = outputBufferAllocations,
+        inputBufferReuses = inputBufferReuses,
+        outputBufferReuses = outputBufferReuses,
+        reusableLetterboxBitmapAllocations = letterboxBitmapAllocations,
+        letterboxBitmapReuses = letterboxBitmapReuses,
+        intermediateRotationBitmapAllocations = intermediateRotationBitmapAllocations,
+        pixelScratchArrayAllocations = pixelScratchArrayAllocations,
+        pixelScratchArrayReuses = pixelScratchArrayReuses,
+        lastBufferReallocationReason = lastBufferReallocationReason
+    )
+
+    override fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection> =
+        detectWithTelemetry(bitmap, orientationDegrees).detections
+
+    override fun detectWithTelemetry(bitmap: Bitmap, orientationDegrees: Int): DetectorInferenceTelemetry = synchronized(interpreterLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
-            return@synchronized emptyList()
+            return@synchronized DetectorInferenceTelemetry(
+                detections = emptyList(),
+                inferenceSucceeded = false,
+                bufferStats = getBufferStatsLocked()
+            )
         }
 
         // Guard invalid or unsupported input frames without poisoning the interpreter
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
             Log.w(TAG, "Received invalid/recycled bitmap (${bitmap.width}x${bitmap.height}). Skipping frame.")
-            return@synchronized emptyList()
+            return@synchronized DetectorInferenceTelemetry(
+                detections = emptyList(),
+                inferenceSucceeded = false,
+                bufferStats = getBufferStatsLocked()
+            )
         }
         if (bitmap.config == Bitmap.Config.HARDWARE) {
             Log.w(TAG, "Unsupported HARDWARE bitmap passed to YoloV8Detector. Skipping frame.")
-            return@synchronized emptyList()
+            return@synchronized DetectorInferenceTelemetry(
+                detections = emptyList(),
+                inferenceSucceeded = false,
+                bufferStats = getBufferStatsLocked()
+            )
         }
 
         val startTime = SystemClock.uptimeMillis()
-        var uprightBitmap: Bitmap? = null
         var letterboxedBitmap: Bitmap? = null
+        var reusedBoxBitmap = false
 
         return@synchronized try {
             val normalizedDegrees = ((orientationDegrees % 360) + 360) % 360
 
-            // 1. Rotate to upright orientation
-            uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, normalizedDegrees)
-
-            // 2. Letterbox to model dimensions (preserving aspect ratio and coordinate transform)
-            val (boxed, transform) = ImagePreprocessor.letterbox(
-                uprightBitmap = uprightBitmap,
+            // 1. Combined single-pass rotation + uniform scaling + letterbox directly into cached destination
+            val preprocStartNs = System.nanoTime()
+            val persistentBoxBitmap = cachedLetterboxBitmap
+            val (boxed, transform) = ImagePreprocessor.rotateAndLetterbox(
+                source = bitmap,
+                orientationDegrees = normalizedDegrees,
                 targetWidth = config.inputWidth,
-                targetHeight = config.inputHeight
+                targetHeight = config.inputHeight,
+                reusableBitmap = persistentBoxBitmap,
+                reusableCanvas = cachedLetterboxCanvas,
+                reusableMatrix = cachedRotationMatrix,
+                reusableBoundsRect = cachedBoundsRect
             )
             letterboxedBitmap = boxed
+            reusedBoxBitmap = persistentBoxBitmap != null && boxed === persistentBoxBitmap
+            if (reusedBoxBitmap) {
+                letterboxBitmapReuses++
+            } else {
+                letterboxBitmapAllocations++
+                lastBufferReallocationReason = "Letterbox bitmap recreated (${config.inputWidth}x${config.inputHeight})"
+            }
+            val preprocMs = ((System.nanoTime() - preprocStartNs).coerceAtLeast(0L)) / 1_000_000.0
 
-            // 3. Convert to Float32 ByteBuffer in NCHW planar layout
+            // 2. Convert to Float32 ByteBuffer in NCHW planar layout reusing pixel scratch and direct buffer
+            val tensorPrepStartNs = System.nanoTime()
+            val expectedInput = cachedInputBuffer
+            val requiredPixels = config.inputWidth * config.inputHeight
+            val expectedPixels = cachedPixelArray
+            val pixelArray = if (expectedPixels != null && expectedPixels.size >= requiredPixels) {
+                pixelScratchArrayReuses++
+                expectedPixels
+            } else {
+                pixelScratchArrayAllocations++
+                lastBufferReallocationReason = "Pixel scratch allocated ($requiredPixels ints)"
+                IntArray(requiredPixels).also { cachedPixelArray = it }
+            }
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
                 bitmap = boxed,
                 layout = config.inputLayout,
-                targetBuffer = cachedInputBuffer,
-                reusablePixelArray = cachedPixelArray
+                targetBuffer = expectedInput,
+                reusablePixelArray = pixelArray
             )
+            if (expectedInput != null && inputBuffer === expectedInput) {
+                inputBufferReuses++
+            } else {
+                inputBufferAllocations++
+                cachedInputBuffer = inputBuffer
+                lastBufferReallocationReason = "Input buffer allocated (${config.inputByteCount}B)"
+            }
+            val tensorPrepMs = ((System.nanoTime() - tensorPrepStartNs).coerceAtLeast(0L)) / 1_000_000.0
 
-            // 4. Allocate output array matching model dimensions
-            val outputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
+            // 3. Reuse validated output tensor container owned exclusively under interpreterLock
+            val persistentOutput = cachedOutputArray
+            val outputArray = if (persistentOutput != null &&
+                persistentOutput.size == 1 &&
+                persistentOutput[0].size == outputDim1 &&
+                (outputDim1 == 0 || persistentOutput[0][0].size == outputDim2)
+            ) {
+                outputBufferReuses++
+                persistentOutput
+            } else {
+                outputBufferAllocations++
+                lastBufferReallocationReason = "Output tensor allocated ([1, $outputDim1, $outputDim2])"
+                Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }.also {
+                    cachedOutputArray = it
+                }
+            }
 
-            // 5. Execute on-device inference
+            // Never treat prior output contents as valid until run() + decode succeed
+            hasValidOutputData = false
+
+            // 4. Execute on-device inference
+            val infStartNs = System.nanoTime()
             currentInterpreter.run(inputBuffer, outputArray)
+            val infMs = ((System.nanoTime() - infStartNs).coerceAtLeast(0L)) / 1_000_000.0
 
-            // 6. Decode output tensor into candidate detections
-            val candidates = decodeYoloOutput(outputArray[0], transform)
-
-            // 7. Non-Maximum Suppression (NMS)
-            val nmsDetections = applyNms(candidates, config.iouThreshold, config.maxDetections)
+            // 5. Decode output tensor + NMS
+            val postStartNs = System.nanoTime()
+            decodeYoloOutputIntoLocked(outputArray[0], transform, cachedCandidates)
+            hasValidOutputData = true
+            val nmsDetections = applyNmsLocked(cachedCandidates, config.iouThreshold, config.maxDetections)
+            val postMs = ((System.nanoTime() - postStartNs).coerceAtLeast(0L)) / 1_000_000.0
 
             // Successful inference resets bounded recovery counters
             _recoveryAttemptCount = 0
@@ -246,17 +374,27 @@ class YoloV8Detector(
                 Log.i(TAG, "First YOLO inference succeeded in ${elapsedMs}ms (${nmsDetections.size} objects).")
             }
 
-            nmsDetections
+            DetectorInferenceTelemetry(
+                detections = nmsDetections,
+                preprocessingMs = preprocMs,
+                tensorPreparationMs = tensorPrepMs,
+                inferenceMs = infMs,
+                postprocessingMs = postMs,
+                inferenceSucceeded = true,
+                bufferStats = getBufferStatsLocked()
+            )
         } catch (t: Throwable) {
+            hasValidOutputData = false
             Log.e(TAG, "Exception during YOLO detection: ${t.localizedMessage}", t)
             _state.value = DetectorState.InferenceError(t.localizedMessage ?: "Inference failed", t)
-            emptyList()
+            DetectorInferenceTelemetry(
+                detections = emptyList(),
+                inferenceSucceeded = false,
+                bufferStats = getBufferStatsLocked()
+            )
         } finally {
-            if (letterboxedBitmap != null && !letterboxedBitmap.isRecycled) {
+            if (!reusedBoxBitmap && letterboxedBitmap != null && !letterboxedBitmap.isRecycled) {
                 letterboxedBitmap.recycle()
-            }
-            if (uprightBitmap != null && uprightBitmap !== bitmap && !uprightBitmap.isRecycled) {
-                uprightBitmap.recycle()
             }
         }
     }
@@ -267,11 +405,12 @@ class YoloV8Detector(
         val box: BoundingBox
     )
 
-    private fun decodeYoloOutput(
+    private fun decodeYoloOutputIntoLocked(
         output: Array<FloatArray>,
-        transform: LetterboxTransform
-    ): List<CandidateBox> {
-        val candidates = mutableListOf<CandidateBox>()
+        transform: LetterboxTransform,
+        candidates: ArrayList<CandidateBox>
+    ) {
+        candidates.clear()
 
         if (isChannelsFirst) {
             // Shape: [84, 8400] -> rows are [cx, cy, w, h, class0...class79]
@@ -351,22 +490,22 @@ class YoloV8Detector(
                 }
             }
         }
-
-        return candidates
     }
 
-    private fun applyNms(
-        candidates: List<CandidateBox>,
+    private fun applyNmsLocked(
+        candidates: ArrayList<CandidateBox>,
         iouThreshold: Float,
         maxDetections: Int
     ): List<Detection> {
+        val selected = cachedNmsSelected
+        selected.clear()
         if (candidates.isEmpty()) return emptyList()
 
-        // Sort descending by confidence score
-        val sorted = candidates.sortedByDescending { it.confidence }
-        val selected = mutableListOf<CandidateBox>()
+        if (candidates.size > 1) {
+            candidates.sortWith { a, b -> b.confidence.compareTo(a.confidence) }
+        }
 
-        for (candidate in sorted) {
+        for (candidate in candidates) {
             if (selected.size >= maxDetections) break
 
             var shouldSelect = true
@@ -387,20 +526,24 @@ class YoloV8Detector(
         }
 
         val now = System.currentTimeMillis()
-        return selected.map { box ->
-            Detection(
-                classId = box.classId,
-                label = _labels.getOrElse(box.classId) { "class_${box.classId}" },
-                confidence = box.confidence,
-                boundingBox = box.box,
-                position = HorizontalPosition.fromNormalizedX(
-                    normalizedX = box.box.centerX,
-                    leftBoundary = config.positionLeftBoundary,
-                    rightBoundary = config.positionRightBoundary
-                ),
-                timestampMs = now
+        val result = ArrayList<Detection>(selected.size)
+        for (box in selected) {
+            result.add(
+                Detection(
+                    classId = box.classId,
+                    label = _labels.getOrElse(box.classId) { "class_${box.classId}" },
+                    confidence = box.confidence,
+                    boundingBox = box.box,
+                    position = HorizontalPosition.fromNormalizedX(
+                        normalizedX = box.box.centerX,
+                        leftBoundary = config.positionLeftBoundary,
+                        rightBoundary = config.positionRightBoundary
+                    ),
+                    timestampMs = now
+                )
             )
         }
+        return result
     }
 
     private fun calculateIoU(a: BoundingBox, b: BoundingBox): Float {
@@ -463,6 +606,18 @@ class YoloV8Detector(
             interpreter = null
             cachedInputBuffer = null
             cachedPixelArray = null
+            cachedOutputArray = null
+            cachedLetterboxCanvas = null
+            val reusableBitmap = cachedLetterboxBitmap
+            cachedLetterboxBitmap = null
+            if (reusableBitmap != null && !reusableBitmap.isRecycled) {
+                reusableBitmap.recycle()
+            }
+            cachedBoundsRect = null
+            cachedRotationMatrix = null
+            cachedCandidates.clear()
+            cachedNmsSelected.clear()
+            hasValidOutputData = false
         }
     }
 

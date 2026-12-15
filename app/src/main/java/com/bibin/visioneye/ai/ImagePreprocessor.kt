@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Coordinate mapping metadata preserving letterbox scale and padding transformations.
@@ -70,6 +72,164 @@ data class LetterboxTransform(
 object ImagePreprocessor {
 
     /**
+     * Exact precomputed [0..255] -> [0.0f..1.0f] lookup table matching `channel / 255.0f`.
+     * Eliminates per-pixel integer-to-float conversion and division without altering IEEE-754 output.
+     */
+    internal val BYTE_TO_NORM_FLOAT: FloatArray = FloatArray(256) { it / 255.0f }
+
+    /**
+     * Pure-Kotlin geometry calculation computing upright source dimensions after [orientationDegrees]
+     * and the aspect-ratio-preserving [LetterboxTransform] into [targetWidth] x [targetHeight].
+     */
+    fun computeRotateAndLetterboxTransform(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        orientationDegrees: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ): LetterboxTransform {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+            return LetterboxTransform(
+                scale = 0f,
+                padX = 0f,
+                padY = 0f,
+                originalWidth = 0,
+                originalHeight = 0,
+                targetWidth = targetWidth.coerceAtLeast(0),
+                targetHeight = targetHeight.coerceAtLeast(0)
+            )
+        }
+        val normalizedDegrees = ((orientationDegrees % 360) + 360) % 360
+        val swapsAxes = normalizedDegrees == 90 || normalizedDegrees == 270
+        val uprightWidth = if (swapsAxes) sourceHeight else sourceWidth
+        val uprightHeight = if (swapsAxes) sourceWidth else sourceHeight
+
+        val scale = min(targetWidth / uprightWidth.toFloat(), targetHeight / uprightHeight.toFloat())
+        val scaledW = uprightWidth * scale
+        val scaledH = uprightHeight * scale
+        val padX = (targetWidth - scaledW) / 2f
+        val padY = (targetHeight - scaledH) / 2f
+
+        return LetterboxTransform(
+            scale = scale,
+            padX = padX,
+            padY = padY,
+            originalWidth = uprightWidth,
+            originalHeight = uprightHeight,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight
+        )
+    }
+
+    /**
+     * Single-pass sensor rotation + aspect-ratio scaling + letterbox padding directly into a
+     * reusable [targetWidth] x [targetHeight] ARGB_8888 bitmap, eliminating intermediate rotated
+     * full-resolution Bitmap allocations.
+     *
+     * Never recycles [source]. Always clears all destination pixels with neutral gray (114, 114, 114)
+     * before drawing so prior frame content of different dimensions or rotation cannot survive.
+     */
+    fun rotateAndLetterbox(
+        source: Bitmap,
+        orientationDegrees: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        reusableBitmap: Bitmap? = null,
+        reusableCanvas: Canvas? = null,
+        reusableMatrix: Matrix? = null,
+        reusableBoundsRect: RectF? = null,
+        reusablePaint: Paint? = null
+    ): Pair<Bitmap, LetterboxTransform> {
+        val srcW = source.width
+        val srcH = source.height
+        val normalizedDegrees = ((orientationDegrees % 360) + 360) % 360
+
+        val matrix = (reusableMatrix ?: Matrix()).apply { reset() }
+        val transform: LetterboxTransform
+
+        if (normalizedDegrees == 0 || normalizedDegrees == 90 ||
+            normalizedDegrees == 180 || normalizedDegrees == 270
+        ) {
+            transform = computeRotateAndLetterboxTransform(
+                sourceWidth = srcW,
+                sourceHeight = srcH,
+                orientationDegrees = normalizedDegrees,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight
+            )
+            when (normalizedDegrees) {
+                90 -> {
+                    matrix.postRotate(90f)
+                    matrix.postTranslate(srcH.toFloat(), 0f)
+                }
+                180 -> {
+                    matrix.postRotate(180f)
+                    matrix.postTranslate(srcW.toFloat(), srcH.toFloat())
+                }
+                270 -> {
+                    matrix.postRotate(270f)
+                    matrix.postTranslate(0f, srcW.toFloat())
+                }
+            }
+        } else {
+            matrix.postRotate(normalizedDegrees.toFloat())
+            val bounds = (reusableBoundsRect ?: RectF()).apply {
+                set(0f, 0f, srcW.toFloat(), srcH.toFloat())
+            }
+            matrix.mapRect(bounds)
+            val uprightW = bounds.width().roundToInt().coerceAtLeast(1)
+            val uprightH = bounds.height().roundToInt().coerceAtLeast(1)
+            matrix.postTranslate(-bounds.left, -bounds.top)
+            transform = computeRotateAndLetterboxTransform(
+                sourceWidth = uprightW,
+                sourceHeight = uprightH,
+                orientationDegrees = 0,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight
+            )
+        }
+
+        matrix.postScale(transform.scale, transform.scale)
+        matrix.postTranslate(transform.padX, transform.padY)
+
+        val (outputBitmap, canvas) = resolveLetterboxDestination(
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            reusableBitmap = reusableBitmap,
+            reusableCanvas = reusableCanvas
+        )
+        canvas.drawColor(Color.rgb(114, 114, 114))
+        canvas.drawBitmap(source, matrix, reusablePaint)
+        return Pair(outputBitmap, transform)
+    }
+
+    private fun resolveLetterboxDestination(
+        targetWidth: Int,
+        targetHeight: Int,
+        reusableBitmap: Bitmap?,
+        reusableCanvas: Canvas?
+    ): Pair<Bitmap, Canvas> {
+        val canReuseBitmap = reusableBitmap != null &&
+            !reusableBitmap.isRecycled &&
+            reusableBitmap.isMutable &&
+            reusableBitmap.width == targetWidth &&
+            reusableBitmap.height == targetHeight &&
+            reusableBitmap.config == Bitmap.Config.ARGB_8888
+
+        val outputBitmap = if (canReuseBitmap) {
+            reusableBitmap
+        } else {
+            Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        }
+        val canvas = if (canReuseBitmap && reusableCanvas != null) {
+            reusableCanvas
+        } else {
+            Canvas(outputBitmap)
+        }
+        return Pair(outputBitmap, canvas)
+    }
+
+    /**
      * Rotates [source] by the camera sensor's [orientationDegrees].
      *
      * Rotation Handling:
@@ -78,9 +238,16 @@ object ImagePreprocessor {
      * before letterboxing so that YOLO inference and bounding boxes align upright with
      * the physical phone screen and user viewpoint.
      */
-    fun rotateBitmap(source: Bitmap, orientationDegrees: Int): Bitmap {
+    fun rotateBitmap(
+        source: Bitmap,
+        orientationDegrees: Int,
+        reusableMatrix: Matrix? = null
+    ): Bitmap {
         if (orientationDegrees == 0) return source
-        val matrix = Matrix().apply { postRotate(orientationDegrees.toFloat()) }
+        val matrix = (reusableMatrix ?: Matrix()).apply {
+            reset()
+            postRotate(orientationDegrees.toFloat())
+        }
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
@@ -88,41 +255,43 @@ object ImagePreprocessor {
      * Scales and letterboxes [uprightBitmap] to [targetWidth] x [targetHeight]
      * preserving aspect ratio and padding empty borders with neutral gray (RGB 114, 114, 114).
      *
+     * Optionally reuses [reusableBitmap], [reusableCanvas], and [reusableDestRect] when serialized
+     * by caller to avoid per-frame Bitmap/Canvas heap churn.
+     *
      * @return Pair containing the letterboxed ARGB_8888 bitmap and the [LetterboxTransform]
      *         needed to unmap output coordinates.
      */
     fun letterbox(
         uprightBitmap: Bitmap,
         targetWidth: Int,
-        targetHeight: Int
+        targetHeight: Int,
+        reusableBitmap: Bitmap? = null,
+        reusableCanvas: Canvas? = null,
+        reusableDestRect: RectF? = null
     ): Pair<Bitmap, LetterboxTransform> {
-        val origW = uprightBitmap.width.toFloat()
-        val origH = uprightBitmap.height.toFloat()
-
-        val scale = min(targetWidth / origW, targetHeight / origH)
-        val scaledW = origW * scale
-        val scaledH = origH * scale
-
-        val padX = (targetWidth - scaledW) / 2f
-        val padY = (targetHeight - scaledH) / 2f
-
-        val outputBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(outputBitmap)
-        // Neutral gray fill standard for YOLO letterbox preprocessing
-        canvas.drawColor(Color.rgb(114, 114, 114))
-
-        val destRect = RectF(padX, padY, padX + scaledW, padY + scaledH)
-        canvas.drawBitmap(uprightBitmap, null, destRect, null)
-
-        val transform = LetterboxTransform(
-            scale = scale,
-            padX = padX,
-            padY = padY,
-            originalWidth = uprightBitmap.width,
-            originalHeight = uprightBitmap.height,
+        val transform = computeRotateAndLetterboxTransform(
+            sourceWidth = uprightBitmap.width,
+            sourceHeight = uprightBitmap.height,
+            orientationDegrees = 0,
             targetWidth = targetWidth,
             targetHeight = targetHeight
         )
+        val scaledW = uprightBitmap.width * transform.scale
+        val scaledH = uprightBitmap.height * transform.scale
+
+        val (outputBitmap, canvas) = resolveLetterboxDestination(
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            reusableBitmap = reusableBitmap,
+            reusableCanvas = reusableCanvas
+        )
+        // Neutral gray fill overwrites all border/stale pixels before drawing scaled frame
+        canvas.drawColor(Color.rgb(114, 114, 114))
+
+        val destRect = (reusableDestRect ?: RectF()).apply {
+            set(transform.padX, transform.padY, transform.padX + scaledW, transform.padY + scaledH)
+        }
+        canvas.drawBitmap(uprightBitmap, null, destRect, null)
 
         return Pair(outputBitmap, transform)
     }
@@ -160,51 +329,42 @@ object ImagePreprocessor {
         val requiredBytes = 1 * 3 * totalPixels * 4 // [1, 3, H, W] * 4 bytes per float
 
         val buffer = if (targetBuffer != null && targetBuffer.capacity() >= requiredBytes) {
-            targetBuffer.apply { rewind() }
+            targetBuffer.apply { clear() }
         } else {
             ByteBuffer.allocateDirect(requiredBytes).apply { order(ByteOrder.nativeOrder()) }
         }
 
+        val lut = BYTE_TO_NORM_FLOAT
         when (layout) {
             TensorLayout.NCHW -> {
                 // Planar memory layout: All R values, then all G values, then all B values
                 // Channel 0: Red
                 for (p in 0 until totalPixels) {
-                    val pixel = pixels[p]
-                    val r = ((pixel shr 16) and 0xFF) / 255.0f
-                    buffer.putFloat(r)
+                    buffer.putFloat(lut[(pixels[p] shr 16) and 0xFF])
                 }
 
                 // Channel 1: Green
                 for (p in 0 until totalPixels) {
-                    val pixel = pixels[p]
-                    val g = ((pixel shr 8) and 0xFF) / 255.0f
-                    buffer.putFloat(g)
+                    buffer.putFloat(lut[(pixels[p] shr 8) and 0xFF])
                 }
 
                 // Channel 2: Blue
                 for (p in 0 until totalPixels) {
-                    val pixel = pixels[p]
-                    val b = (pixel and 0xFF) / 255.0f
-                    buffer.putFloat(b)
+                    buffer.putFloat(lut[pixels[p] and 0xFF])
                 }
             }
             TensorLayout.NHWC -> {
                 // Interleaved memory layout: R, G, B, R, G, B...
                 for (p in 0 until totalPixels) {
                     val pixel = pixels[p]
-                    val r = ((pixel shr 16) and 0xFF) / 255.0f
-                    val g = ((pixel shr 8) and 0xFF) / 255.0f
-                    val b = (pixel and 0xFF) / 255.0f
-
-                    buffer.putFloat(r)
-                    buffer.putFloat(g)
-                    buffer.putFloat(b)
+                    buffer.putFloat(lut[(pixel shr 16) and 0xFF])
+                    buffer.putFloat(lut[(pixel shr 8) and 0xFF])
+                    buffer.putFloat(lut[pixel and 0xFF])
                 }
             }
         }
 
-        buffer.rewind()
+        buffer.flip()
         return buffer
     }
 

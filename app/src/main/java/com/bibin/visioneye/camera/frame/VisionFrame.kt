@@ -98,10 +98,33 @@ interface VisionFrame : AutoCloseable {
     fun toBitmap(): Bitmap
 
     /**
+     * Converts this frame to an ARGB_8888 [Bitmap] alongside ownership metadata indicating whether
+     * a reusable destination buffer was populated in place.
+     *
+     * @throws IllegalStateException if [isReleased] is true.
+     */
+    fun toBitmapResult(): FrameBitmapResult = FrameBitmapResult(
+        bitmap = toBitmap(),
+        reusedDestination = false
+    )
+
+    /**
      * Idempotently releases this frame and any underlying camera buffer owned by this instance.
      */
     override fun close()
 }
+
+/**
+ * Result of converting a [VisionFrame] into an ARGB_8888 [Bitmap].
+ *
+ * @property bitmap Decoded frame bitmap.
+ * @property reusedDestination True only when an existing caller-owned destination [Bitmap]
+ *           was safely reused in place; false when a fresh [Bitmap] was allocated.
+ */
+data class FrameBitmapResult(
+    val bitmap: Bitmap,
+    val reusedDestination: Boolean = false
+)
 
 /**
  * Source-independent analyzer consuming [VisionFrame] instances on a background analysis executor.

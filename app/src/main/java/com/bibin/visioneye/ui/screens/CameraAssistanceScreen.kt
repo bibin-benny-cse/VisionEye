@@ -173,7 +173,17 @@ fun CameraAssistanceScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isForegroundStarted = true
+                Lifecycle.Event.ON_START -> isForegroundStarted = true
+                Lifecycle.Event.ON_RESUME -> {
+                    isForegroundStarted = true
+                    val grantedNow = cameraController.checkCameraPermission()
+                    if (grantedNow != hasCameraPermission) {
+                        hasCameraPermission = grantedNow
+                        if (!grantedNow) {
+                            cameraController.unbindCamera()
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isForegroundStarted = false
                 else -> Unit
             }

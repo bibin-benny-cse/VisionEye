@@ -164,6 +164,27 @@ interface ObjectDetector : AutoCloseable {
     fun detect(bitmap: Bitmap, orientationDegrees: Int): List<Detection>
 
     /**
+     * Executes object detection and returns monotonic stage timings plus buffer lifecycle counters.
+     */
+    fun detectWithTelemetry(bitmap: Bitmap, orientationDegrees: Int): DetectorInferenceTelemetry {
+        val startNs = System.nanoTime()
+        val dets = detect(bitmap, orientationDegrees)
+        val totalMs = ((System.nanoTime() - startNs).coerceAtLeast(0L)) / 1_000_000.0
+        val succeeded = state.value is DetectorState.Ready
+        return DetectorInferenceTelemetry(
+            detections = dets,
+            inferenceMs = totalMs,
+            inferenceSucceeded = succeeded,
+            bufferStats = getBufferStats()
+        )
+    }
+
+    /**
+     * Returns buffer allocation and reuse counters for diagnostic observability.
+     */
+    fun getBufferStats(): DetectorBufferStats = DetectorBufferStats()
+
+    /**
      * Releases native interpreter memory and execution delegates.
      */
     override fun close()

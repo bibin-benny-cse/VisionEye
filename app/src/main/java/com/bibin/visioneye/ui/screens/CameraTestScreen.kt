@@ -1164,6 +1164,48 @@ private fun DiagnosticMetricsSection(
                         "Visibility",
                         "${vis.status.displayLabel} (luma=${vis.meanLuma?.let { String.format(Locale.US, "%.1f", it) } ?: "-"}, std=${vis.lumaStdDev?.let { String.format(Locale.US, "%.1f", it) } ?: "-"}, warn=${vis.warningActive})"
                     )
+                    val perf = yoloState.performanceDiagnostics
+                    val buf = perf.bufferStats
+                    if (perf.sampleCount == 0 && perf.failedInferenceCount == 0L) {
+                        MetricLine("Performance", "Collecting samples... (window=${perf.windowCapacity})")
+                    } else {
+                        MetricLine(
+                            "Performance (conv/pre/ten/inf/post/tot)",
+                            "${String.format(Locale.US, "%.1f", perf.lastFrameConversionMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.lastPreprocessingMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.lastTensorPreparationMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.lastInferenceMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.lastPostprocessingMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.lastTotalAnalysisMs)} ms"
+                        )
+                        MetricLine(
+                            "Source frame & rotation",
+                            "${perf.lastSourceWidth}x${perf.lastSourceHeight} @ ${perf.lastFrameRotationDegrees}°"
+                        )
+                        MetricLine(
+                            "Latency (avg/med/p95 inf)",
+                            "${String.format(Locale.US, "%.1f", perf.avgInferenceMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.medianInferenceMs)} / " +
+                                "${String.format(Locale.US, "%.1f", perf.p95InferenceMs)} ms (n=${perf.sampleCount})"
+                        )
+                        MetricLine(
+                            "Rate & frame age",
+                            "${String.format(Locale.US, "%.1f", perf.successfulInferenceFps)} inf FPS | " +
+                                "age=${perf.lastFrameAgeMs?.let { "$it ms" } ?: "-"} (${perf.lastFrameAgeSourceLabel})"
+                        )
+                        MetricLine(
+                            "Buffers (alloc / reuse)",
+                            "src=${perf.sourceConversionBitmapAllocations}/${perf.sourceConversionBitmapReuses}, " +
+                                "rotAlloc=${buf.intermediateRotationBitmapAllocations}, " +
+                                "bmp=${buf.reusableLetterboxBitmapAllocations}/${buf.letterboxBitmapReuses}, " +
+                                "pix=${buf.pixelScratchArrayAllocations}/${buf.pixelScratchArrayReuses}, " +
+                                "in=${buf.inputBufferAllocations}/${buf.inputBufferReuses}, " +
+                                "out=${buf.outputBufferAllocations}/${buf.outputBufferReuses}"
+                        )
+                        if (buf.lastBufferReallocationReason != null) {
+                            MetricLine("Last buffer alloc reason", buf.lastBufferReallocationReason)
+                        }
+                    }
                 }
 
                 MetricLine(

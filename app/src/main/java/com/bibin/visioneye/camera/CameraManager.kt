@@ -94,7 +94,8 @@ class CameraManager(
     val yoloAnalyzer = YoloFrameAnalyzer(
         detector = objectDetector,
         speechController = speechController,
-        initializeEagerly = false
+        initializeEagerly = false,
+        diagnosticsProvider = { frameDispatcher.diagnostics.value }
     )
     override val yoloState: StateFlow<YoloDebugState> = yoloAnalyzer.yoloState
 
@@ -1359,6 +1360,42 @@ class CameraManager(
                     "sysHaptic=${acc.systemHapticAvailable} lastHaptic=${acc.latestHapticEvent?.name ?: "None"} " +
                     "accErr=${acc.accessibilityErrorState ?: "None"}"
             )
+            val perf = yolo.performanceDiagnostics
+            val buf = perf.bufferStats
+            if (perf.sampleCount == 0 && perf.failedInferenceCount == 0L) {
+                appendLine(
+                    "  performance: Collecting samples... " +
+                        "(alloc in=${buf.inputBufferAllocations} out=${buf.outputBufferAllocations} bmp=${buf.reusableLetterboxBitmapAllocations}, " +
+                        "reuse in=${buf.inputBufferReuses} out=${buf.outputBufferReuses} bmp=${buf.letterboxBitmapReuses})"
+                )
+            } else {
+                fun fmt2(v: Double) = String.format(Locale.US, "%.2f", v)
+                fun fmt1(v: Double) = String.format(Locale.US, "%.1f", v)
+                appendLine(
+                    "  performance: samples=${perf.sampleCount}/${perf.windowCapacity} " +
+                        "conv=${fmt2(perf.lastFrameConversionMs)}ms preproc=${fmt2(perf.lastPreprocessingMs)}ms " +
+                        "tensor=${fmt2(perf.lastTensorPreparationMs)}ms inf=${fmt2(perf.lastInferenceMs)}ms " +
+                        "post=${fmt2(perf.lastPostprocessingMs)}ms track=${fmt2(perf.lastTrackingAndSpatialMs)}ms " +
+                        "rank=${fmt2(perf.lastRelevanceAndRankingMs)}ms total=${fmt2(perf.lastTotalAnalysisMs)}ms"
+                )
+                appendLine(
+                    "  perfStats: avgTotal=${fmt2(perf.avgAnalysisMs)}ms maxTotal=${fmt2(perf.maxObservedAnalysisMs)}ms " +
+                        "avgInf=${fmt2(perf.avgInferenceMs)}ms medInf=${fmt2(perf.medianInferenceMs)}ms p95Inf=${fmt2(perf.p95InferenceMs)}ms " +
+                        "frameAge=${perf.lastFrameAgeMs?.toString() ?: "Unavailable"}ms" +
+                        "(avg=${fmt1(perf.avgFrameAgeMs)} p95=${fmt1(perf.p95FrameAgeMs)}, ${perf.lastFrameAgeSourceLabel})"
+                )
+                appendLine(
+                    "  perfRatesAndBuffers: camFps=${fmt1(perf.cameraArrivalFps)} analyzedFps=${fmt1(perf.analyzedFps)} " +
+                        "succInfFps=${fmt1(perf.successfulInferenceFps)} analyzed=${perf.analyzedFrameCount} " +
+                        "succ=${perf.successfulInferenceCount} fail=${perf.failedInferenceCount} drop=${perf.schedulerDroppedFrameCount} " +
+                        "src=${perf.lastSourceWidth}x${perf.lastSourceHeight}@${perf.lastFrameRotationDegrees}deg " +
+                        "srcBmp(alloc=${perf.sourceConversionBitmapAllocations},reuse=${perf.sourceConversionBitmapReuses}) " +
+                        "rotBmpAlloc=${buf.intermediateRotationBitmapAllocations} " +
+                        "alloc(in=${buf.inputBufferAllocations},out=${buf.outputBufferAllocations},bmp=${buf.reusableLetterboxBitmapAllocations},pix=${buf.pixelScratchArrayAllocations}) " +
+                        "reuse(in=${buf.inputBufferReuses},out=${buf.outputBufferReuses},bmp=${buf.letterboxBitmapReuses},pix=${buf.pixelScratchArrayReuses}) " +
+                        "bufReason=${buf.lastBufferReallocationReason ?: "None"}"
+                )
+            }
             if (tr.spatialAssessments.isNotEmpty()) {
                 tr.spatialAssessments.forEach { sa ->
                     appendLine(

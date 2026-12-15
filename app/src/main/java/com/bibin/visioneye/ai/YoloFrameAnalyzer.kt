@@ -2,6 +2,7 @@ package com.bibin.visioneye.ai
 
 import android.os.SystemClock
 import android.util.Log
+import com.bibin.visioneye.camera.FrameAnalysisDiagnostics
 import com.bibin.visioneye.camera.frame.VisionFrame
 import com.bibin.visioneye.camera.frame.VisionFrameAnalyzer
 import com.bibin.visioneye.core.mode.VisionMode
@@ -67,7 +68,8 @@ data class YoloDebugState(
     val trackingDiagnostics: TrackingDiagnostics = TrackingDiagnostics(),
     val spatialConfig: SpatialConfigSnapshot = SpatialConfigSnapshot(),
     val announcementDiagnostics: SpeechArbitratorState = SpeechArbitratorState(),
-    val visibilityDiagnostics: VisibilityDiagnostics = VisibilityDiagnostics()
+    val visibilityDiagnostics: VisibilityDiagnostics = VisibilityDiagnostics(),
+    val performanceDiagnostics: PerformanceDiagnosticsSnapshot = PerformanceDiagnosticsSnapshot()
 ) {
     /** Always derived dynamically so `.copy(relevantObstacles = ...)` can never leave primaryAlert stale. */
     val primaryAlert: AlertCandidate?
@@ -105,11 +107,14 @@ class YoloFrameAnalyzer(
         )
     },
     initializeEagerly: Boolean = true,
-    val visibilityAssessor: VisibilityAssessor = VisibilityAssessor()
+    val visibilityAssessor: VisibilityAssessor = VisibilityAssessor(),
+    private val diagnosticsProvider: (() -> FrameAnalysisDiagnostics)? = null
 ) : VisionFrameAnalyzer {
 
     private val _yoloState = MutableStateFlow(YoloDebugState())
     val yoloState: StateFlow<YoloDebugState> = _yoloState.asStateFlow()
+
+    val performanceTracker = RollingPerformanceTracker()
 
     private val activeSessionGeneration = AtomicLong(0L)
     private val initInFlight = AtomicBoolean(false)
@@ -153,6 +158,7 @@ class YoloFrameAnalyzer(
         hasAnnouncedFrameStallForSession = false
         decisionEngine.resetTracking("Session started")
         visibilityAssessor.reset()
+        performanceTracker.reset()
         speechEventArbitrator?.clear(stopActiveSpeech = false)
         speechEventArbitrator?.beginSession(
             sessionId = speechController?.currentSessionId(VisionMode.NAVIGATE),
@@ -339,7 +345,11 @@ class YoloFrameAnalyzer(
                         currentInferenceError = postRecoveryState.diagnosticDetails,
                         recoveryAttemptCount = detector.recoveryAttemptCount,
                         isRecoveryExhausted = detector.isRecoveryExhausted,
-                        lastValidFrameTimestampMs = nowUptime
+                        lastValidFrameTimestampMs = nowUptime,
+                        spatialConfig = currentSpatialConfigSnapshot(),
+                        performanceDiagnostics = _yoloState.value.performanceDiagnostics.copy(
+                            bufferStats = detector.getBufferStats()
+                        )
                     )
                     if (detector.isRecoveryExhausted && !hasAnnouncedInferenceFailureForSession) {
                         hasAnnouncedInferenceFailureForSession = true
@@ -372,12 +382,18 @@ class YoloFrameAnalyzer(
 
         hasAnnouncedFrameStallForSession = false
         val startTime = SystemClock.uptimeMillis()
+        val analysisStartNs = System.nanoTime()
         var frameBitmap: android.graphics.Bitmap? = null
+        var reusedSourceBitmap = false
+        var conversionOutcome: Boolean? = null
+        val sourceWidth = frame.width
+        val sourceHeight = frame.height
+        val rotationDegrees = frame.rotationDegrees
         try {
-            val rotationDegrees = frame.rotationDegrees
             val visibilityEval = visibilityAssessor.assessFrame(frame, nowUptime)
-            frameBitmap = try {
-                frame.toBitmap()
+            val conversionStartNs = System.nanoTime()
+            val conversionResult = try {
+                frame.toBitmapResult()
             } catch (t: Throwable) {
                 Log.w(TAG, "Unable to decode camera frame to Bitmap: ${t.localizedMessage}")
                 _yoloState.value = _yoloState.value.copy(
@@ -388,8 +404,13 @@ class YoloFrameAnalyzer(
                 )
                 return
             }
+            frameBitmap = conversionResult.bitmap
+            reusedSourceBitmap = conversionResult.reusedDestination
+            conversionOutcome = conversionResult.reusedDestination
+            val frameConversionMs = (System.nanoTime() - conversionStartNs).coerceAtLeast(0L) / 1_000_000.0
 
-            val detections = detector.detect(frameBitmap, rotationDegrees)
+            val telemetry = detector.detectWithTelemetry(frameBitmap, rotationDegrees)
+            val detections = telemetry.detections
             val elapsedMs = SystemClock.uptimeMillis() - startTime
 
             if (!isSessionActive || activeSessionGeneration.get() != sessionGen) {
@@ -397,7 +418,33 @@ class YoloFrameAnalyzer(
             }
 
             val currentDetectorState = detector.state.value
-            if (currentDetectorState is DetectorState.InferenceError) {
+            if (currentDetectorState is DetectorState.InferenceError || !telemetry.inferenceSucceeded) {
+                val totalFailedAnalysisMs = (System.nanoTime() - analysisStartNs).coerceAtLeast(0L) / 1_000_000.0
+                val frameDiag = diagnosticsProvider?.invoke()
+                val sensorAgeMs = computeReliableSensorAgeMs(frame.timestampNs) ?: frameDiag?.frameAgeMs
+                val perfSnapshot = performanceTracker.recordFrame(
+                    admissionUptimeMs = nowUptime,
+                    frameConversionMs = frameConversionMs,
+                    preprocessingMs = telemetry.preprocessingMs,
+                    tensorPreparationMs = telemetry.tensorPreparationMs,
+                    inferenceMs = telemetry.inferenceMs,
+                    postprocessingMs = telemetry.postprocessingMs,
+                    trackingAndSpatialMs = 0.0,
+                    relevanceAndRankingMs = 0.0,
+                    totalAnalysisMs = totalFailedAnalysisMs,
+                    frameAgeAtPublishMs = sensorAgeMs?.let { it + totalFailedAnalysisMs.toLong() }
+                        ?: totalFailedAnalysisMs.toLong(),
+                    frameAgeSourceLabel = if (sensorAgeMs != null) "Sensor+Pipeline" else "PipelineOnly",
+                    inferenceSucceeded = false,
+                    cameraArrivalFps = frameDiag?.receivedFps ?: 0.0,
+                    analyzedFps = frameDiag?.processedInferenceFps ?: 0.0,
+                    schedulerDroppedCount = frameDiag?.droppedOrSkippedFrameCount ?: 0L,
+                    bufferStats = telemetry.bufferStats,
+                    sourceWidth = sourceWidth,
+                    sourceHeight = sourceHeight,
+                    frameRotationDegrees = rotationDegrees,
+                    sourceConversionReused = conversionOutcome
+                )
                 clearActiveObstacleState()
                 _yoloState.value = YoloDebugState(
                     isReady = false,
@@ -409,7 +456,8 @@ class YoloFrameAnalyzer(
                     currentInferenceError = currentDetectorState.diagnosticDetails,
                     recoveryAttemptCount = detector.recoveryAttemptCount,
                     isRecoveryExhausted = detector.isRecoveryExhausted,
-                    visibilityDiagnostics = visibilityEval.diagnostics
+                    visibilityDiagnostics = visibilityEval.diagnostics,
+                    performanceDiagnostics = perfSnapshot
                 )
                 return
             }
@@ -472,11 +520,15 @@ class YoloFrameAnalyzer(
                 } else {
                     emptyList()
                 }
-                speechEventArbitrator.submitObstacleBatch(
-                    alerts = alertsToSubmit,
-                    activeTrackIds = activeTrackIds,
-                    sessionGeneration = sessionGen
-                )
+                if (alertsToSubmit.isEmpty()) {
+                    speechEventArbitrator.onFrameHeartbeat(activeTrackIds)
+                } else {
+                    speechEventArbitrator.submitObstacleBatch(
+                        alerts = alertsToSubmit,
+                        activeTrackIds = activeTrackIds,
+                        sessionGeneration = sessionGen
+                    )
+                }
             } else {
                 decisionResult.newAlertEvent?.let { newAlert ->
                     speechController?.submit(
@@ -510,6 +562,41 @@ class YoloFrameAnalyzer(
                 detections
             }
 
+            val totalAnalysisMs = (System.nanoTime() - analysisStartNs).coerceAtLeast(0L) / 1_000_000.0
+            val trackingAndSpatialMs = decisionResult.trackingDiagnostics.associationDurationUs / 1_000.0
+            val relevanceAndRankingMs = decisionResult.trackingDiagnostics.relevanceRankingDurationUs / 1_000.0
+            val frameDiag = diagnosticsProvider?.invoke()
+            val sensorAgeAtAdmissionMs = computeReliableSensorAgeMs(frame.timestampNs) ?: frameDiag?.frameAgeMs
+            val frameAgeAtPublishMs = sensorAgeAtAdmissionMs?.let { it + totalAnalysisMs.toLong() }
+                ?: totalAnalysisMs.toLong()
+            val frameAgeSourceLabel = if (sensorAgeAtAdmissionMs != null) {
+                "Sensor+Pipeline"
+            } else {
+                "PipelineOnly"
+            }
+            val perfSnapshot = performanceTracker.recordFrame(
+                admissionUptimeMs = nowUptime,
+                frameConversionMs = frameConversionMs,
+                preprocessingMs = telemetry.preprocessingMs,
+                tensorPreparationMs = telemetry.tensorPreparationMs,
+                inferenceMs = telemetry.inferenceMs,
+                postprocessingMs = telemetry.postprocessingMs,
+                trackingAndSpatialMs = trackingAndSpatialMs,
+                relevanceAndRankingMs = relevanceAndRankingMs,
+                totalAnalysisMs = totalAnalysisMs,
+                frameAgeAtPublishMs = frameAgeAtPublishMs,
+                frameAgeSourceLabel = frameAgeSourceLabel,
+                inferenceSucceeded = true,
+                cameraArrivalFps = frameDiag?.receivedFps ?: 0.0,
+                analyzedFps = frameDiag?.processedInferenceFps ?: 0.0,
+                schedulerDroppedCount = frameDiag?.droppedOrSkippedFrameCount ?: 0L,
+                bufferStats = telemetry.bufferStats,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                frameRotationDegrees = rotationDegrees,
+                sourceConversionReused = conversionOutcome
+            )
+
             _yoloState.value = YoloDebugState(
                 isReady = true,
                 statusCode = DetectorStatusCode.MODEL_READY,
@@ -537,10 +624,35 @@ class YoloFrameAnalyzer(
                 trackingDiagnostics = decisionResult.trackingDiagnostics,
                 spatialConfig = currentSpatialConfigSnapshot(),
                 announcementDiagnostics = arbState,
-                visibilityDiagnostics = visibilityEval.diagnostics
+                visibilityDiagnostics = visibilityEval.diagnostics,
+                performanceDiagnostics = perfSnapshot
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Error executing YOLO frame analysis", t)
+            val totalFailedAnalysisMs = (System.nanoTime() - analysisStartNs).coerceAtLeast(0L) / 1_000_000.0
+            val frameDiag = diagnosticsProvider?.invoke()
+            val perfSnapshot = performanceTracker.recordFrame(
+                admissionUptimeMs = nowUptime,
+                frameConversionMs = 0.0,
+                preprocessingMs = 0.0,
+                tensorPreparationMs = 0.0,
+                inferenceMs = 0.0,
+                postprocessingMs = 0.0,
+                trackingAndSpatialMs = 0.0,
+                relevanceAndRankingMs = 0.0,
+                totalAnalysisMs = totalFailedAnalysisMs,
+                frameAgeAtPublishMs = totalFailedAnalysisMs.toLong(),
+                frameAgeSourceLabel = "PipelineOnly",
+                inferenceSucceeded = false,
+                cameraArrivalFps = frameDiag?.receivedFps ?: 0.0,
+                analyzedFps = frameDiag?.processedInferenceFps ?: 0.0,
+                schedulerDroppedCount = frameDiag?.droppedOrSkippedFrameCount ?: 0L,
+                bufferStats = detector.getBufferStats(),
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                frameRotationDegrees = rotationDegrees,
+                sourceConversionReused = conversionOutcome
+            )
             clearActiveObstacleState("Analysis exception")
             _yoloState.value = YoloDebugState(
                 isReady = false,
@@ -556,10 +668,11 @@ class YoloFrameAnalyzer(
                     leftZoneBoundary = decisionEngine.config.leftZoneBoundary,
                     rightZoneBoundary = decisionEngine.config.rightZoneBoundary
                 ),
-                spatialConfig = currentSpatialConfigSnapshot()
+                spatialConfig = currentSpatialConfigSnapshot(),
+                performanceDiagnostics = perfSnapshot
             )
         } finally {
-            if (frameBitmap != null && !frameBitmap.isRecycled) {
+            if (!reusedSourceBitmap && frameBitmap != null && !frameBitmap.isRecycled) {
                 frameBitmap.recycle()
             }
         }
@@ -720,6 +833,7 @@ class YoloFrameAnalyzer(
         hasAnnouncedInferenceFailureForSession = false
         hasAnnouncedFrameStallForSession = false
         clearActiveObstacleState(reason)
+        performanceTracker.reset()
         val state = detector.state.value
         val initError = if (isDeterministicFailureState(state)) state.diagnosticDetails else null
         val infError = if (state is DetectorState.InferenceError) state.diagnosticDetails else null
@@ -743,7 +857,10 @@ class YoloFrameAnalyzer(
                 rightZoneBoundary = decisionEngine.config.rightZoneBoundary
             ),
             spatialConfig = currentSpatialConfigSnapshot(),
-            announcementDiagnostics = arbState
+            announcementDiagnostics = arbState,
+            performanceDiagnostics = PerformanceDiagnosticsSnapshot(
+                bufferStats = detector.getBufferStats()
+            )
         )
     }
 
@@ -754,6 +871,16 @@ class YoloFrameAnalyzer(
             SystemClock.uptimeMillis()
         } catch (_: Throwable) {
             System.currentTimeMillis()
+        }
+
+        private fun computeReliableSensorAgeMs(frameTimestampNs: Long): Long? {
+            if (frameTimestampNs <= 0L) return null
+            return try {
+                val ageMs = (SystemClock.elapsedRealtimeNanos() - frameTimestampNs) / 1_000_000L
+                if (ageMs in 0L..10_000L) ageMs else null
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 }

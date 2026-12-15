@@ -68,6 +68,7 @@ data class TrackingDiagnostics(
     val maxLastObservationAgeMs: Long = 0L,
     val associationDurationMs: Long = 0L,
     val associationDurationUs: Long = 0L,
+    val relevanceRankingDurationUs: Long = 0L,
     val lastResetReason: String? = null,
     val leftZoneBoundary: Float = 0.33f,
     val rightZoneBoundary: Float = 0.67f,
@@ -504,6 +505,7 @@ class DefaultDecisionEngine(
             }
         }
         val assocElapsedNs = (System.nanoTime() - assocStartNs).coerceAtLeast(0L)
+        val rankingStartNs = System.nanoTime()
 
         // 4. Form candidate alerts from current-cycle active tracks with semantic & spatial gating
         val candidates = mutableListOf<AlertCandidate>()
@@ -849,11 +851,13 @@ class DefaultDecisionEngine(
             addAll(gatedDiagnostics)
         }
         val suppressedTotal = transientSuppressed + irrelevantSuppressed + cooldownOrCapacitySuppressed
+        val rankingElapsedNs = (System.nanoTime() - rankingStartNs).coerceAtLeast(0L)
 
         val trackingDiag = buildTrackingDiagnosticsLocked(
             rawDetectionCount = detections.size,
             timestampMs = timestampMs,
             associationDurationNs = assocElapsedNs,
+            relevanceRankingDurationNs = rankingElapsedNs,
             rankedCandidateCount = rankedRelevantObstacles.size,
             relevantObstacleCount = rankedRelevantObstacles.size,
             speechEligibleCount = newAlerts.size,
@@ -1070,6 +1074,7 @@ class DefaultDecisionEngine(
         rawDetectionCount: Int,
         timestampMs: Long,
         associationDurationNs: Long,
+        relevanceRankingDurationNs: Long = 0L,
         rankedCandidateCount: Int = 0,
         relevantObstacleCount: Int = 0,
         speechEligibleCount: Int = 0,
@@ -1112,6 +1117,7 @@ class DefaultDecisionEngine(
             maxLastObservationAgeMs = maxObsAge,
             associationDurationMs = associationDurationNs / 1_000_000L,
             associationDurationUs = associationDurationNs / 1_000L,
+            relevanceRankingDurationUs = relevanceRankingDurationNs / 1_000L,
             lastResetReason = lastResetReason,
             leftZoneBoundary = config.leftZoneBoundary,
             rightZoneBoundary = config.rightZoneBoundary,
