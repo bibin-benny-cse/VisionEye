@@ -42,8 +42,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -233,8 +235,9 @@ fun CameraAssistanceScreen(
     }
 
     LaunchedEffect(cameraState, yoloState.statusCode, yoloState.isReady, yoloState.isInitializing) {
+        val currentCameraState = cameraState
         val failureKey = when {
-            cameraState is CameraState.Error -> "CAMERA:${cameraState.message}"
+            currentCameraState is CameraState.Error -> "CAMERA:${currentCameraState.message}"
             currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing &&
                 (isTerminalModelError || yoloState.statusCode == DetectorStatusCode.INFERENCE_ERROR) ->
                 "YOLO:${yoloState.statusCode}"
@@ -242,13 +245,13 @@ fun CameraAssistanceScreen(
         }
         if (failureKey != null) {
             triggerRestrainedHaptic(HapticEventType.ASSISTANCE_FAILURE, failureSignature = failureKey)
-        } else if (cameraState is CameraState.Streaming && (currentMode != VisionMode.NAVIGATE || yoloState.isReady)) {
+        } else if (currentCameraState is CameraState.Streaming && (currentMode != VisionMode.NAVIGATE || yoloState.isReady)) {
             hapticTracker.clearFailureSignature()
         }
 
         val errorLabel = when {
-            cameraState is CameraState.Error -> cameraState.message
-            cameraState is CameraState.PermissionRequired -> "Camera permission required"
+            currentCameraState is CameraState.Error -> currentCameraState.message
+            currentCameraState is CameraState.PermissionRequired -> "Camera permission required"
             currentMode == VisionMode.NAVIGATE && !yoloState.isReady && !yoloState.isInitializing ->
                 yoloState.initializationError ?: yoloState.currentInferenceError ?: yoloState.statusMessage
             else -> null
