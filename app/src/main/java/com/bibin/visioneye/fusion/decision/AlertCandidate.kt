@@ -160,7 +160,7 @@ object AlertMessageFormatter {
     }
 
     /**
-     * Formats a spoken alert that hedges uncertain/truncated detections with "possible ".
+     * Formats an alert string, omitting proximity wording when spatial uncertainty is high.
      */
     fun formatWithUncertainty(
         className: String,
@@ -168,8 +168,16 @@ object AlertMessageFormatter {
         proximity: ProximityLevel = ProximityLevel.MEDIUM,
         uncertainty: SpatialUncertainty = SpatialUncertainty.LOW
     ): String {
-        val base = format(className, position, proximity)
-        return if (uncertainty == SpatialUncertainty.HIGH) "possible $base" else base
+        if (uncertainty == SpatialUncertainty.HIGH) {
+            val label = className.trim()
+            val positionWord = when (position) {
+                HorizontalPosition.LEFT -> "on your left"
+                HorizontalPosition.CENTER -> "ahead"
+                HorizontalPosition.RIGHT -> "on your right"
+            }
+            return "$label, $positionWord"
+        }
+        return format(className, position, proximity)
     }
 
     /**
@@ -199,18 +207,16 @@ object AlertMessageFormatter {
         val directionPhrase = spokenDirectionPhrase(position)
 
         if (cleanLabel.isEmpty()) {
-            return if (proximity == ProximityLevel.NEAR) {
-                "Possible nearby obstacle."
+            return if (uncertainty != SpatialUncertainty.HIGH && proximity == ProximityLevel.NEAR) {
+                "Obstacle close $directionPhrase."
             } else {
-                "Possible obstacle $directionPhrase."
+                "Obstacle $directionPhrase."
             }
         }
 
         val sentence = when {
-            uncertainty == SpatialUncertainty.HIGH && proximity == ProximityLevel.NEAR ->
-                "Possible $cleanLabel close $directionPhrase"
             uncertainty == SpatialUncertainty.HIGH ->
-                "Possible $cleanLabel $directionPhrase"
+                "${capitalizeFirst(cleanLabel)} $directionPhrase"
             proximity == ProximityLevel.NEAR ->
                 "${capitalizeFirst(cleanLabel)} close $directionPhrase"
             proximity == ProximityLevel.MEDIUM ->
@@ -244,10 +250,8 @@ object AlertMessageFormatter {
         }
         val directionPhrase = spokenDirectionPhrase(position)
         val core = when {
-            uncertainty == SpatialUncertainty.HIGH && proximity == ProximityLevel.NEAR ->
-                "Possible $countWord $plural close $directionPhrase"
             uncertainty == SpatialUncertainty.HIGH ->
-                "Possible $countWord $plural $directionPhrase"
+                "${capitalizeFirst(countWord)} $plural $directionPhrase"
             proximity == ProximityLevel.NEAR ->
                 "${capitalizeFirst(countWord)} $plural close $directionPhrase"
             proximity == ProximityLevel.MEDIUM ->
