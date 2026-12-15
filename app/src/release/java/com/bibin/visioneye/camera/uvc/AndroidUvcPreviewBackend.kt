@@ -27,4 +27,5 @@ private class ReleaseNoOpUvcBridge : DirectUvcBridge {
     override fun requestUsbPermission(): Boolean = false
     override fun startPreview(requestedResolution: UvcRequestedResolution) = Unit
     override fun stopPreview() = Unit
+    override fun setFrameSink(sink: DirectUvcFrameSink?) = Unit
 }

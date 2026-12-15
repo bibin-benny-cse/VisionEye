@@ -6,7 +6,10 @@ import com.bibin.visioneye.camera.external.CameraHardwareSnapshot
 import com.bibin.visioneye.camera.external.CameraSourceType
 import com.bibin.visioneye.camera.external.CameraUseCaseProfile
 import com.bibin.visioneye.camera.external.ExternalCameraFeasibilityState
+import com.bibin.visioneye.camera.frame.DiagnosticFrameSummary
+import com.bibin.visioneye.camera.frame.VisionFrameAnalyzer
 import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
+import com.bibin.visioneye.camera.uvc.DirectUvcBridge
 import com.bibin.visioneye.core.contract.ModeAwareComponent
 import com.bibin.visioneye.core.mode.VisionMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +81,9 @@ interface CameraController : ModeAwareComponent {
     val externalFeasibilityState: StateFlow<ExternalCameraFeasibilityState>
         get() = MutableStateFlow(ExternalCameraFeasibilityState.USB_DEVICE_NOT_DETECTED)
 
+    val diagnosticFrameSummary: StateFlow<DiagnosticFrameSummary>
+        get() = MutableStateFlow(DiagnosticFrameSummary())
+
     val isEnrollmentActive: Boolean
         get() = false
 
@@ -110,9 +116,11 @@ interface CameraController : ModeAwareComponent {
     fun pauseCamera()
     fun stopCamera()
     fun setFrameAnalyzer(analyzer: FrameAnalyzer)
+    fun setVisionFrameAnalyzer(analyzer: VisionFrameAnalyzer) {}
     fun clearFrameAnalyzer()
     fun scanAgain() {}
     fun capturePageNow() {}
+    fun retryObjectDetection() {}
 
     // Debug-only external camera diagnostic operations
     fun startDiagnosticMonitoring() {}
@@ -131,5 +139,7 @@ interface CameraController : ModeAwareComponent {
 
     fun setDiagnosticObjectDetectionEnabled(enabled: Boolean) {}
     fun stopDiagnosticPreview() {}
+    fun startDirectUvcFrameDiagnostics(bridge: DirectUvcBridge) {}
+    fun stopDirectUvcFrameDiagnostics(bridge: DirectUvcBridge? = null) {}
     fun buildDiagnosticReport(): String = ""
 }

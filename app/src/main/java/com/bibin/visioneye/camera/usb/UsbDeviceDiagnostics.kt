@@ -112,7 +112,7 @@ class UsbDiagnosticsMonitor(
                     "USB detached: ${describeDeviceShort(device)}"
                 else -> action
             }
-            Log.d(TAG, summary)
+            Log.i(TAG, "System broadcast received: $summary (node=${device?.deviceName ?: "unknown"})")
             val updated = buildSnapshot(eventSummary = summary)
             _snapshot.value = updated
             onDevicesChanged?.invoke(updated)
@@ -147,7 +147,7 @@ class UsbDiagnosticsMonitor(
             }
 
             val summary = "USB permission ${if (verifiedGranted) "granted" else "denied"}: ${describeDeviceShort(resolvedDevice)}"
-            Log.d(TAG, summary)
+            Log.i(TAG, "Permission broadcast resolved: granted=$verifiedGranted device=${describeDeviceShort(resolvedDevice)}")
             val updated = buildSnapshot(eventSummary = summary)
             _snapshot.value = updated
             onDevicesChanged?.invoke(updated)
@@ -169,6 +169,13 @@ class UsbDiagnosticsMonitor(
     fun refresh(eventSummary: String? = _snapshot.value.lastEventSummary): UsbHostDiagnosticSnapshot {
         val updated = buildSnapshot(eventSummary = eventSummary)
         _snapshot.value = updated
+        Log.i(
+            TAG,
+            "UsbManager refresh: host=${updated.isUsbHostSupported} camPerm=${updated.hasCameraPermission} " +
+                "rawDevices=${updated.rawDeviceCount} videoDevices=${updated.devices.count { it.hasVideoClassInterface }} " +
+                "audioDevices=${updated.devices.count { it.hasAudioClassInterface }}" +
+                (updated.enumerationErrorCategory?.let { " err=[$it] ${updated.enumerationErrorMessage}" } ?: "")
+        )
         return updated
     }
 
@@ -191,6 +198,7 @@ class UsbDiagnosticsMonitor(
                         ContextCompat.RECEIVER_EXPORTED
                     )
                     isSystemReceiverRegistered = true
+                    Log.i(TAG, "Registered system USB attach/detach receiver (RECEIVER_EXPORTED)")
                 } catch (t: Throwable) {
                     Log.w(TAG, "Unable to register system USB broadcast receiver", t)
                 }
@@ -205,6 +213,7 @@ class UsbDiagnosticsMonitor(
                         ContextCompat.RECEIVER_NOT_EXPORTED
                     )
                     isPermissionReceiverRegistered = true
+                    Log.i(TAG, "Registered app-private USB permission receiver (RECEIVER_NOT_EXPORTED)")
                 } catch (t: Throwable) {
                     Log.w(TAG, "Unable to register app-private USB permission receiver", t)
                 }
@@ -225,6 +234,7 @@ class UsbDiagnosticsMonitor(
                     Log.w(TAG, "Error unregistering system USB broadcast receiver", t)
                 } finally {
                     isSystemReceiverRegistered = false
+                    Log.i(TAG, "Unregistered system USB attach/detach receiver")
                 }
             }
             if (isPermissionReceiverRegistered) {
@@ -234,6 +244,7 @@ class UsbDiagnosticsMonitor(
                     Log.w(TAG, "Error unregistering USB permission broadcast receiver", t)
                 } finally {
                     isPermissionReceiverRegistered = false
+                    Log.i(TAG, "Unregistered USB permission receiver")
                 }
             }
         }
@@ -243,13 +254,19 @@ class UsbDiagnosticsMonitor(
      * Requests standard Android USB host permission for [deviceName] so permission state can be tested.
      */
     fun requestPermission(deviceName: String): Boolean {
+        if (!isPermissionReceiverRegistered) {
+            startMonitoring()
+        }
         val manager = usbManager ?: return false
         val device = try {
             manager.deviceList[deviceName]
         } catch (t: Throwable) {
             Log.w(TAG, "Failed reading UsbManager.deviceList during permission request", t)
             null
-        } ?: return false
+        } ?: run {
+            Log.w(TAG, "Cannot request USB permission: device '$deviceName' not in UsbManager.deviceList")
+            return false
+        }
 
         val alreadyGranted = try {
             manager.hasPermission(device)
@@ -257,6 +274,7 @@ class UsbDiagnosticsMonitor(
             false
         }
         if (alreadyGranted) {
+            Log.i(TAG, "USB permission already granted for ${describeDeviceShort(device)}")
             refresh("USB permission already granted: ${describeDeviceShort(device)}")
             return true
         }
@@ -268,6 +286,7 @@ class UsbDiagnosticsMonitor(
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = PendingIntent.getBroadcast(appContext, 0, permissionIntent, flags)
+            Log.i(TAG, "Requesting Android USB permission for ${describeDeviceShort(device)}")
             manager.requestPermission(device, pendingIntent)
             true
         } catch (t: Throwable) {
@@ -466,7 +485,7 @@ class UsbDiagnosticsMonitor(
     }
 
     companion object {
-        private const val TAG = "UsbDiagnosticsMonitor"
+        private const val TAG = "VisionEye_USB"
         private const val ACTION_USB_PERMISSION = "com.bibin.visioneye.USB_PERMISSION"
 
         fun usbClassLabel(usbClass: Int): String = when (usbClass) {

@@ -2,6 +2,8 @@ package com.bibin.visioneye.camera.uvc
 
 import android.content.Context
 import android.view.View
+import com.bibin.visioneye.camera.frame.VisionFrame
+import com.bibin.visioneye.camera.usb.UsbHostDiagnosticSnapshot
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
@@ -20,6 +22,22 @@ enum class UvcRequestedResolution(
 }
 
 /**
+ * Distinguishes concrete USB/UVC discovery and streaming states without collapsing distinct
+ * failures into a generic "Webcam not detected" message.
+ */
+enum class UvcDiscoveryCondition(val summary: String) {
+    ANDROID_NO_USB_DEVICE("Android does not detect any USB device"),
+    ANDROID_USB_NO_VIDEO_INTERFACE("Android detects USB device, but no UVC video interface is available"),
+    ANDROID_UVC_LIBRARY_NOT_DISCOVERED("Android detects UVC device, but UVC library did not discover it"),
+    CAMERA_PERMISSION_MISSING("Android CAMERA permission is missing (required for USB video on Android 10+)"),
+    USB_PERMISSION_REQUIRED("UVC device detected, but USB permission is missing or denied"),
+    CAMERA_OPEN_FAILED("UVC camera opening failed"),
+    CAMERA_OPENED_NO_FRAMES("UVC camera opened, but no callback frames have arrived"),
+    STREAMING_FRAMES("UVC camera opened and delivering frames"),
+    READY_IDLE("UVC device discovered by library and ready; tap Start preview")
+}
+
+/**
  * Lifecycle stage for the isolated debug direct UVC preview session.
  */
 enum class UvcSessionState(val label: String) {
@@ -33,6 +51,28 @@ enum class UvcSessionState(val label: String) {
 }
 
 /**
+ * Lifecycle stage for delivering validated UVC frames into the common [VisionFrame] pipeline.
+ */
+enum class UvcFrameDeliveryState(val label: String) {
+    INACTIVE("Inactive"),
+    READY("Waiting for UVC frames"),
+    DELIVERING("Delivering VisionFrames"),
+    STOPPED("Stopped"),
+    ERROR("Frame validation/delivery error")
+}
+
+/**
+ * Source-independent sink receiving accepted [VisionFrame] instances from a [DirectUvcBridge].
+ *
+ * Ownership transfer:
+ * The caller transfers ownership of [frame] to [onFrame]; the sink MUST call [VisionFrame.close]
+ * (typically via `FrameAnalysisDispatcher.dispatchFrame(frame)`).
+ */
+fun interface DirectUvcFrameSink {
+    fun onFrame(frame: VisionFrame)
+}
+
+/**
  * Verified frame callback metrics and memory-ownership metadata from raw UVC preview delivery.
  * VisionEye does not wrap UVC byte buffers into fake CameraX ImageProxy objects.
  */
@@ -40,12 +80,18 @@ data class UvcFrameMetadata(
     val width: Int = 0,
     val height: Int = 0,
     val formatLabel: String = "None",
+    val transportFormatLabel: String = "None",
     val byteCount: Int = 0,
     val ownershipNote: String =
-        "Per-frame NV21 ByteArray copy owned by the callback invocation; inspect synchronously or copy into a bounded buffer.",
+        "Validated NV21 ByteArray copied per accepted frame, bounded to a 1-frame latest slot and released after dispatcher return.",
     val receivedFrameCount: Long = 0L,
+    val rawCallbackCount: Long = 0L,
+    val validVisionFrameCount: Long = 0L,
+    val rejectedOrDroppedFrameCount: Long = 0L,
     val receivedFps: Double = 0.0,
-    val lastFrameTimestampMs: Long = 0L
+    val lastFrameTimestampMs: Long = 0L,
+    val lastFrameError: String? = null,
+    val deliverySessionState: UvcFrameDeliveryState = UvcFrameDeliveryState.INACTIVE
 )
 
 /**
@@ -54,11 +100,20 @@ data class UvcFrameMetadata(
 data class UvcDiagnosticState(
     val isSupportedInBuild: Boolean = false,
     val sessionState: UvcSessionState = UvcSessionState.IDLE,
+    val isUvcMonitorRegistered: Boolean = false,
+    val androidUvcDeviceCount: Int = 0,
+    val libraryDiscoveredDeviceCount: Int = 0,
+    val libraryDiscoveredDeviceName: String? = null,
     val connectedDeviceName: String? = null,
     val connectedProductName: String? = null,
     val vendorIdHex: String? = null,
     val productIdHex: String? = null,
+    val interfaceClassesSummary: String = "None",
+    val hasVideoInterface: Boolean = false,
+    val hasAudioInterface: Boolean = false,
     val hasUsbPermission: Boolean = false,
+    val activeSessionGeneration: Long = 0L,
+    val lastAttachDetachEvent: String? = null,
     val requestedResolution: UvcRequestedResolution = UvcRequestedResolution.VGA_640X480,
     val negotiatedWidth: Int = 0,
     val negotiatedHeight: Int = 0,
@@ -74,6 +129,32 @@ data class UvcDiagnosticState(
         } else {
             "Not negotiated"
         }
+
+    fun resolveDiscoveryCondition(usbSnapshot: UsbHostDiagnosticSnapshot): UvcDiscoveryCondition {
+        return when {
+            !usbSnapshot.hasCameraPermission -> UvcDiscoveryCondition.CAMERA_PERMISSION_MISSING
+            sessionState == UvcSessionState.STREAMING && frameMetadata.rawCallbackCount > 0L ->
+                UvcDiscoveryCondition.STREAMING_FRAMES
+            sessionState == UvcSessionState.STREAMING ->
+                UvcDiscoveryCondition.CAMERA_OPENED_NO_FRAMES
+            sessionState == UvcSessionState.ERROR &&
+                (lastError?.contains("permission", ignoreCase = true) == true || !hasUsbPermission) &&
+                (androidUvcDeviceCount > 0 || usbSnapshot.hasVideoClassDevice) ->
+                UvcDiscoveryCondition.USB_PERMISSION_REQUIRED
+            sessionState == UvcSessionState.ERROR ->
+                UvcDiscoveryCondition.CAMERA_OPEN_FAILED
+            !usbSnapshot.hasAnyUsbDevice && androidUvcDeviceCount == 0 && libraryDiscoveredDeviceCount == 0 ->
+                UvcDiscoveryCondition.ANDROID_NO_USB_DEVICE
+            usbSnapshot.hasAnyUsbDevice && !usbSnapshot.hasVideoClassDevice && androidUvcDeviceCount == 0 ->
+                UvcDiscoveryCondition.ANDROID_USB_NO_VIDEO_INTERFACE
+            (usbSnapshot.hasVideoClassDevice || androidUvcDeviceCount > 0) && libraryDiscoveredDeviceCount == 0 ->
+                UvcDiscoveryCondition.ANDROID_UVC_LIBRARY_NOT_DISCOVERED
+            !hasUsbPermission ->
+                UvcDiscoveryCondition.USB_PERMISSION_REQUIRED
+            else ->
+                UvcDiscoveryCondition.READY_IDLE
+        }
+    }
 }
 
 /**
@@ -89,29 +170,50 @@ interface DirectUvcBridge {
     fun requestUsbPermission(): Boolean
     fun startPreview(requestedResolution: UvcRequestedResolution)
     fun stopPreview()
+    fun setFrameSink(sink: DirectUvcFrameSink?)
 
     fun formatDiagnosticReportSection(): String {
         val state = uvcState.value
         return buildString {
             appendLine("Direct UVC prototype (debug-only):")
-            appendLine("  buildSupported=${state.isSupportedInBuild} sessionState=${state.sessionState.label}")
+            appendLine(
+                "  buildSupported=${state.isSupportedInBuild} monitorRegistered=${state.isUvcMonitorRegistered} " +
+                    "sessionState=${state.sessionState.label} sessionGen=${state.activeSessionGeneration}"
+            )
+            appendLine(
+                "  androidUvcDevices=${state.androidUvcDeviceCount} " +
+                    "libraryDiscovered=${state.libraryDiscoveredDeviceCount} " +
+                    "libraryNode=${state.libraryDiscoveredDeviceName ?: "None"}"
+            )
             appendLine(
                 "  uvcDevice=${state.connectedProductName ?: state.connectedDeviceName ?: "None"} " +
                     "VID=${state.vendorIdHex ?: "N/A"} PID=${state.productIdHex ?: "N/A"} " +
                     "usbPermission=${state.hasUsbPermission}"
             )
+            appendLine(
+                "  interfaces=[${state.interfaceClassesSummary}] " +
+                    "videoInterface=${state.hasVideoInterface} audioInterface=${state.hasAudioInterface}"
+            )
+            appendLine("  lastAttachDetachEvent=${state.lastAttachDetachEvent ?: "None"}")
             appendLine("  requestedResolution=${state.requestedResolution.width}x${state.requestedResolution.height}")
             appendLine("  negotiatedStream=${state.negotiatedResolutionLabel}")
+            appendLine("  transportFormat=${state.frameMetadata.transportFormatLabel} decodedFormat=${state.frameMetadata.formatLabel}")
             appendLine("  supportedPreviewSizes=${state.supportedPreviewSizes.take(8).ifEmpty { listOf("Unknown") }.joinToString(", ")}")
             appendLine(
                 "  uvcFrame=${state.frameMetadata.width}x${state.frameMetadata.height} " +
-                    "format=${state.frameMetadata.formatLabel} bytes=${state.frameMetadata.byteCount}"
+                    "bytes=${state.frameMetadata.byteCount} deliveryState=${state.frameMetadata.deliverySessionState.label}"
+            )
+            appendLine(
+                "  uvcCallbacks=${state.frameMetadata.rawCallbackCount} " +
+                    "validVisionFrames=${state.frameMetadata.validVisionFrameCount} " +
+                    "rejectedOrDropped=${state.frameMetadata.rejectedOrDroppedFrameCount}"
             )
             appendLine(
                 "  uvcReceivedFps=${String.format(Locale.US, "%.1f", state.frameMetadata.receivedFps)} " +
                     "uvcReceivedCount=${state.frameMetadata.receivedFrameCount}"
             )
             appendLine("  uvcBufferOwnership=${state.frameMetadata.ownershipNote}")
+            appendLine("  uvcFrameError=${state.frameMetadata.lastFrameError ?: "None"}")
             appendLine("  uvcStatus=${state.statusMessage} error=${state.lastError ?: "None"}")
         }
     }
