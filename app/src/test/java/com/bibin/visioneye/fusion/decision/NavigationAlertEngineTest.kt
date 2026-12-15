@@ -7,8 +7,6 @@ import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechPriority
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test

@@ -9,6 +9,8 @@ app/build/
 .externalNativeBuild
 .cxx
 .vscode/
+.kotlin/
+.tmp/
 ml/
 app/src/main/assets/models/currency_yolov8n.tflite
 /best.tflite

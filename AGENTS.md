@@ -13,12 +13,44 @@ The system uses a strict **mode-based architecture**.
 - **`NAVIGATE`** (active upon application startup)
 
 ### Available Modes
-1. **`NAVIGATE`** — Object detection, depth estimation, and optional walkable-path analysis
+1. **`NAVIGATE`** — Object detection and coarse relative proximity estimation
 2. **`READ`** — Optical Character Recognition (OCR) for text and documents
 3. **`CURRENCY`** — Indian banknote denomination recognition
 4. **`PEOPLE`** — Registered face recognition
 5. **`NAVIGATION`** — Turn-by-turn pedestrian GPS navigation
 6. **`SOS`** — Emergency assistance and location dispatch
+
+---
+
+## Engineering Workflow & Tool Roles
+
+VisionEye follows a strict three-role workflow:
+- **ChatGPT**: Architectural planning and engineering decisions.
+- **Antigravity**: Source-code implementation.
+- **Android Studio**: User-controlled compilation and manual validation on the target hardware (primary device: **POCO F5**, external **EMEET SmartCam C950 (1080p)** USB UVC webcam via USB OTG, Bluetooth earbud audio output).
+
+---
+
+## Target Hardware Configuration
+
+- **Primary Processing Device**: POCO F5
+- **External Camera**: EMEET SmartCam C950 (1080p version)
+- **Connection**: USB-C OTG to USB-A
+- **Video Protocol**: UVC 1.0–1.5
+- **Supported Video Codecs**: MJPEG and YUY2
+- **Maximum Advertised Resolution**: 1920 × 1080 at 30 FPS
+- **Camera Focus**: Fixed focus
+- **Field of View**: 70 degrees
+- **Microphone**: Built-in omnidirectional noise-cancelling microphone
+- **Rated Power Input**: 5V, 500mA
+- **Audio Output**: Bluetooth earbud
+
+### Hardware Integration Guardrails
+- **Initial Negotiation Preference**: For future external camera integration, prefer **640 × 480 MJPEG** initially, subject to actual device negotiation, and retain **YUY2** as a possible fallback.
+- **No Hardcoded Device Identifiers**: Do **not** hardcode USB vendor IDs, product IDs, supported resolutions, audio device IDs, or microphone sample rates without actual device enumeration.
+- **No UVC Compatibility Assumptions**: Do **not** assume Android compatibility based solely on UVC compliance; verify Camera2/CameraX exposure, direct UVC streaming, and USB audio routing dynamically via diagnostics and physical testing.
+- **Pipeline Preservation**: Preserve both the existing CameraX phone camera pipeline and the direct UVC diagnostic/bridge implementation.
+- **Manual Hardware Validation**: All physical hardware validation is performed manually by the project owner using Android Studio and the **POCO F5**.
 
 ---
 
@@ -31,12 +63,11 @@ Developers and AI agents working on VisionEye must adhere to the following princ
 3. **Interface Abstraction**: Keep all AI models and hardware services behind clean interfaces (e.g., `AiModelManager`, `CameraController`).
 4. **No Continuous Model Execution**: Do **not** run every AI model continuously. Only the pipeline required by the active `VisionMode` may be scheduled or active.
 5. **Threading & Performance**: Heavy inference and compute-intensive sensor processing must **never** run on the UI thread. Always offload to background coroutine dispatchers (e.g., `Dispatchers.Default` or custom background executors).
-6. **On-Device Inference**: Prefer on-device processing (e.g., TensorFlow Lite, ONNX Runtime, MediaPipe) where practical to maintain privacy, zero-latency feedback, and offline availability.
-7. **Module Independence**: Keep subsystems modular and decoupled. Subsystems communicate via state streams (`StateFlow`/`SharedFlow`), contracts (`ModeAwareComponent`), and the central `DecisionEngine`.
+6. **On-Device Inference**: Prefer on-device processing (e.g., TensorFlow Lite / LiteRT, ML Kit) where practical to maintain privacy, zero-latency feedback, and offline availability.
+7. **Module Independence**: Keep subsystems modular and decoupled. Subsystems communicate via state streams (`StateFlow`/`SharedFlow`), contracts (`ModeAwareComponent`), and mode coordinators.
 8. **Minimal Dependencies**: Avoid introducing unnecessary third-party libraries or bloated frameworks.
-9. **Physical Device Validation**: Test every feature on a physical Android device whenever possible to account for real-world thermals, camera sensors, and haptics.
-10. **Build Discipline**: Always build the project after significant changes (`gradlew.bat test assembleDebug`).
-11. **Honest Testing**: Never claim functionality works without comprehensive testing and automated verification.
+9. **User-Controlled Builds & Manual Validation**: Do **not** run automated builds, unit test suites, or emulator tests automatically unless explicitly requested. After code changes, provide step-by-step **Android Studio compilation and manual validation steps** for the project owner to execute on the physical Android device (POCO F5).
+10. **Honest Verification**: Never claim compilation succeeded or functionality works without manual verification by the project owner.
 
 ---
 
@@ -57,9 +88,8 @@ Developers and AI agents working on VisionEye must adhere to the following princ
 - **Status**: Default mode on application launch.
 - **Input**: Camera frames.
 - **Primary Processing**:
-  - Real-time Object Detection
-  - Monocular/Metric Depth Estimation
-  - Optional Walkable-Path Analysis
+  - Real-time Object Detection (`YoloV8Detector`)
+  - Coarse Relative Proximity Estimation via bounding-box height heuristics (`ProximityEstimator`)
 - **Output**: Short prioritized voice alerts.
 - **Sample Utterances**:
   - *"Person ahead."*
@@ -206,19 +236,9 @@ Because this app serves visually impaired users:
 - **Target SDK**: 36
 - **Java**: Java 21 (uses Android Studio JBR located at `D:\UserData\AndriodStudio\jbr`)
 
-### Gradle Commands (Windows Terminal / PowerShell)
-Always ensure `JAVA_HOME` is pointed to the Android Studio JBR before running Gradle commands:
-
-```cmd
-:: Set Java Home to Android Studio JBR
-set JAVA_HOME=D:\UserData\AndriodStudio\jbr
-
-:: Build debug APK
-gradlew.bat assembleDebug
-
-:: Run unit tests
-gradlew.bat test
-
-:: Run both tests and assembly
-gradlew.bat test assembleDebug
-```
+### Android Studio Validation Workflow
+Compilation and physical-device validation are user-controlled in **Android Studio**:
+1. Open the `VisionEye` project in Android Studio and verify the Gradle JDK is set to the Android Studio JBR (Java 21, e.g. `D:\UserData\AndriodStudio\jbr`).
+2. Run **File → Sync Project with Gradle Files** if Gradle scripts or dependencies changed.
+3. Select the `debug` build variant and build via **Build → Make Project** (or **Build → Rebuild Project**).
+4. Deploy to the physical **POCO F5** over ADB and manually verify affected modes, audio output, and USB OTG / UVC diagnostics as applicable.

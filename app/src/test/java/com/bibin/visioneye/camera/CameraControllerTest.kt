@@ -2,7 +2,6 @@ package com.bibin.visioneye.camera
 
 import com.bibin.visioneye.core.mode.VisionMode
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

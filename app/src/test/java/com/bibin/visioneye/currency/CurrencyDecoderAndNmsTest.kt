@@ -3,7 +3,6 @@ package com.bibin.visioneye.currency
 import com.bibin.visioneye.ai.BoundingBox
 import com.bibin.visioneye.ai.LetterboxTransform
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 

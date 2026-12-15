@@ -4,10 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
-import com.bibin.visioneye.ai.BoundingBox
 import com.bibin.visioneye.ai.Detection
 import com.bibin.visioneye.ai.DetectorState
-import com.bibin.visioneye.ai.HorizontalPosition
 import com.bibin.visioneye.ai.ImagePreprocessor
 import com.bibin.visioneye.ai.LetterboxTransform
 import com.bibin.visioneye.ai.ObjectDetector
@@ -22,8 +20,6 @@ import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * On-device Indian Banknote (Currency) Detector using the TensorFlow Lite runtime.

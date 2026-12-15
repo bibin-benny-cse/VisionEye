@@ -112,7 +112,7 @@ for i, tensor in enumerate(outputs):
 
 # Contract assertions
 assert len(inputs) == 1, f"Expected 1 input tensor, got {len(inputs)}"
-assert list(inputs[0]['shape']) == [1, 640, 640, 3], f"Expected [1, 640, 640, 3], got {inputs[0]['shape']}"
+assert list(inputs[0]['shape']) == [1, 3, 640, 640], f"Expected [1, 3, 640, 640] (NCHW), got {inputs[0]['shape']}"
 assert inputs[0]['dtype'] == tf.float32, f"Expected float32 input, got {inputs[0]['dtype']}"
 
 assert len(outputs) == 1, f"Expected 1 output tensor, got {len(outputs)} (Check: did you pass nms=True?)"

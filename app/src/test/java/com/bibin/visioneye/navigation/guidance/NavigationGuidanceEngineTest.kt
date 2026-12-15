@@ -5,8 +5,6 @@ import com.bibin.visioneye.navigation.orientation.RelativeDirection
 import com.bibin.visioneye.navigation.routing.Route
 import com.bibin.visioneye.navigation.routing.RoutePoint
 import com.bibin.visioneye.navigation.routing.RouteStep
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

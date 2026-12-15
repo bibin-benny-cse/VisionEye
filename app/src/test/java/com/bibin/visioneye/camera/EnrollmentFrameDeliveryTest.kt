@@ -1,6 +1,5 @@
 package com.bibin.visioneye.camera
 
-import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.people.DetectedFace
 import com.bibin.visioneye.people.EnrollmentCoordinator
 import com.bibin.visioneye.people.FaceDetector

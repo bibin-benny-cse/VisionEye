@@ -3,8 +3,6 @@ package com.bibin.visioneye.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.bibin.visioneye.speech.SpeechController

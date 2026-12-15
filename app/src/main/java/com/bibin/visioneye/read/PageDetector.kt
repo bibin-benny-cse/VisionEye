@@ -1,7 +1,6 @@
 package com.bibin.visioneye.read
 
 import android.graphics.Bitmap
-import android.util.Log
 import kotlin.math.max
 import kotlin.math.min
 
