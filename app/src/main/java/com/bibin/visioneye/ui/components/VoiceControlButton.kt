@@ -106,12 +106,13 @@ fun VoiceControlPresentation(
 
     when (voiceState) {
         is VoiceInputState.Listening -> {
+            val isStarting = voiceState.message.contains("Starting", ignoreCase = true)
             containerColor = colors.surfaceElevated
             contentColor = colors.primaryText
             borderColor = colors.successAccent
-            primaryLabel = "Listening..."
-            statusText = "Speak your command now. Tap to stop."
-            stateSummary = "Listening"
+            primaryLabel = if (isStarting) "Starting voice..." else "Listening..."
+            statusText = if (isStarting) "Preparing microphone." else "Speak your command now. Tap to stop."
+            stateSummary = if (isStarting) "Starting" else "Listening"
         }
         is VoiceInputState.Dictating -> {
             containerColor = colors.surfaceElevated

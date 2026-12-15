@@ -453,6 +453,11 @@ class DefaultSpeechController(
         val notifications = mutableListOf<ListenerNotification>()
         synchronized(lock) {
             nonCriticalSuspended = true
+            // Evict pending non-critical obstacle alerts so stale warnings cannot resume after listening
+            cancelPendingMatchingLocked(
+                predicate = { it.source == SpeechSource.OBSTACLE && it.priority < SpeechPriority.IMMEDIATE_SAFETY },
+                notifications = notifications
+            )
             val current = activeUtterance
             if (current != null && current.entry.event.priority < SpeechPriority.IMMEDIATE_SAFETY) {
                 cancelActiveLocked(current, notifications)

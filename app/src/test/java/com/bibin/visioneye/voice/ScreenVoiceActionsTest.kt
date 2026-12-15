@@ -169,6 +169,53 @@ class ScreenVoiceActionsTest {
         assertFalse(debugOverlay)
     }
 
+    @Test
+    fun cameraNavigate_statusAndRepeatPreventStaleOrUnsafeClaims() = runBlocking {
+        val yoloFlow = MutableStateFlow(
+            YoloDebugState(
+                isReady = true,
+                statusCode = com.bibin.visioneye.ai.DetectorStatusCode.MODEL_READY,
+                lastValidFrameTimestampMs = 1000L,
+                isFrameStale = false,
+                announcementDiagnostics = com.bibin.visioneye.speech.SpeechArbitratorState(
+                    lastCompletedMessage = "Person ahead.",
+                    associatedTrackIds = listOf(1),
+                    lastAnnouncementAgeMs = 1000L
+                )
+            )
+        )
+        val fakeCamera = FakeCameraController(yoloState = yoloFlow)
+        var stopSpeechCalled = false
+
+        val actions = ScreenVoiceActions.createCameraAssistanceActions(
+            currentMode = VisionMode.NAVIGATE,
+            cameraController = fakeCamera,
+            onStopCamera = {},
+            getShowDebugOverlay = { true },
+            onToggleOverlay = {},
+            onStopSpeaking = { stopSpeechCalled = true },
+            repeatMaxAgeMs = 5000L,
+            monotonicClock = { 2000L }
+        )
+
+        val statusAction = actions.first { it.id == "camera_navigate_status" }
+        val emptyStatus = statusAction.onExecute() as VoiceActionResult.Success
+        assertEquals("No objects detected at the moment.", emptyStatus.message)
+        assertFalse(emptyStatus.message?.contains("clear", ignoreCase = true) == true)
+        assertFalse(emptyStatus.message?.contains("safe", ignoreCase = true) == true)
+
+        // Repeat must not replay stale announcement when associated track is no longer active
+        val repeatAction = actions.first { it.id == "camera_navigate_repeat" }
+        val repeatResult = repeatAction.onExecute() as VoiceActionResult.Success
+        assertTrue(repeatResult.message?.contains("no longer current") == true)
+
+        // Stop speaking invokes callback cleanly
+        val stopSpeaking = actions.first { it.id == "camera_stop_speaking" }
+        val stopResult = stopSpeaking.onExecute()
+        assertTrue(stopSpeechCalled)
+        assertTrue(stopResult is VoiceActionResult.HandledSilently)
+    }
+
     // =========================================================================
     // 3. CAMERA ASSISTANCE: CURRENCY MODE
     // =========================================================================

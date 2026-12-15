@@ -1,12 +1,16 @@
 package com.bibin.visioneye.voice
 
+import android.os.SystemClock
 import com.bibin.visioneye.ai.DetectorStatusCode
+import com.bibin.visioneye.ai.YoloDebugState
 import com.bibin.visioneye.camera.CameraController
 import com.bibin.visioneye.camera.CameraState
+import com.bibin.visioneye.camera.FrameAnalysisDiagnostics
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
 import com.bibin.visioneye.emergency.EmergencyContact
 import com.bibin.visioneye.emergency.EmergencyController
+import com.bibin.visioneye.fusion.decision.AlertMessageFormatter
 import com.bibin.visioneye.navigation.GpsStatus
 import com.bibin.visioneye.navigation.NavigationController
 import com.bibin.visioneye.navigation.guidance.GuidanceStatus
@@ -45,7 +49,7 @@ object ScreenVoiceActions {
                 screenContext = VoiceScreenContext.MAIN_DASHBOARD,
                 visibleLabel = "NAVIGATE",
                 canonicalCommand = "Navigate",
-                aliases = listOf("Navigate mode", "Start navigate", "Obstacle detection"),
+                aliases = listOf("Navigate mode", "Start navigate", "Obstacle detection", "Start obstacle detection"),
                 description = "Open camera-based obstacle detection",
                 onExecute = {
                     onStartCamera()
@@ -149,7 +153,11 @@ object ScreenVoiceActions {
         cameraController: CameraController,
         onStopCamera: () -> Unit,
         getShowDebugOverlay: () -> Boolean,
-        onToggleOverlay: () -> Unit
+        onToggleOverlay: () -> Unit,
+        onSwitchMode: ((VisionMode) -> Unit)? = null,
+        onStopSpeaking: (() -> Unit)? = null,
+        repeatMaxAgeMs: Long = 5000L,
+        monotonicClock: () -> Long = { safeMonotonicUptimeMs() }
     ): List<VoiceAction> {
         val screenContext = when (currentMode) {
             VisionMode.NAVIGATE -> VoiceScreenContext.CAMERA_NAVIGATE
@@ -161,14 +169,18 @@ object ScreenVoiceActions {
 
         val actions = mutableListOf<VoiceAction>()
 
-        // 1. Universal Stop Camera
+        // 1. Universal Stop Camera / Stop obstacle detection / Go home
         actions.add(
             VoiceAction(
                 id = "camera_stop",
                 screenContext = screenContext,
                 visibleLabel = "STOP CAMERA",
                 canonicalCommand = "Stop camera",
-                aliases = listOf("Stop", "Exit camera", "Close camera", "Back"),
+                aliases = if (currentMode == VisionMode.NAVIGATE) {
+                    listOf("Stop", "Exit camera", "Close camera", "Back", "Stop obstacle detection", "Go home", "Return home", "Home")
+                } else {
+                    listOf("Stop", "Exit camera", "Close camera", "Back", "Go home")
+                },
                 description = "Stop camera assistance and return to mode selection",
                 onExecute = {
                     cameraController.stopCamera()
@@ -198,55 +210,164 @@ object ScreenVoiceActions {
                 )
                 actions.add(
                     VoiceAction(
+                        id = "camera_navigate_start",
+                        screenContext = screenContext,
+                        visibleLabel = "START OBSTACLE DETECTION",
+                        canonicalCommand = "Start obstacle detection",
+                        aliases = listOf("Start detection", "Resume detection", "Restart obstacle detection"),
+                        description = "Ensure obstacle detection camera assistance is running",
+                        onExecute = {
+                            val cameraState = cameraController.state.value
+                            if (cameraState is CameraState.Idle || cameraState is CameraState.Paused || cameraState is CameraState.Error) {
+                                cameraController.startCamera()
+                                VoiceActionResult.Success("Starting visual assistance.")
+                            } else {
+                                val statusMsg = buildNavigateStatusMessage(
+                                    cameraState = cameraState,
+                                    yolo = cameraController.yoloState.value,
+                                    diagnostics = cameraController.diagnostics.value,
+                                    monotonicNowMs = monotonicClock(),
+                                    maxFrameAgeMs = repeatMaxAgeMs
+                                )
+                                VoiceActionResult.Success(statusMsg)
+                            }
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
                         id = "camera_navigate_status",
                         screenContext = screenContext,
                         visibleLabel = "NAVIGATE",
                         canonicalCommand = "Navigate",
-                        aliases = listOf("Status", "Obstacle status"),
-                        description = "Report current obstacle detection status",
+                        aliases = listOf(
+                            "Status",
+                            "Obstacle status",
+                            "What is ahead",
+                            "What is ahead?",
+                            "What's ahead",
+                            "What's ahead?",
+                            "What is in front",
+                            "Scan ahead"
+                        ),
+                        description = "Report current obstacle detection readiness and visible obstacles",
+                        onExecute = {
+                            val msg = buildNavigateStatusMessage(
+                                cameraState = cameraController.state.value,
+                                yolo = cameraController.yoloState.value,
+                                diagnostics = cameraController.diagnostics.value,
+                                monotonicNowMs = monotonicClock(),
+                                maxFrameAgeMs = repeatMaxAgeMs
+                            )
+                            VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_navigate_repeat",
+                        screenContext = screenContext,
+                        visibleLabel = "REPEAT",
+                        canonicalCommand = "Repeat",
+                        aliases = listOf("Repeat alert", "Repeat last alert", "Say again"),
+                        description = "Repeat the latest current obstacle announcement if still valid",
                         onExecute = {
                             val cameraState = cameraController.state.value
                             val yolo = cameraController.yoloState.value
                             val diagnostics = cameraController.diagnostics.value
-                            val msg = when {
-                                cameraState is CameraState.PermissionRequired ->
-                                    "Camera permission is required for visual assistance."
-                                cameraState is CameraState.Error ->
-                                    "Camera unavailable. Visual assistance stopped."
-                                cameraState is CameraState.Idle || cameraState is CameraState.Paused ->
-                                    "Camera is not active. Visual assistance stopped."
-                                cameraState is CameraState.Initializing ->
-                                    "Starting visual assistance."
-                                yolo.isInitializing || yolo.statusCode == DetectorStatusCode.INITIALIZING ->
-                                    "Starting visual assistance. Object detection is initializing."
-                                yolo.statusCode == DetectorStatusCode.MODEL_MISSING ||
-                                    yolo.statusCode == DetectorStatusCode.MODEL_LOAD_ERROR ||
-                                    yolo.statusCode == DetectorStatusCode.MODEL_SCHEMA_MISMATCH ||
-                                    yolo.statusCode == DetectorStatusCode.CLOSED ->
-                                    "Object detection unavailable."
-                                yolo.statusCode == DetectorStatusCode.INFERENCE_ERROR ->
-                                    "Visual assistance interrupted."
-                                yolo.isFrameStale ->
-                                    "Visual assistance interrupted. Waiting for live camera frames."
-                                cameraState is CameraState.Streaming &&
-                                    diagnostics.receivedFrameCount == 0L &&
-                                    yolo.lastValidFrameTimestampMs == 0L ->
-                                    "Starting visual assistance."
-                                !yolo.isReady ->
-                                    "Object detection unavailable."
-                                yolo.relevantObstacles.isNotEmpty() -> {
-                                    val top = yolo.relevantObstacles.first()
-                                    "${yolo.detections.size} object(s) detected. Primary: ${top.message}."
-                                }
-                                yolo.detections.isNotEmpty() ->
-                                    "${yolo.detections.size} object(s) detected."
-                                else ->
-                                    "No objects detected at the moment."
+                            val nowMs = monotonicClock()
+
+                            val freshStatus = buildNavigateStatusMessage(
+                                cameraState = cameraState,
+                                yolo = yolo,
+                                diagnostics = diagnostics,
+                                monotonicNowMs = nowMs,
+                                maxFrameAgeMs = repeatMaxAgeMs
+                            )
+
+                            val isReadyAndFresh = cameraState is CameraState.Streaming &&
+                                yolo.isReady &&
+                                !yolo.isInitializing &&
+                                !yolo.isFrameStale &&
+                                (yolo.lastValidFrameTimestampMs == 0L || (nowMs - yolo.lastValidFrameTimestampMs) <= repeatMaxAgeMs)
+
+                            val ann = yolo.announcementDiagnostics
+                            val candidateRepeat = ann.lastCompletedMessage ?: ann.activeAlertMessage
+                            val activeTrackIds = yolo.trackingDiagnostics.activeTrackIds.toSet()
+                            val hasActiveTrack = ann.associatedTrackIds.isNotEmpty() &&
+                                ann.associatedTrackIds.any { activeTrackIds.contains(it) } &&
+                                yolo.relevantObstacles.any { obs -> obs.groupedTrackIds.any { ann.associatedTrackIds.contains(it) } }
+                            val isAgeValid = ann.lastAnnouncementAgeMs == null || ann.lastAnnouncementAgeMs <= repeatMaxAgeMs
+
+                            val msg = if (isReadyAndFresh && candidateRepeat != null && hasActiveTrack && isAgeValid) {
+                                candidateRepeat
+                            } else if (candidateRepeat != null) {
+                                "Previous warning is no longer current. $freshStatus"
+                            } else {
+                                freshStatus
                             }
                             VoiceActionResult.Success(msg)
                         }
                     )
                 )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_stop_speaking",
+                        screenContext = screenContext,
+                        visibleLabel = "STOP SPEAKING",
+                        canonicalCommand = "Stop speaking",
+                        aliases = listOf("Stop speech", "Be quiet", "Silence", "Quiet"),
+                        description = "Stop current non-emergency obstacle speech output",
+                        onExecute = {
+                            onStopSpeaking?.invoke()
+                            VoiceActionResult.HandledSilently
+                        }
+                    )
+                )
+                if (onSwitchMode != null) {
+                    actions.add(
+                        VoiceAction(
+                            id = "camera_switch_read",
+                            screenContext = screenContext,
+                            visibleLabel = "READ MODE",
+                            canonicalCommand = "Read mode",
+                            aliases = listOf("Switch to read", "Read text"),
+                            description = "Switch from obstacle detection to document reading mode",
+                            onExecute = {
+                                onSwitchMode(VisionMode.READ)
+                                VoiceActionResult.Success("Switching to Read mode.")
+                            }
+                        )
+                    )
+                    actions.add(
+                        VoiceAction(
+                            id = "camera_switch_currency",
+                            screenContext = screenContext,
+                            visibleLabel = "CURRENCY MODE",
+                            canonicalCommand = "Currency mode",
+                            aliases = listOf("Switch to currency", "Scan currency"),
+                            description = "Switch from obstacle detection to currency recognition mode",
+                            onExecute = {
+                                onSwitchMode(VisionMode.CURRENCY)
+                                VoiceActionResult.Success("Switching to Currency mode.")
+                            }
+                        )
+                    )
+                    actions.add(
+                        VoiceAction(
+                            id = "camera_switch_people",
+                            screenContext = screenContext,
+                            visibleLabel = "PEOPLE MODE",
+                            canonicalCommand = "People mode",
+                            aliases = listOf("Switch to people", "Recognize people"),
+                            description = "Switch from obstacle detection to face recognition mode",
+                            onExecute = {
+                                onSwitchMode(VisionMode.PEOPLE)
+                                VoiceActionResult.Success("Switching to People mode.")
+                            }
+                        )
+                    )
+                }
             }
 
             VisionMode.CURRENCY -> {
@@ -1163,5 +1284,63 @@ object ScreenVoiceActions {
             result = result.replace(word, digit)
         }
         return result.replace(Regex("[^0-9+]"), "")
+    }
+
+    private fun buildNavigateStatusMessage(
+        cameraState: CameraState,
+        yolo: YoloDebugState,
+        diagnostics: FrameAnalysisDiagnostics,
+        monotonicNowMs: Long,
+        maxFrameAgeMs: Long
+    ): String {
+        return when {
+            cameraState is CameraState.PermissionRequired ->
+                "Camera permission is required for visual assistance."
+            cameraState is CameraState.Error ->
+                "Camera unavailable. Visual assistance stopped."
+            cameraState is CameraState.Idle || cameraState is CameraState.Paused ->
+                "Camera is not active. Visual assistance stopped."
+            cameraState is CameraState.Initializing ->
+                "Starting visual assistance."
+            yolo.isInitializing || yolo.statusCode == DetectorStatusCode.INITIALIZING ->
+                "Starting visual assistance. Object detection is initializing."
+            yolo.statusCode == DetectorStatusCode.MODEL_MISSING ||
+                yolo.statusCode == DetectorStatusCode.MODEL_LOAD_ERROR ||
+                yolo.statusCode == DetectorStatusCode.MODEL_SCHEMA_MISMATCH ||
+                yolo.statusCode == DetectorStatusCode.CLOSED ->
+                "Object detection unavailable."
+            yolo.statusCode == DetectorStatusCode.INFERENCE_ERROR ->
+                "Visual assistance interrupted."
+            yolo.isFrameStale ->
+                "Visual assistance interrupted. Waiting for live camera frames."
+            yolo.lastValidFrameTimestampMs > 0L && (monotonicNowMs - yolo.lastValidFrameTimestampMs) > maxFrameAgeMs ->
+                "Visual assistance interrupted. Waiting for live camera frames."
+            cameraState is CameraState.Streaming &&
+                diagnostics.receivedFrameCount == 0L &&
+                yolo.lastValidFrameTimestampMs == 0L ->
+                "Starting visual assistance."
+            !yolo.isReady ->
+                "Object detection unavailable."
+            else -> {
+                val activeRelevant = yolo.relevantObstacles.filter { cand ->
+                    val obsAge = cand.spatialAssessment?.lastObservationAgeMs ?: 0L
+                    obsAge == 0L
+                }
+                if (activeRelevant.isNotEmpty()) {
+                    val summary = AlertMessageFormatter.formatMultiClause(
+                        activeRelevant.take(2).map { it.spokenMessage }
+                    )
+                    summary.ifBlank { "${activeRelevant.size} obstacle candidate(s) detected." }
+                } else {
+                    "No objects detected at the moment."
+                }
+            }
+        }
+    }
+
+    private fun safeMonotonicUptimeMs(): Long = try {
+        SystemClock.uptimeMillis()
+    } catch (_: Throwable) {
+        System.currentTimeMillis()
     }
 }

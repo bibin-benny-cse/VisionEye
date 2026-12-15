@@ -126,6 +126,7 @@ class VisionEyeApplication : Application() {
             speechController = sc
         )
         voiceController = vc
+        mm.addListener(vc)
     }
 
     companion object {

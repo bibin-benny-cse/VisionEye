@@ -1,5 +1,6 @@
 package com.bibin.visioneye.voice
 
+import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.speech.SpeechController
 import com.bibin.visioneye.speech.SpeechPriority
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,11 @@ import org.junit.Test
 class FakeVoiceSpeechController : SpeechController {
     val spokenMessages = mutableListOf<Pair<String, SpeechPriority>>()
     var stopCount = 0
+    var suspendCount = 0
+    var resumeCount = 0
+    val listeningActiveHistory = mutableListOf<Boolean>()
+    var isSuspendedNow = false
+    var isListeningNow = false
 
     override fun speak(utterance: String, priority: SpeechPriority) {
         spokenMessages.add(Pair(utterance, priority))
@@ -23,6 +29,21 @@ class FakeVoiceSpeechController : SpeechController {
 
     override fun stop() {
         stopCount++
+    }
+
+    override fun suspendNonCriticalSpeech(reason: String) {
+        suspendCount++
+        isSuspendedNow = true
+    }
+
+    override fun resumeNonCriticalSpeech() {
+        resumeCount++
+        isSuspendedNow = false
+    }
+
+    override fun notifyListeningActive(active: Boolean) {
+        listeningActiveHistory.add(active)
+        isListeningNow = active
     }
 }
 
@@ -180,5 +201,111 @@ class VoiceControllerTest {
 
         assertFalse(controller.isListening())
         assertTrue(controller.state.value is VoiceInputState.Idle)
+    }
+
+    @Test
+    fun startListening_suspendsNonCriticalSpeechAndRestoresOnCompletion() = runBlocking {
+        var execCount = 0
+        registry.register(
+            VoiceAction(
+                id = "nav_cmd",
+                screenContext = VoiceScreenContext.MAIN_DASHBOARD,
+                visibleLabel = "NAVIGATE",
+                canonicalCommand = "Navigate",
+                onExecute = {
+                    execCount++
+                    VoiceActionResult.Success("Opening Navigate.")
+                }
+            )
+        )
+
+        controller.startListening()
+        assertEquals(1, fakeSpeech.suspendCount)
+        assertTrue(fakeSpeech.isSuspendedNow)
+        assertTrue(fakeSpeech.isListeningNow)
+
+        mockEngine.simulateResults(listOf("Navigate"))
+
+        assertEquals(1, execCount)
+        assertEquals(1, fakeSpeech.resumeCount)
+        assertFalse(fakeSpeech.isSuspendedNow)
+        assertFalse(fakeSpeech.isListeningNow)
+        assertEquals(listOf(true, false), fakeSpeech.listeningActiveHistory)
+        controller.cancel()
+    }
+
+    @Test
+    fun recognitionError_restoresSpeechSuspensionCleanly() = runBlocking {
+        controller.startListening()
+        assertTrue(fakeSpeech.isSuspendedNow)
+
+        mockEngine.simulateError(3, "Audio recording error")
+
+        assertFalse(fakeSpeech.isSuspendedNow)
+        assertFalse(fakeSpeech.isListeningNow)
+        assertEquals(1, fakeSpeech.resumeCount)
+        assertTrue(fakeSpeech.spokenMessages.any { it.first.contains("Audio capture error") })
+        controller.cancel()
+    }
+
+    @Test
+    fun partialAndDuplicateResults_executeCommandAtMostOnce() = runBlocking {
+        var execCount = 0
+        registry.register(
+            VoiceAction(
+                id = "nav_cmd",
+                screenContext = VoiceScreenContext.MAIN_DASHBOARD,
+                visibleLabel = "NAVIGATE",
+                canonicalCommand = "Navigate",
+                onExecute = {
+                    execCount++
+                    VoiceActionResult.Success("Done")
+                }
+            )
+        )
+
+        controller.startListening()
+        mockEngine.simulatePartialResults(listOf("Navigate"))
+        assertEquals("Partial results must not execute commands", 0, execCount)
+
+        mockEngine.simulateResults(listOf("Navigate"))
+        assertEquals("First final result executes command once", 1, execCount)
+
+        // Simulate duplicate delivery on the already-completed session
+        controller.onResults(listOf("Navigate"))
+        assertEquals("Duplicate final result for completed session must be ignored", 1, execCount)
+        controller.cancel()
+    }
+
+    @Test
+    fun obsoleteCallbacksAfterCancel_areIgnoredAndSuspensionReleased() = runBlocking {
+        controller.startListening()
+        assertTrue(fakeSpeech.isSuspendedNow)
+
+        controller.cancel()
+        assertFalse(fakeSpeech.isSuspendedNow)
+        assertTrue(controller.state.value is VoiceInputState.Idle)
+
+        val msgsBefore = fakeSpeech.spokenMessages.size
+        // Obsolete callback arriving after cancellation
+        controller.onError(7, "No match")
+
+        assertTrue(controller.state.value is VoiceInputState.Idle)
+        assertEquals("Obsolete error after cancel must not speak", msgsBefore, fakeSpeech.spokenMessages.size)
+    }
+
+    @Test
+    fun modeChangeDuringListening_cancelsSessionAndRestoresTts() = runBlocking {
+        controller.startListening()
+        assertTrue(controller.isListening())
+        assertTrue(fakeSpeech.isSuspendedNow)
+
+        controller.onModeChanged(VisionMode.SOS, VisionMode.NAVIGATE)
+
+        assertFalse(controller.isListening())
+        assertFalse(fakeSpeech.isSuspendedNow)
+        assertFalse(fakeSpeech.isListeningNow)
+        assertTrue(controller.state.value is VoiceInputState.Idle)
+        assertEquals("Mode changed (NAVIGATE -> SOS)", controller.diagnostics.value.lastSessionTerminationReason)
     }
 }

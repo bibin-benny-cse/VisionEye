@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Callbacks from the speech recognition provider.
@@ -19,6 +20,7 @@ interface RecognitionCallback {
     fun onReadyForSpeech() {}
     fun onBeginningOfSpeech() {}
     fun onEndOfSpeech() {}
+    fun onPartialResults(partialHypotheses: List<String>) {}
     fun onError(errorCode: Int, errorMessage: String)
     fun onResults(hypotheses: List<String>)
 }
@@ -65,6 +67,9 @@ class AndroidSpeechRecognitionEngine(
     private var speechRecognizer: SpeechRecognizer? = null
     private var activeCallback: RecognitionCallback? = null
     private var isListeningActive = false
+    private val sessionSequence = AtomicLong(0L)
+    @Volatile
+    private var boundSessionId = 0L
 
     override val isRecognitionAvailable: Boolean
         get() = try {
@@ -99,10 +104,15 @@ class AndroidSpeechRecognitionEngine(
     }
 
     override fun startListening(locale: Locale, callback: RecognitionCallback) {
+        val targetSessionId = sessionSequence.incrementAndGet()
         mainHandler.post {
-            activeCallback = callback
+            if (sessionSequence.get() != targetSessionId) {
+                return@post
+            }
             val recognizer = ensureRecognizerOnMainThread()
             if (recognizer == null) {
+                isListeningActive = false
+                activeCallback = null
                 callback.onError(
                     SpeechRecognizer.ERROR_CLIENT,
                     "Speech recognition service is not available on this device"
@@ -110,13 +120,25 @@ class AndroidSpeechRecognitionEngine(
                 return@post
             }
 
+            if (isListeningActive) {
+                try {
+                    recognizer.cancel()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to cancel prior recognizer before restart", t)
+                }
+                isListeningActive = false
+            }
+
+            boundSessionId = targetSessionId
+            activeCallback = callback
+
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale.toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                // Request on-device recognition if available
+                // Prefer on-device recognition only when OS reports availability; not guaranteed offline
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isOfflineRecognitionAvailable) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -128,14 +150,18 @@ class AndroidSpeechRecognitionEngine(
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to start listening", t)
                 isListeningActive = false
-                callback.onError(SpeechRecognizer.ERROR_CLIENT, t.message ?: "Failed to start listening")
+                if (boundSessionId == targetSessionId) {
+                    activeCallback = null
+                    callback.onError(SpeechRecognizer.ERROR_CLIENT, t.message ?: "Failed to start listening")
+                }
             }
         }
     }
 
     override fun stopListening() {
+        val targetSession = boundSessionId
         mainHandler.post {
-            if (isListeningActive) {
+            if (isListeningActive && boundSessionId == targetSession) {
                 try {
                     speechRecognizer?.stopListening()
                 } catch (t: Throwable) {
@@ -146,8 +172,11 @@ class AndroidSpeechRecognitionEngine(
     }
 
     override fun cancel() {
+        sessionSequence.incrementAndGet()
+        boundSessionId = 0L
         mainHandler.post {
             isListeningActive = false
+            activeCallback = null
             try {
                 speechRecognizer?.cancel()
             } catch (t: Throwable) {
@@ -157,6 +186,8 @@ class AndroidSpeechRecognitionEngine(
     }
 
     override fun destroy() {
+        sessionSequence.incrementAndGet()
+        boundSessionId = 0L
         mainHandler.post {
             isListeningActive = false
             activeCallback = null
@@ -171,12 +202,20 @@ class AndroidSpeechRecognitionEngine(
     }
 
     private fun createListener(): RecognitionListener = object : RecognitionListener {
+        private fun currentCallbackIfSessionValid(): RecognitionCallback? {
+            val cb = activeCallback ?: return null
+            if (boundSessionId == 0L || boundSessionId != sessionSequence.get()) {
+                return null
+            }
+            return cb
+        }
+
         override fun onReadyForSpeech(params: Bundle?) {
-            activeCallback?.onReadyForSpeech()
+            currentCallbackIfSessionValid()?.onReadyForSpeech()
         }
 
         override fun onBeginningOfSpeech() {
-            activeCallback?.onBeginningOfSpeech()
+            currentCallbackIfSessionValid()?.onBeginningOfSpeech()
         }
 
         override fun onRmsChanged(rmsdB: Float) {}
@@ -185,23 +224,32 @@ class AndroidSpeechRecognitionEngine(
 
         override fun onEndOfSpeech() {
             isListeningActive = false
-            activeCallback?.onEndOfSpeech()
+            currentCallbackIfSessionValid()?.onEndOfSpeech()
         }
 
         override fun onError(error: Int) {
             isListeningActive = false
             val message = getErrorMessage(error)
             Log.w(TAG, "SpeechRecognizer error: $error ($message)")
-            activeCallback?.onError(error, message)
+            val cb = currentCallbackIfSessionValid()
+            activeCallback = null
+            cb?.onError(error, message)
         }
 
         override fun onResults(results: Bundle?) {
             isListeningActive = false
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList<String>()
-            activeCallback?.onResults(matches)
+            val cb = currentCallbackIfSessionValid()
+            activeCallback = null
+            cb?.onResults(matches)
         }
 
-        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onPartialResults(partialResults: Bundle?) {
+            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList<String>()
+            if (partial.isNotEmpty()) {
+                currentCallbackIfSessionValid()?.onPartialResults(partial)
+            }
+        }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
