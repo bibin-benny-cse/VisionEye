@@ -408,7 +408,7 @@ object ScreenVoiceActions {
                         visibleLabel = if (getShowDebugOverlay()) "MASK: ON" else "MASK: OFF",
                         canonicalCommand = if (getShowDebugOverlay()) "Mask off" else "Mask on",
                         aliases = listOf("Toggle mask", "Mask on", "Mask off", "Show mask", "Hide mask"),
-                        description = "Toggle sidewalk and road segmentation mask overlay",
+                        description = "Toggle floor, sidewalk, and road segmentation mask overlay",
                         onExecute = {
                             onToggleOverlay()
                             val newState = if (getShowDebugOverlay()) "on" else "off"
@@ -423,7 +423,7 @@ object ScreenVoiceActions {
                         visibleLabel = "STATUS",
                         canonicalCommand = "Status",
                         aliases = listOf("Path status", "Path assistance", "Walkable path mode", "Walkable path", "What is ahead", "What's ahead", "Scan path"),
-                        description = "Report current sidewalk or road status",
+                        description = "Report current floor, sidewalk, or road status",
                         onExecute = {
                             val msg = buildPathStatusMessage(
                                 cameraState = cameraController.state.value,

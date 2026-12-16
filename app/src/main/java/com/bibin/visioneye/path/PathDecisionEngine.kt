@@ -74,26 +74,34 @@ class PathDecisionEngine(
         val center = output.center
         val right = output.right
 
-        val minSidewalk = config.minConfirmedSidewalkRatio
-        val uncertainSidewalkFloor = (minSidewalk - config.uncertainSidewalkMargin).coerceAtLeast(0f)
+        val floorDecision = pickDirectionalSurface(
+            leftRatio = left.floorRatio,
+            centerRatio = center.floorRatio,
+            rightRatio = right.floorRatio,
+            minRatio = config.minConfirmedFloorRatio,
+            centerTolerance = config.sidewalkCenterDominanceTolerance,
+            aheadType = PathSurfaceType.FLOOR_AHEAD,
+            leftType = PathSurfaceType.FLOOR_LEFT,
+            rightType = PathSurfaceType.FLOOR_RIGHT
+        )
+        val sidewalkDecision = pickDirectionalSurface(
+            leftRatio = left.sidewalkRatio,
+            centerRatio = center.sidewalkRatio,
+            rightRatio = right.sidewalkRatio,
+            minRatio = config.minConfirmedSidewalkRatio,
+            centerTolerance = config.sidewalkCenterDominanceTolerance,
+            aheadType = PathSurfaceType.SIDEWALK_AHEAD,
+            leftType = PathSurfaceType.SIDEWALK_LEFT,
+            rightType = PathSurfaceType.SIDEWALK_RIGHT
+        )
 
-        val centerSidewalk = center.sidewalkRatio
-        val leftSidewalk = left.sidewalkRatio
-        val rightSidewalk = right.sidewalkRatio
-        val maxSidewalk = maxOf(centerSidewalk, leftSidewalk, rightSidewalk)
-
-        if (centerSidewalk >= minSidewalk &&
-            centerSidewalk >= leftSidewalk - config.sidewalkCenterDominanceTolerance &&
-            centerSidewalk >= rightSidewalk - config.sidewalkCenterDominanceTolerance
-        ) {
-            return PathSurfaceType.SIDEWALK_AHEAD
+        if (floorDecision != null && sidewalkDecision != null) {
+            val totalFloor = left.floorRatio + center.floorRatio + right.floorRatio
+            val totalSidewalk = left.sidewalkRatio + center.sidewalkRatio + right.sidewalkRatio
+            return if (totalFloor >= totalSidewalk) floorDecision else sidewalkDecision
         }
-        if (leftSidewalk >= minSidewalk && leftSidewalk >= rightSidewalk) {
-            return PathSurfaceType.SIDEWALK_LEFT
-        }
-        if (rightSidewalk >= minSidewalk) {
-            return PathSurfaceType.SIDEWALK_RIGHT
-        }
+        if (floorDecision != null) return floorDecision
+        if (sidewalkDecision != null) return sidewalkDecision
 
         val minRoad = config.minConfirmedRoadRatio
         val uncertainRoadFloor = (minRoad - config.uncertainRoadMargin).coerceAtLeast(0f)
@@ -101,12 +109,45 @@ class PathDecisionEngine(
             return PathSurfaceType.ROAD_AHEAD
         }
 
-        // Borderline sidewalk or road evidence is suppressed as uncertain rather than presented as confirmed
-        if (maxSidewalk >= uncertainSidewalkFloor || center.roadRatio >= uncertainRoadFloor) {
+        val uncertainFloorFloor = (config.minConfirmedFloorRatio - config.uncertainFloorMargin).coerceAtLeast(0f)
+        val uncertainSidewalkFloor = (config.minConfirmedSidewalkRatio - config.uncertainSidewalkMargin).coerceAtLeast(0f)
+        val maxFloor = maxOf(center.floorRatio, left.floorRatio, right.floorRatio)
+        val maxSidewalk = maxOf(center.sidewalkRatio, left.sidewalkRatio, right.sidewalkRatio)
+
+        // Borderline floor, sidewalk, or road evidence is suppressed as uncertain rather than confirmed
+        if (maxFloor >= uncertainFloorFloor ||
+            maxSidewalk >= uncertainSidewalkFloor ||
+            center.roadRatio >= uncertainRoadFloor
+        ) {
             return PathSurfaceType.UNCERTAIN
         }
 
-        return PathSurfaceType.NO_SIDEWALK
+        return PathSurfaceType.NO_PATH
+    }
+
+    private fun pickDirectionalSurface(
+        leftRatio: Float,
+        centerRatio: Float,
+        rightRatio: Float,
+        minRatio: Float,
+        centerTolerance: Float,
+        aheadType: PathSurfaceType,
+        leftType: PathSurfaceType,
+        rightType: PathSurfaceType
+    ): PathSurfaceType? {
+        if (centerRatio >= minRatio &&
+            centerRatio >= leftRatio - centerTolerance &&
+            centerRatio >= rightRatio - centerTolerance
+        ) {
+            return aheadType
+        }
+        if (leftRatio >= minRatio && leftRatio >= rightRatio) {
+            return leftType
+        }
+        if (rightRatio >= minRatio) {
+            return rightType
+        }
+        return null
     }
 
     fun reset() = synchronized(lock) {

@@ -1,71 +1,47 @@
-# Walkable Path Assistance Mode (`PATH_ASSISTANCE`) — Implementation Report
+# Walkable Path Assistance Mode (`PATH_ASSISTANCE`) — Indoor & Outdoor Report
 
 ## 1. Summary
 
-Implemented a dedicated **Walkable Path Assistance (`PATH_ASSISTANCE`)** mode using the existing VisionEye Kotlin, Jetpack Compose, CameraX, Speech, and TensorFlow Lite architecture, powered by a pretrained **BiSeNetV2 Cityscapes** semantic segmentation model from `PINTO0309/PINTO_model_zoo` (`057_BiSeNetV2`).
+Extended VisionEye's single **Walkable Path Assistance (`PATH_ASSISTANCE`)** mode to support **both indoor floors/corridors and outdoor sidewalks/roads** using one pretrained on-device semantic segmentation model: **DeepLabV3 MobileNetV2 ADE20K** (`deeplabv3_ade20k.tflite`).
 
-All unrelated assistance modes (`NAVIGATE`, `READ`, `CURRENCY`, `PEOPLE`, `NAVIGATION`, `SOS`) remain preserved. No Gradle build or physical device test was executed by the agent; Android Studio compilation and physical validation on the POCO F5 remain with the project owner.
+No separate indoor mode was created. Only one segmentation model is ever loaded or run at a time, while `PathConfig.bisenetv2Fallback()` preserves the previous Cityscapes configuration cleanly. All unrelated modes (`NAVIGATE`, `READ`, `CURRENCY`, `PEOPLE`, `NAVIGATION`, `SOS`) remain untouched.
 
 ---
 
-## 2. Model Source, License, and Tensor Configuration
+## 2. Verified Pretrained Model & Tensor Configuration
 
 | Attribute | Value |
 | :--- | :--- |
-| **Source** | [`PINTO0309/PINTO_model_zoo/057_BiSeNetV2`](https://github.com/PINTO0309/PINTO_model_zoo/tree/main/057_BiSeNetV2) (`https://s3.ap-northeast-2.wasabisys.com/pinto-model-zoo/057_BiSeNetV2/resources.tar.gz`) |
-| **Original Archive File** | `01_cityscapes/04_float16_quantization/bisenetv2_cityscapes_480x640_float16_quant.tflite` |
-| **Installed Asset Path** | `app/src/main/assets/models/bisenetv2_cityscapes.tflite` |
-| **File Size** | `4,997,600` bytes (~4.77 MB) |
-| **Upstream Implementation** | [`MaybeShewill-CV/bisenetv2-tensorflow`](https://github.com/MaybeShewill-CV/bisenetv2-tensorflow) |
-| **License** | MIT License (`MaybeShewill-CV/bisenetv2-tensorflow/blob/master/LICENSE`); trained on Cityscapes (academic / non-commercial dataset terms) |
-| **Input Tensor** | `input_tensor`: `[1, 480, 640, 3]` (NHWC), `FLOAT32`, RGB normalized via `(pixel / 255.0 - 0.5) / 0.5` (`[-1.0, 1.0]`) |
-| **Output Tensor** | `final_output`: `[480, 640]` (2D class-ID map after graph-internal `RESIZE_BILINEAR` → `SOFTMAX` → `ARG_MAX` → `RESHAPE`), `INT64` |
-| **Built-in Operators** | 14 standard TFLite built-in ops (zero custom / Flex ops; FP16 weight storage dequantized internally) |
-| **Supported Target Classes** | Cityscapes `trainId 0 = road`, `trainId 1 = sidewalk` (full 19-class list in `app/src/main/assets/models/cityscapes_labels.txt`) |
-
-See [PATH_MODEL_SETUP.md](PATH_MODEL_SETUP.md) for the complete verified FlatBuffer contract.
+| **Model Source** | [`sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2`](https://github.com/tensorflow/tfhub.dev/blob/master/assets/docs/sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2.md) (`https://tfhub.dev/sayakpaul/lite-model/deeplabv3-mobilenetv2-ade20k/1/default/2?lite-format=tflite`) |
+| **Installed Model Asset** | `app/src/main/assets/models/deeplabv3_ade20k.tflite` (`2,419,921` bytes) |
+| **Installed Label Asset** | `app/src/main/assets/models/ade20k_labels.txt` (`2,835` bytes, extracted directly from model metadata) |
+| **License** | Apache License 2.0 (permitted for redistribution) |
+| **Input Tensor** | `sub_7`: `[1, 513, 513, 3]` (NHWC), `FLOAT32`, RGB `(pixel / 127.5f) - 1.0f` (`[-1.0, 1.0]`) |
+| **Output Tensor** | `ResizeBilinear_2`: `[1, 513, 513, 151]` (NHWC), `FLOAT32` (151 ADE20K classes `0..150`) |
+| **Runtime Ops** | 10 standard built-in TFLite ops (`ADD`, `AVERAGE_POOL_2D`, `CONCATENATION`, `CONV_2D`, `DEPTHWISE_CONV_2D`, `DEQUANTIZE`, `MUL`, `RESIZE_BILINEAR`, `BATCH_TO_SPACE_ND`, `SPACE_TO_BATCH_ND`) |
+| **Supported Target Classes** | `4 = floor;flooring` (Indoor floor), `12 = sidewalk;pavement` (Outdoor sidewalk), `7 = road;route` (Road) |
+| **Stairs Policy** | Excluded from walkable classification and omitted due to low ADE20K MobileNetV2 stair reliability (`32.04%` overall val mIoU) |
 
 ---
 
-## 3. Architecture & Modified / Added Files
+## 3. Exact Files Modified & Added
 
-### Added Files
-- `app/src/main/assets/models/bisenetv2_cityscapes.tflite`: Verified pretrained BiSeNetV2 Cityscapes segmentation binary (`4,997,600` bytes).
-- `app/src/main/assets/models/cityscapes_labels.txt`: 19 canonical Cityscapes semantic class names matching `trainId 0..18`.
-- `app/src/main/java/com/bibin/visioneye/path/PathModels.kt`: `PathConfig` (RGB `mean=0.5f, std=0.5f`, `roadClassId=0`, `sidewalkClassId=1`), `PathSurfaceType`, `PathRegionStats`, `PathSegmentationMask`, `PathSegmentationOutput`, `PathDecisionResult`, and `PathAssistanceState`.
-- `app/src/main/java/com/bibin/visioneye/path/PathSegmenter.kt`: `BiSeNetV2PathSegmenter` with background TFLite interpreter initialization, rank-2/3/4 output tensor validation (supporting the PINTO `[480, 640]` `INT64` class map output), upright camera rotation followed by single-pass direct bilinear resizing (`Paint.FILTER_BITMAP_FLAG`, zero gray letterbox bars) into reusable `640 x 480` scratch buffers, RGB `(pixel / 127.5 - 1.0)` LUT normalization, and direct output sampling onto the lower half (`roiTopFraction = 0.50f`) across left, center, and right regions plus a compact overlay grid (`96 x 96`).
-- `app/src/main/java/com/bibin/visioneye/path/PathDecisionEngine.kt`: Region threshold evaluation (confirmed sidewalk >= `22%`, uncertain `[16%..22%)`, road >= `22%`), consecutive-frame stability (`2` frames), announcement cooldown (`5000 ms`), and conservative speech wording (`"Sidewalk ahead."`, `"Sidewalk on the left."`, `"Sidewalk on the right."`, `"Road ahead."`, `"No sidewalk detected."`) without safety or clear-path claims.
-- `app/src/main/java/com/bibin/visioneye/path/PathFrameAnalyzer.kt`: Mode-aware `FrameAnalyzer` running at a modest default cadence (`700 ms`), bounded to `VisionMode.PATH_ASSISTANCE`, using session fencing, reusable `VisionFrame` conversion, and `SpeechController` priority announcements.
-- `app/src/main/java/com/bibin/visioneye/ui/components/PathOverlay.kt`: Translucent green (sidewalk) and purple (road) mask overlay mapped with exact camera-preview scaling (`FILL_CENTER` aspect-ratio crop compensation) so rendered overlays match live CameraX preview framing.
-- `docs/modes/PATH_MODEL_SETUP.md`: Verified model provenance, tensor schema, normalization, and manual installation guide.
-- `app/src/test/java/com/bibin/visioneye/path/PathDecisionAndVoiceTest.kt`: Pure-JVM unit tests for `PathDecisionEngine`, `PathConfig` model contract defaults, and `PATH_ASSISTANCE` voice actions.
-
-### Updated Files
-- `app/src/main/java/com/bibin/visioneye/core/mode/VisionMode.kt`: Added `PATH_ASSISTANCE` mode and voice aliases.
-- `app/src/main/java/com/bibin/visioneye/camera/CameraController.kt` & `CameraManager.kt`: Added `pathState: StateFlow<PathAssistanceState>` and `PATH_ASSISTANCE` pipeline/speech lifecycle wiring so only the active mode's analyzer runs.
-- `app/src/main/java/com/bibin/visioneye/VisionEyeApplication.kt`: Wired `PathSegmenter`, `PathDecisionEngine`, and `PathFrameAnalyzer`, and ensured proper cleanup.
-- `app/src/main/java/com/bibin/visioneye/voice/ScreenVoiceActions.kt`: Added main-screen launch aliases (`"Walkable path mode"`, `"Path assistance"`) and `PATH_ASSISTANCE` voice actions (`"Status"`, `"Repeat"`, `"Stop speaking"`, `"Go home"`).
-- `app/src/main/java/com/bibin/visioneye/ui/VisionEyeApp.kt`: Routed `VisionMode.PATH_ASSISTANCE` to `CameraAssistanceScreen` with path analyzer lifecycle binding.
-- `app/src/main/java/com/bibin/visioneye/ui/screens/MainScreen.kt`: Added accessible "Walkable Path Assistance" launch button preserving existing modes.
-- `app/src/main/java/com/bibin/visioneye/ui/screens/CameraAssistanceScreen.kt`: Added `PATH_ASSISTANCE` status banner, live surface description, `PathMaskOverlay`, and recovery/retry wiring while preserving existing NAVIGATE UI.
+- `app/src/main/assets/models/deeplabv3_ade20k.tflite`: Installed verified Apache-2.0 DeepLabV3 ADE20K TFLite binary (`2,419,921` bytes).
+- `app/src/main/assets/models/ade20k_labels.txt`: Installed 151-class label file extracted directly from the model's embedded metadata.
+- `app/src/main/assets/models/README.md`: Updated model inventory table.
+- `app/src/main/java/com/bibin/visioneye/path/PathModels.kt`: Switched default `PathConfig()` to ADE20K (`floorClassId = 4`, `roadClassId = 7`, `sidewalkClassId = 12`, RGB `[-1.0, 1.0]`), preserved `PathConfig.bisenetv2Fallback()`, added `PathSurfaceType.FLOOR_AHEAD/FLOOR_LEFT/FLOOR_RIGHT/NO_PATH` (`"Path not identified."`), `PathRegionStats.floorRatio`, `PathSegmentationMask.CLASS_FLOOR`, and `PathAssistanceState` floor ratios.
+- `app/src/main/java/com/bibin/visioneye/path/PathSegmenter.kt`: Configured defaults for `[1, 513, 513, 3] -> [1, 513, 513, 151]` `NHWC_LOGITS`, preserved single-pass upright rotation + direct bilinear resize + `(pixel / 127.5 - 1.0)` LUT packing, validated `floorClassId` against output channels, and counted floor/sidewalk/road proportions in the lower half (`roiTopFraction = 0.50f`).
+- `app/src/main/java/com/bibin/visioneye/path/PathDecisionEngine.kt`: Extended directional regional classification to recognize indoor floors (`"Floor ahead."`, `"Floor on the left."`, `"Floor on the right."`), outdoor sidewalks (`"Sidewalk ahead."`, etc.), roads (`"Road ahead."`), uncertain surfaces (silent), and `"Path not identified."` without merging walls/stairs/terrain or altering conservative thresholds.
+- `app/src/main/java/com/bibin/visioneye/path/PathFrameAnalyzer.kt`: Propagated `leftFloorRatio`, `centerFloorRatio`, `rightFloorRatio` to `PathAssistanceState`.
+- `app/src/main/java/com/bibin/visioneye/ui/screens/CameraAssistanceScreen.kt`: Rendered both `CLASS_FLOOR` and `CLASS_SIDEWALK` as translucent green (`0x6600E676`), `CLASS_ROAD` as translucent purple (`0x66AA00FF`), and other classes transparent in `PathMaskOverlay`; updated status caption cleanly.
+- `app/src/main/java/com/bibin/visioneye/voice/ScreenVoiceActions.kt`: Updated mask/status action descriptions; preserves `Status`, `Repeat`, `Stop speaking`, `Mask on`/`off`, and `Go home`.
+- `app/src/test/java/com/bibin/visioneye/path/PathDecisionAndVoiceTest.kt`: Added indoor floor directional tests, `"Path not identified."` test, and ADE20K + BiSeNetV2 fallback config assertions.
+- `docs/modes/PATH_MODEL_SETUP.md` & `docs/modes/PATH_ASSISTANCE_REPORT.md`: Updated provenance, schema, and validation documentation.
 
 ---
 
-## 4. Safety & Technical Limitations
+## 4. Remaining Limitations
 
-1. **Semantic Segmentation Only (No Depth or Obstacle Avoidance)**: BiSeNetV2 classifies pixels (`road`, `sidewalk`, etc.) from a single monocular RGB image; it cannot measure metric distance, detect drop-offs/potholes/curbs reliably, or guarantee a physically safe or unobstructed path.
-2. **Road Surfaces Are Not Safe**: Recognized `road` pixels trigger `"Road ahead."` as a caution indicator and are never presented as pedestrian-safe surfaces.
-3. **Domain Shift**: The model is pretrained on European urban street scenes (Cityscapes); lighting, weather, wet glare, camera tilt, and Indian sidewalk textures/surfaces may affect accuracy and require physical testing on the POCO F5.
-4. **No Physical Build/Run Yet**: Android Studio compilation (`:app:compileDebugKotlin` / APK build) and POCO F5 on-device verification have not been executed yet.
-
----
-
-## 5. Manual Validation Checklist (Android Studio + POCO F5)
-
-1. Open `VisionEye` in Android Studio and verify `app/src/main/assets/models/bisenetv2_cityscapes.tflite` (`4,997,600` bytes) is present.
-2. Select the `debug` variant and run **Build -> Make Project** to verify Kotlin compilation and APK asset packaging.
-3. Deploy to the POCO F5 over ADB and verify:
-   - Tapping **Walkable Path Assistance** (or speaking *"Walkable path mode"* / *"Path assistance"*) activates `PATH_ASSISTANCE` without leaving `NAVIGATE` YOLO inference active.
-   - Sidewalk regions render in translucent green and road regions in translucent purple aligned with the camera preview.
-   - Speech announcements remain concise (`"Sidewalk ahead."`, `"Sidewalk on the left."`, `"Sidewalk on the right."`, `"Road ahead."`, `"No sidewalk detected."`) without repetition spam or false `"safe"` / `"clear"` claims.
-   - Voice commands `"Status"`, `"Repeat"`, `"Stop speaking"`, and `"Go home"` respond accurately and exit cleanly back to the main screen.
+1. **Output Tensor Native Memory Footprint**: `deeplabv3_ade20k.tflite` outputs `[1, 513, 513, 151]` `FLOAT32` (~`151.6 MB` native direct `ByteBuffer`), allocated once per interpreter session and freed on `close()`. Physical latency and memory pressure on the POCO F5 must still be verified manually.
+2. **Pretrained ADE20K Accuracy (`32.04%` val mIoU)**: MobileNetV2 ADE20K covers 150 classes at modest accuracy; polished/glare floors, patterned rugs, steep downward tilt, stairs/drop-offs, and uneven Indian pavements remain reliability boundaries. VisionEye stays strictly an assistive guide complementary to a white cane.
+3. **No Automated Build/Test Execution**: Gradle compilation and JVM tests were not executed automatically per repository workflow.

@@ -47,12 +47,38 @@ class PathDecisionAndVoiceTest {
         assertEquals(PathSurfaceType.ROAD_AHEAD, roadConfirmed.confirmedSurface)
         assertEquals("Road ahead.", roadConfirmed.spokenAnnouncement)
 
-        // Neither sidewalk nor road
+        // Neither floor, sidewalk, nor road
         val none = output()
         engine.process(none, 18000L)
         val noneConfirmed = engine.process(none, 18500L)
-        assertEquals(PathSurfaceType.NO_SIDEWALK, noneConfirmed.confirmedSurface)
-        assertEquals("No sidewalk detected.", noneConfirmed.spokenAnnouncement)
+        assertEquals(PathSurfaceType.NO_PATH, noneConfirmed.confirmedSurface)
+        assertEquals("Path not identified.", noneConfirmed.spokenAnnouncement)
+    }
+
+    @Test
+    fun decisionEngine_classifiesIndoorFloorAheadLeftAndRightAutomatically() {
+        val engine = PathDecisionEngine()
+
+        // Indoor corridor floor ahead
+        val floorAhead = output(leftFloor = 0.08f, centerFloor = 0.36f, rightFloor = 0.08f)
+        engine.process(floorAhead, 100L)
+        val aheadConfirmed = engine.process(floorAhead, 700L)
+        assertEquals(PathSurfaceType.FLOOR_AHEAD, aheadConfirmed.confirmedSurface)
+        assertEquals("Floor ahead.", aheadConfirmed.spokenAnnouncement)
+
+        // Indoor floor to the left after cooldown
+        val floorLeft = output(leftFloor = 0.38f, centerFloor = 0.06f, rightFloor = 0.04f)
+        engine.process(floorLeft, 6000L)
+        val leftConfirmed = engine.process(floorLeft, 6600L)
+        assertEquals(PathSurfaceType.FLOOR_LEFT, leftConfirmed.confirmedSurface)
+        assertEquals("Floor on the left.", leftConfirmed.spokenAnnouncement)
+
+        // Indoor floor to the right after cooldown
+        val floorRight = output(leftFloor = 0.04f, centerFloor = 0.06f, rightFloor = 0.38f)
+        engine.process(floorRight, 12000L)
+        val rightConfirmed = engine.process(floorRight, 12600L)
+        assertEquals(PathSurfaceType.FLOOR_RIGHT, rightConfirmed.confirmedSurface)
+        assertEquals("Floor on the right.", rightConfirmed.spokenAnnouncement)
     }
 
     @Test
@@ -120,18 +146,25 @@ class PathDecisionAndVoiceTest {
     }
 
     @Test
-    fun pathConfig_matchesVerifiedPintoBiSeNetV2CityscapesContract() {
+    fun pathConfig_matchesVerifiedDeepLabV3Ade20kAndBiSeNetV2FallbackContract() {
         val cfg = PathConfig()
-        assertEquals("models/bisenetv2_cityscapes.tflite", cfg.modelPath)
-        assertEquals("models/cityscapes_labels.txt", cfg.labelPath)
-        assertEquals(0, cfg.roadClassId)
-        assertEquals(1, cfg.sidewalkClassId)
+        assertEquals("models/deeplabv3_ade20k.tflite", cfg.modelPath)
+        assertEquals("models/ade20k_labels.txt", cfg.labelPath)
+        assertEquals(4, cfg.floorClassId)
+        assertEquals(7, cfg.roadClassId)
+        assertEquals(12, cfg.sidewalkClassId)
         assertEquals(0.5f, cfg.channelMeanR, 1e-6f)
         assertEquals(0.5f, cfg.channelMeanG, 1e-6f)
         assertEquals(0.5f, cfg.channelMeanB, 1e-6f)
         assertEquals(0.5f, cfg.channelStdR, 1e-6f)
         assertEquals(0.5f, cfg.channelStdG, 1e-6f)
         assertEquals(0.5f, cfg.channelStdB, 1e-6f)
+
+        val fallback = PathConfig.bisenetv2Fallback()
+        assertEquals("models/bisenetv2_cityscapes.tflite", fallback.modelPath)
+        assertEquals(-1, fallback.floorClassId)
+        assertEquals(0, fallback.roadClassId)
+        assertEquals(1, fallback.sidewalkClassId)
 
         val lut = BiSeNetV2PathSegmenter.buildNormalizationLut(cfg.channelMeanR, cfg.channelStdR)
         assertEquals(-1.0f, lut[0], 1e-6f)
@@ -150,15 +183,18 @@ class PathDecisionAndVoiceTest {
     }
 
     private fun output(
+        leftFloor: Float = 0f,
+        centerFloor: Float = 0f,
+        rightFloor: Float = 0f,
         leftSw: Float = 0f,
         centerSw: Float = 0f,
         rightSw: Float = 0f,
         centerRoad: Float = 0f
     ): PathSegmentationOutput {
         return PathSegmentationOutput(
-            left = PathRegionStats(sidewalkRatio = leftSw, roadRatio = 0f, sampleCount = 100),
-            center = PathRegionStats(sidewalkRatio = centerSw, roadRatio = centerRoad, sampleCount = 100),
-            right = PathRegionStats(sidewalkRatio = rightSw, roadRatio = 0f, sampleCount = 100),
+            left = PathRegionStats(floorRatio = leftFloor, sidewalkRatio = leftSw, roadRatio = 0f, sampleCount = 100),
+            center = PathRegionStats(floorRatio = centerFloor, sidewalkRatio = centerSw, roadRatio = centerRoad, sampleCount = 100),
+            right = PathRegionStats(floorRatio = rightFloor, sidewalkRatio = rightSw, roadRatio = 0f, sampleCount = 100),
             mask = null,
             inferenceTimeMs = 15L
         )

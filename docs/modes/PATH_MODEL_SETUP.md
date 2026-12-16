@@ -1,14 +1,13 @@
-# Walkable Path Assistance Model Setup (`bisenetv2_cityscapes.tflite`)
+# Walkable Path Assistance Model Setup (`deeplabv3_ade20k.tflite`)
 
 ## Overview
 
-VisionEye's `PATH_ASSISTANCE` mode uses a **pretrained BiSeNetV2 Cityscapes TensorFlow Lite model** from **PINTO0309 / PINTO_model_zoo** (entry `057_BiSeNetV2`), sourced from `MaybeShewill-CV/bisenetv2-tensorflow`.
+VisionEye's `PATH_ASSISTANCE` mode uses a single pretrained **DeepLabV3 MobileNetV2 ADE20K** TensorFlow Lite model so the same on-device pipeline recognizes **indoor floors/corridors** (`floor;flooring`), **outdoor sidewalks** (`sidewalk;pavement`), and **roads** (`road;route`) automatically without switching models.
 
-The verified model binary is already installed at:
-
-```text
-app/src/main/assets/models/bisenetv2_cityscapes.tflite
-```
+Installed assets:
+- Active model: `app/src/main/assets/models/deeplabv3_ade20k.tflite` (`2,419,921` bytes)
+- Verified label map (extracted from embedded TFLite metadata): `app/src/main/assets/models/ade20k_labels.txt` (151 entries, `0..150`)
+- Preserved outdoor-only Cityscapes fallback: `app/src/main/assets/models/bisenetv2_cityscapes.tflite` (`PathConfig.bisenetv2Fallback()`, never loaded alongside ADE20K)
 
 ---
 
@@ -16,66 +15,38 @@ app/src/main/assets/models/bisenetv2_cityscapes.tflite
 
 | Field | Value |
 | :--- | :--- |
-| **Model Zoo Entry** | [`PINTO0309/PINTO_model_zoo/057_BiSeNetV2`](https://github.com/PINTO0309/PINTO_model_zoo/tree/main/057_BiSeNetV2) |
-| **Direct Download URL** | `https://s3.ap-northeast-2.wasabisys.com/pinto-model-zoo/057_BiSeNetV2/resources.tar.gz` |
-| **Upstream Training Repository** | [`MaybeShewill-CV/bisenetv2-tensorflow`](https://github.com/MaybeShewill-CV/bisenetv2-tensorflow) |
-| **Archive Member Used** | `01_cityscapes/04_float16_quantization/bisenetv2_cityscapes_480x640_float16_quant.tflite` |
-| **Installed Asset Filename** | `app/src/main/assets/models/bisenetv2_cityscapes.tflite` |
-| **File Size** | `4,997,600` bytes (~4.77 MB) |
-| **Code License** | MIT License (`MaybeShewill-CV/bisenetv2-tensorflow/blob/master/LICENSE`) |
-| **Dataset Weights Notice** | Pretrained on the **Cityscapes** dataset (subject to Cityscapes academic / non-commercial research terms) |
-
-### Why `480x640` Float16-Quantized Variant Was Chosen
-
-- Accepts standard **FLOAT32** RGB inputs on CPU (weights are stored in FP16 and dequantized internally via built-in `DEQUANTIZE`, avoiding INT8 activation quantization accuracy loss).
-- `480 x 640` (`H x W`) matches the **4:3** aspect ratio of CameraX frames on the POCO F5 while keeping inference overhead modest compared to `512 x 1024`.
-- Uses only 14 standard TensorFlow Lite built-in operators (zero custom ops and zero Flex delegate dependencies).
+| **TFHub Model Card** | [`sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2`](https://github.com/tensorflow/tfhub.dev/blob/master/assets/docs/sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2.md) |
+| **Direct Download URL** | `https://tfhub.dev/sayakpaul/lite-model/deeplabv3-mobilenetv2-ade20k/1/default/2?lite-format=tflite` |
+| **Base Checkpoint** | [`deeplabv3_mnv2_ade20k_train_2018_12_03.tar.gz`](https://github.com/tensorflow/models/blob/master/research/deeplab/g3doc/model_zoo.md) |
+| **Conversion Reference** | [`sayakpaul/Adventures-in-TensorFlow-Lite/DeepLabV3/DeepLab_TFLite_ADE20k.ipynb`](https://github.com/sayakpaul/Adventures-in-TensorFlow-Lite/blob/master/DeepLabV3/DeepLab_TFLite_ADE20k.ipynb) |
+| **Installed Asset Filename** | `app/src/main/assets/models/deeplabv3_ade20k.tflite` |
+| **File Size** | `2,419,921` bytes (~2.31 MB, dynamic-range weight quantization + embedded metadata) |
+| **License / Redistribution** | **Apache License 2.0** (verified both in TFHub model metadata `license: apache-2.0` and inside the FlatBuffer metadata string) |
 
 ---
 
-## Verified TFLite Tensor Contract
+## Verified TFLite Tensor Contract & Runtime Compatibility
 
-Inspected directly from the TFLite FlatBuffer schema in `bisenetv2_cityscapes.tflite`:
+Inspected directly from `deeplabv3_ade20k.tflite`:
 
 | Property | Value |
 | :--- | :--- |
-| **Input Tensor Name** | `input_tensor` |
-| **Input Tensor Shape** | `[1, 480, 640, 3]` (NHWC: Height = 480, Width = 640, Channels = 3) |
+| **Input Tensor Name** | `sub_7` |
+| **Input Tensor Shape** | `[1, 513, 513, 3]` (NHWC: Height = 513, Width = 513, RGB Channels = 3) |
 | **Input Data Type** | `FLOAT32` |
-| **Output Tensor Name** | `final_output` |
-| **Output Tensor Shape** | `[480, 640]` (2D rank-2 per-pixel class ID map) |
-| **Output Data Type** | `INT64` |
-| **Internal Graph Tail** | `RESIZE_BILINEAR [1,480,640,19]` → `SOFTMAX` → `ARG_MAX` → `RESHAPE [480,640]` |
+| **Input Normalization** | `(pixel_rgb / 127.5f) - 1.0f` (`[-1.0, 1.0]`, verified from embedded metadata and conversion notebook) |
+| **Output Tensor Name** | `ResizeBilinear_2` |
+| **Output Tensor Shape** | `[1, 513, 513, 151]` (NHWC per-pixel class logits for `151` ADE20K classes `0..150`) |
+| **Output Data Type** | `FLOAT32` (`~151.6 MB` native direct `ByteBuffer`, allocated once per interpreter lifecycle) |
+| **Built-in Operators** | 10 standard built-in TFLite ops (`ADD`, `AVERAGE_POOL_2D`, `CONCATENATION`, `CONV_2D`, `DEPTHWISE_CONV_2D`, `DEQUANTIZE`, `MUL`, `RESIZE_BILINEAR`, `BATCH_TO_SPACE_ND`, `SPACE_TO_BATCH_ND`) — zero custom or Flex ops; compatible with `tensorflow-lite:2.16.1` |
 
 ---
 
-## Verified RGB Normalization & Class Mapping
+## Verified 0-Based Label Indexing (`ade20k_labels.txt` Extracted From Binary)
 
-### Normalization (`MaybeShewill-CV/bisenetv2-tensorflow`)
+Verified directly from `labels.txt` embedded inside `deeplabv3_ade20k.tflite` (0-based class ID = 1-based line number − 1):
 
-Confirmed in `config/cityscapes/cityscapes_bisenetv2.yaml` and `tools/cityscapes/test_bisenetv2_cityscapes.py`:
-- **Color order**: `RGB` (`IMAGE_TYPE: 'rgb'`)
-- **Mean / Std**: `MEAN_VALUE: [0.5, 0.5, 0.5]`, `STD_VALUE: [0.5, 0.5, 0.5]`
-- **Formula**: `(pixel_rgb / 255.0 - 0.5) / 0.5` (maps `[0, 255]` to `[-1.0, 1.0]`)
-- `PathConfig` defaults in `app/src/main/java/com/bibin/visioneye/path/PathModels.kt` are configured to `0.5f` for all R/G/B means and stds.
-
-### Cityscapes Class IDs (`trainId`)
-
-Confirmed in `test_bisenetv2_cityscapes.py` (`LABEL_CONTOURS`) and matched in `app/src/main/assets/models/cityscapes_labels.txt`:
-
-- **`0`**: `road`
-- **`1`**: `sidewalk`
-- `2..18`: `building`, `wall`, `fence`, `pole`, `traffic light`, `traffic sign`, `vegetation`, `terrain`, `sky`, `person`, `rider`, `car`, `truck`, `bus`, `train`, `motorcycle`, `bicycle`
-
-`BiSeNetV2PathSegmenter` reads the `[480, 640]` `INT64` class IDs directly via a rank-2 `OutputKind.CLASS_MAP` branch and classifies `0` as road and `1` as sidewalk.
-
----
-
-## Re-Downloading / Re-Installing Manually (Optional)
-
-If you ever need to replace the asset manually:
-
-1. Download `https://s3.ap-northeast-2.wasabisys.com/pinto-model-zoo/057_BiSeNetV2/resources.tar.gz`.
-2. Extract `01_cityscapes/04_float16_quantization/bisenetv2_cityscapes_480x640_float16_quant.tflite`.
-3. Copy and rename it to `app/src/main/assets/models/bisenetv2_cityscapes.tflite`.
-4. Rebuild in Android Studio (`Build -> Make Project`) so the asset is bundled in the APK (`noCompress += "tflite"` is already enabled in `app/build.gradle.kts`).
+- **`4`**: `floor;flooring` — **Indoor floor** (green mask + `"Floor ahead."` / `"Floor on the left."` / `"Floor on the right."`)
+- **`7`**: `road;route` — **Road** (violet mask + `"Road ahead."`, never treated as pedestrian-safe)
+- **`12`**: `sidewalk;pavement` — **Outdoor sidewalk** (green mask + `"Sidewalk ahead."` / `"Sidewalk on the left."` / `"Sidewalk on the right."`)
+- **Excluded / Non-walkable**: `0 = others`, `1 = wall`, `14 = earth;ground`, `54 = stairs;steps`, `60 = stairway;staircase`, `122 = step;stair`, etc. map to transparent `CLASS_OTHER` (`-1`) because ADE20K MobileNetV2 `val mIoU` (`32.04%`) does not reliably support fine stair-step warnings.

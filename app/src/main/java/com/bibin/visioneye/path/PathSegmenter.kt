@@ -40,13 +40,11 @@ interface PathSurfaceSegmenter : AutoCloseable {
 }
 
 /**
- * TFLite-backed BiSeNetV2 (Cityscapes) semantic segmenter reusing interpreter-owned scratch buffers
- * and matching the upstream `MaybeShewill-CV/bisenetv2-tensorflow` preprocessing contract:
- * upright camera rotation followed by direct bilinear resize to `640 x 480` (zero letterbox bars)
- * and RGB normalization `(pixel / 127.5f) - 1.0f` into `[1, 480, 640, 3]` FLOAT32.
+ * TFLite-backed semantic segmenter supporting DeepLabV3 MobileNetV2 (ADE20K indoor floor +
+ * outdoor sidewalk/road) and the BiSeNetV2 Cityscapes fallback model.
  *
- * Inspects actual input/output tensor shapes and datatypes dynamically at load time and rejects
- * incompatible schemas without fabricating segmentation output.
+ * Performs upright camera rotation + direct bilinear resize, RGB normalization
+ * `(pixel / 127.5f) - 1.0f`, and dynamic tensor schema validation without fabricating output.
  */
 class BiSeNetV2PathSegmenter(
     private val context: Context,
@@ -66,16 +64,16 @@ class BiSeNetV2PathSegmenter(
     private var labels: List<String> = DEFAULT_CITYSCAPES_LABELS
 
     // Validated tensor contract discovered from loaded TFLite model
-    private var inputWidth = 640
-    private var inputHeight = 480
+    private var inputWidth = 513
+    private var inputHeight = 513
     private var inputLayout = InputLayout.NHWC
     private var inputDataType = DataType.FLOAT32
 
-    private var outputHeight = 480
-    private var outputWidth = 640
-    private var outputChannels = 1
-    private var outputKind = OutputKind.CLASS_MAP
-    private var outputDataType = DataType.INT64
+    private var outputHeight = 513
+    private var outputWidth = 513
+    private var outputChannels = 151
+    private var outputKind = OutputKind.NHWC_LOGITS
+    private var outputDataType = DataType.FLOAT32
 
     // Interpreter-scoped reusable buffers
     private var cachedInputBitmap: Bitmap? = null
@@ -111,7 +109,7 @@ class BiSeNetV2PathSegmenter(
         } catch (e: IOException) {
             _state.value = DetectorState.ModelMissing(
                 modelPath = config.modelPath,
-                details = "Place exported bisenetv2_cityscapes.tflite in app/src/main/assets/models/ (see PATH_MODEL_SETUP.md)."
+                details = "Place ${config.modelPath} in app/src/main/assets/ (see PATH_MODEL_SETUP.md)."
             )
             return false
         } catch (e: Exception) {
@@ -260,12 +258,11 @@ class BiSeNetV2PathSegmenter(
         }
         outputDataType = outType
 
-        if (outputKind != OutputKind.CLASS_MAP &&
-            (config.roadClassId >= outputChannels || config.sidewalkClassId >= outputChannels)
-        ) {
+        val requiredMaxClass = maxOf(config.roadClassId, config.sidewalkClassId, config.floorClassId)
+        if (outputKind != OutputKind.CLASS_MAP && requiredMaxClass >= outputChannels) {
             _state.value = DetectorState.ModelSchemaMismatch(
-                reason = "Output channels insufficient for Cityscapes road/sidewalk indices",
-                details = "channels=$outputChannels required>${maxOf(config.roadClassId, config.sidewalkClassId)}"
+                reason = "Output channels insufficient for configured floor/sidewalk/road indices",
+                details = "channels=$outputChannels required>$requiredMaxClass"
             )
             return false
         }
@@ -479,12 +476,15 @@ class BiSeNetV2PathSegmenter(
         val longView: LongBuffer? = if (outputDataType == DataType.INT64) outputBuf.asLongBuffer() else null
 
         var leftTotal = 0
+        var leftFloor = 0
         var leftSidewalk = 0
         var leftRoad = 0
         var centerTotal = 0
+        var centerFloor = 0
         var centerSidewalk = 0
         var centerRoad = 0
         var rightTotal = 0
+        var rightFloor = 0
         var rightSidewalk = 0
         var rightRoad = 0
 
@@ -499,9 +499,10 @@ class BiSeNetV2PathSegmenter(
                 val ox = (normX * outputWidth).toInt().coerceIn(0, outputWidth - 1)
 
                 val classId = readClassId(ox, oy, outputBuf, floatView, intView, longView)
-                val maskCode = when (classId) {
-                    config.sidewalkClassId -> PathSegmentationMask.CLASS_SIDEWALK
-                    config.roadClassId -> PathSegmentationMask.CLASS_ROAD
+                val maskCode = when {
+                    config.floorClassId >= 0 && classId == config.floorClassId -> PathSegmentationMask.CLASS_FLOOR
+                    classId == config.sidewalkClassId -> PathSegmentationMask.CLASS_SIDEWALK
+                    classId == config.roadClassId -> PathSegmentationMask.CLASS_ROAD
                     else -> PathSegmentationMask.CLASS_OTHER
                 }
                 maskClasses[rowBase + gx] = maskCode
@@ -510,18 +511,27 @@ class BiSeNetV2PathSegmenter(
                     when {
                         normX < config.leftBoundary -> {
                             leftTotal++
-                            if (maskCode == PathSegmentationMask.CLASS_SIDEWALK) leftSidewalk++
-                            else if (maskCode == PathSegmentationMask.CLASS_ROAD) leftRoad++
+                            when (maskCode) {
+                                PathSegmentationMask.CLASS_FLOOR -> leftFloor++
+                                PathSegmentationMask.CLASS_SIDEWALK -> leftSidewalk++
+                                PathSegmentationMask.CLASS_ROAD -> leftRoad++
+                            }
                         }
                         normX > config.rightBoundary -> {
                             rightTotal++
-                            if (maskCode == PathSegmentationMask.CLASS_SIDEWALK) rightSidewalk++
-                            else if (maskCode == PathSegmentationMask.CLASS_ROAD) rightRoad++
+                            when (maskCode) {
+                                PathSegmentationMask.CLASS_FLOOR -> rightFloor++
+                                PathSegmentationMask.CLASS_SIDEWALK -> rightSidewalk++
+                                PathSegmentationMask.CLASS_ROAD -> rightRoad++
+                            }
                         }
                         else -> {
                             centerTotal++
-                            if (maskCode == PathSegmentationMask.CLASS_SIDEWALK) centerSidewalk++
-                            else if (maskCode == PathSegmentationMask.CLASS_ROAD) centerRoad++
+                            when (maskCode) {
+                                PathSegmentationMask.CLASS_FLOOR -> centerFloor++
+                                PathSegmentationMask.CLASS_SIDEWALK -> centerSidewalk++
+                                PathSegmentationMask.CLASS_ROAD -> centerRoad++
+                            }
                         }
                     }
                 }
@@ -529,9 +539,9 @@ class BiSeNetV2PathSegmenter(
         }
 
         return PathSegmentationOutput(
-            left = toRegionStats(leftSidewalk, leftRoad, leftTotal),
-            center = toRegionStats(centerSidewalk, centerRoad, centerTotal),
-            right = toRegionStats(rightSidewalk, rightRoad, rightTotal),
+            left = toRegionStats(leftFloor, leftSidewalk, leftRoad, leftTotal),
+            center = toRegionStats(centerFloor, centerSidewalk, centerRoad, centerTotal),
+            right = toRegionStats(rightFloor, rightSidewalk, rightRoad, rightTotal),
             mask = PathSegmentationMask(width = gridW, height = gridH, classes = maskClasses),
             inferenceTimeMs = 0L
         )
@@ -587,9 +597,10 @@ class BiSeNetV2PathSegmenter(
         }
     }
 
-    private fun toRegionStats(sidewalkCount: Int, roadCount: Int, total: Int): PathRegionStats {
+    private fun toRegionStats(floorCount: Int, sidewalkCount: Int, roadCount: Int, total: Int): PathRegionStats {
         if (total <= 0) return PathRegionStats()
         return PathRegionStats(
+            floorRatio = floorCount.toFloat() / total.toFloat(),
             sidewalkRatio = sidewalkCount.toFloat() / total.toFloat(),
             roadRatio = roadCount.toFloat() / total.toFloat(),
             sampleCount = total

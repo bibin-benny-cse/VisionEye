@@ -752,12 +752,12 @@ private fun ModeResultAndActionPanel(
                         cameraState is CameraState.Initializing ->
                             "Initializing rear camera."
                         pathState.isInitializing ->
-                            "Loading BiSeNetV2 Cityscapes segmentation model."
+                            "Loading indoor/outdoor path segmentation model."
                         isModelTerminal || !pathState.isReady ->
                             pathState.diagnosticDetails
-                                ?: "Place bisenetv2_cityscapes.tflite in assets/models/ (see PATH_MODEL_SETUP.md)."
+                                ?: "Place deeplabv3_ade20k.tflite in assets/models/ (see PATH_MODEL_SETUP.md)."
                         else ->
-                            "Segmentation guide only (green = sidewalk, purple = road). Sidewalk ${(pathState.centerSidewalkRatio * 100).toInt()}% ahead. Continue using your white cane."
+                            "Segmentation guide only (green = floor / sidewalk, purple = road). Floor ${(pathState.centerFloorRatio * 100).toInt()}%, sidewalk ${(pathState.centerSidewalkRatio * 100).toInt()}% ahead. Continue using your white cane."
                     }
 
                     Text(
@@ -1194,8 +1194,9 @@ internal fun PathMaskOverlay(
         val pixels = IntArray(mask.classes.size)
         for (i in mask.classes.indices) {
             pixels[i] = when (mask.classes[i]) {
-                PathSegmentationMask.CLASS_SIDEWALK -> 0x6600E676 // Translucent green
-                PathSegmentationMask.CLASS_ROAD -> 0x66AA00FF     // Translucent purple
+                PathSegmentationMask.CLASS_FLOOR,
+                PathSegmentationMask.CLASS_SIDEWALK -> 0x6600E676 // Translucent green for floor and sidewalk
+                PathSegmentationMask.CLASS_ROAD -> 0x66AA00FF     // Translucent purple for road
                 else -> 0x00000000                                // Transparent
             }
         }
