@@ -109,7 +109,11 @@ class CameraManager(
     )
     override val pathState: StateFlow<com.bibin.visioneye.path.PathAssistanceState> = pathAnalyzer.pathState
 
-    val currencyCoordinator = CurrencyCoordinator(context, speechController = speechController)
+    val currencyCoordinator = CurrencyCoordinator(
+        context = context,
+        speechController = speechController,
+        initExecutor = analysisExecutor
+    )
     override val currencyState: StateFlow<CurrencyState> = currencyCoordinator.currencyState
 
     override val peopleRepository: com.bibin.visioneye.people.PeopleRepository =

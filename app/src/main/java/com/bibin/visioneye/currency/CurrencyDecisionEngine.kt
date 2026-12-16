@@ -29,7 +29,7 @@ interface CurrencyDecisionEngine {
      */
     fun process(
         detections: List<CurrencyDetection>,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.nanoTime() / 1_000_000L
     ): CurrencyDecisionResult
 
     /**
@@ -55,7 +55,7 @@ class DefaultCurrencyDecisionEngine(
     private val lock = Any()
 
     private var consecutiveQualifyingFrames = 0
-    private var lastObservedDenominations: Set<CurrencyDenomination> = emptySet()
+    private var lastObservedDenominations: List<CurrencyDenomination> = emptyList()
     private var lastSeenTimestampMs = 0L
 
     private var currentConfirmedDenominations: List<CurrencyDenomination> = emptyList()
@@ -69,10 +69,13 @@ class DefaultCurrencyDecisionEngine(
         if (detections.isEmpty()) {
             // No banknotes in frame
             consecutiveQualifyingFrames = 0
-            lastObservedDenominations = emptySet()
+            lastObservedDenominations = emptyList()
 
             // Check if absent longer than timeout threshold -> reset confirmation & speech memory
-            if (lastSeenTimestampMs > 0L && (timestampMs - lastSeenTimestampMs) >= absenceTimeoutMs) {
+            if (lastSeenTimestampMs > 0L &&
+                timestampMs >= lastSeenTimestampMs &&
+                (timestampMs - lastSeenTimestampMs) >= absenceTimeoutMs
+            ) {
                 currentConfirmedDenominations = emptyList()
                 lastSpokenDenominations = emptyList()
                 lastSpokenText = null
@@ -100,13 +103,12 @@ class DefaultCurrencyDecisionEngine(
         lastSeenTimestampMs = timestampMs
 
         val currentDenominations = detections.map { it.denomination }.sortedByDescending { it.numericValue }
-        val currentSet = currentDenominations.toSet()
 
-        if (currentSet == lastObservedDenominations) {
+        if (currentDenominations == lastObservedDenominations) {
             consecutiveQualifyingFrames++
         } else {
             consecutiveQualifyingFrames = 1
-            lastObservedDenominations = currentSet
+            lastObservedDenominations = currentDenominations
         }
 
         // Confirm denomination only after consecutive qualifying frames
@@ -145,7 +147,7 @@ class DefaultCurrencyDecisionEngine(
 
     override fun reset() = synchronized(lock) {
         consecutiveQualifyingFrames = 0
-        lastObservedDenominations = emptySet()
+        lastObservedDenominations = emptyList()
         lastSeenTimestampMs = 0L
         currentConfirmedDenominations = emptyList()
         lastSpokenDenominations = emptyList()

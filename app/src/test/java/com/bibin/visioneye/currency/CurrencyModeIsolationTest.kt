@@ -116,6 +116,51 @@ class CurrencyModeIsolationTest {
     }
 
     @Test
+    fun currencyCoordinator_asyncInitDoesNotBlockActivateAndIgnoresPostDeactivateCompletion() {
+        val speech = FakeSpeechController()
+        val deferredTasks = mutableListOf<Runnable>()
+        val manualExecutor = java.util.concurrent.Executor { runnable -> deferredTasks.add(runnable) }
+
+        val uninitDetector = object : CurrencyBanknoteDetector {
+            override val currencyConfig = CurrencyDetectorConfig()
+            private val _state = MutableStateFlow<DetectorState>(DetectorState.Uninitialized)
+            override val state = _state
+            override val config = com.bibin.visioneye.ai.DetectorConfig()
+            override val labels = listOf("10", "100", "20", "200", "50", "500")
+            var initCount = 0
+
+            override fun initialize(): Boolean {
+                initCount++
+                _state.value = DetectorState.Ready
+                return true
+            }
+            override fun detectCurrency(bitmap: android.graphics.Bitmap, orientationDegrees: Int) = emptyList<CurrencyDetection>()
+            override fun detect(bitmap: android.graphics.Bitmap, orientationDegrees: Int) = emptyList<com.bibin.visioneye.ai.Detection>()
+            override fun close() {}
+        }
+
+        val coordinator = CurrencyCoordinator(
+            detector = uninitDetector,
+            decisionEngine = DefaultCurrencyDecisionEngine(),
+            speechController = speech,
+            initExecutor = manualExecutor
+        )
+
+        coordinator.activate()
+        // Before executor runs, activate must return immediately in INITIALIZING state
+        assertEquals(0, uninitDetector.initCount)
+        assertEquals(DetectorStatusCode.INITIALIZING, coordinator.currencyState.value.statusCode)
+        assertEquals(1, deferredTasks.size)
+
+        // If user leaves CURRENCY mode before async init completes, late callback must not publish Ready
+        coordinator.deactivate()
+        deferredTasks.removeAt(0).run()
+        assertEquals(1, uninitDetector.initCount)
+        assertEquals("IDLE", coordinator.currencyState.value.statusMessage)
+        assertFalse(coordinator.currencyState.value.isReady)
+    }
+
+    @Test
     fun cameraController_currencyModeIsIncludedInSupportedModes() {
         val fakeController = object : CameraController {
             override val state = MutableStateFlow<CameraState>(CameraState.Idle)

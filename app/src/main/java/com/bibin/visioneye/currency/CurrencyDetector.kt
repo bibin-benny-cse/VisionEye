@@ -2,6 +2,9 @@ package com.bibin.visioneye.currency
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
 import com.bibin.visioneye.ai.Detection
@@ -65,20 +68,28 @@ class CurrencyDetector(
     override val labels: List<String>
         get() = _labels
 
-    // Cached direct Float32 buffers to minimize per-frame GC allocations
+    // Cached interpreter-scoped direct buffers and reusable scratch graphics primitives
     private var cachedInputBuffer: ByteBuffer? = null
     private var cachedPixelArray: IntArray? = null
+    private var cachedOutputArray: Array<Array<FloatArray>>? = null
+    private var cachedLetterboxBitmap: Bitmap? = null
+    private var cachedLetterboxCanvas: Canvas? = null
+    private var cachedRotationMatrix: Matrix? = null
+    private var cachedBoundsRect: RectF? = null
 
     // Shape metadata determined from validated model
     private var isChannelsFirst: Boolean = true
     private var outputDim1: Int = 10
     private var outputDim2: Int = 8400
 
-    private val initLock = Any()
+    private val interpreterLock = Any()
 
-    override fun initialize(): Boolean = synchronized(initLock) {
+    override fun initialize(): Boolean = synchronized(interpreterLock) {
         if (_state.value is DetectorState.Ready && interpreter != null) {
             return true
+        }
+        if (_state.value is DetectorState.Closed) {
+            return false
         }
 
         // 1. Load labels
@@ -127,12 +138,23 @@ class CurrencyDetector(
             outputDim2 = outputShape[2]
             isChannelsFirst = outputDim1 < outputDim2 // [1, 10, 8400] vs [1, 8400, 10]
 
-            // Pre-allocate cached direct input buffer (1 * 3 * 640 * 640 * 4 bytes)
+            // Pre-allocate cached direct input/output buffers and reusable letterbox bitmap once per lifecycle
             val inputBytes = currencyConfig.inputByteCount
             cachedInputBuffer = ByteBuffer.allocateDirect(inputBytes).apply {
                 order(ByteOrder.nativeOrder())
             }
             cachedPixelArray = IntArray(currencyConfig.inputWidth * currencyConfig.inputHeight)
+            cachedOutputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
+
+            val lbBitmap = Bitmap.createBitmap(
+                currencyConfig.inputWidth,
+                currencyConfig.inputHeight,
+                Bitmap.Config.ARGB_8888
+            )
+            cachedLetterboxBitmap = lbBitmap
+            cachedLetterboxCanvas = Canvas(lbBitmap)
+            cachedRotationMatrix = Matrix()
+            cachedBoundsRect = RectF()
 
             _state.value = DetectorState.Ready
             Log.i(TAG, "CurrencyDetector successfully initialized and ready for inference.")
@@ -148,31 +170,41 @@ class CurrencyDetector(
     /**
      * Executes currency banknote detection on [bitmap], taking camera sensor orientation into account.
      */
-    override fun detectCurrency(bitmap: Bitmap, orientationDegrees: Int): List<CurrencyDetection> {
+    override fun detectCurrency(bitmap: Bitmap, orientationDegrees: Int): List<CurrencyDetection> = synchronized(interpreterLock) {
         val currentInterpreter = interpreter
         if (_state.value !is DetectorState.Ready || currentInterpreter == null) {
-            return emptyList()
+            return@synchronized emptyList()
         }
 
-        if (bitmap.isRecycled) {
-            Log.w(TAG, "Received recycled bitmap for currency detection. Skipping.")
-            return emptyList()
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            Log.w(TAG, "Received invalid/recycled bitmap for currency detection. Skipping.")
+            return@synchronized emptyList()
+        }
+        if (bitmap.config == Bitmap.Config.HARDWARE) {
+            Log.w(TAG, "Unsupported HARDWARE bitmap passed to CurrencyDetector. Skipping.")
+            return@synchronized emptyList()
         }
 
         val startTime = SystemClock.uptimeMillis()
+        var fallbackBitmap: Bitmap? = null
 
-        return try {
-            // 1. Rotate to upright orientation
-            val uprightBitmap = ImagePreprocessor.rotateBitmap(bitmap, orientationDegrees)
-
-            // 2. Letterbox to 640x640 with aspect preservation
-            val (letterboxedBitmap, transform) = ImagePreprocessor.letterbox(
-                uprightBitmap = uprightBitmap,
+        return@synchronized try {
+            val persistentBoxBitmap = cachedLetterboxBitmap
+            val (letterboxedBitmap, transform) = ImagePreprocessor.rotateAndLetterbox(
+                source = bitmap,
+                orientationDegrees = orientationDegrees,
                 targetWidth = currencyConfig.inputWidth,
-                targetHeight = currencyConfig.inputHeight
+                targetHeight = currencyConfig.inputHeight,
+                reusableBitmap = persistentBoxBitmap,
+                reusableCanvas = cachedLetterboxCanvas,
+                reusableMatrix = cachedRotationMatrix,
+                reusableBoundsRect = cachedBoundsRect
             )
+            if (persistentBoxBitmap == null || letterboxedBitmap !== persistentBoxBitmap) {
+                fallbackBitmap = letterboxedBitmap
+            }
 
-            // 3. Convert to Float32 ByteBuffer in NCHW planar layout
+            // Convert to Float32 ByteBuffer in NCHW planar layout using cached scratch buffers
             val inputBuffer = ImagePreprocessor.bitmapToFloatBuffer(
                 bitmap = letterboxedBitmap,
                 layout = currencyConfig.inputLayout,
@@ -180,26 +212,34 @@ class CurrencyDetector(
                 reusablePixelArray = cachedPixelArray
             )
 
-            // 4. Output tensor buffer: [1, outputDim1, outputDim2]
-            val outputArray = Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }
+            // Reuse validated output tensor container owned under interpreterLock
+            val outputArray = cachedOutputArray?.takeIf {
+                it.size == 1 && it[0].size == outputDim1 && (outputDim1 == 0 || it[0][0].size == outputDim2)
+            } ?: Array(1) { Array(outputDim1) { FloatArray(outputDim2) } }.also {
+                cachedOutputArray = it
+            }
 
-            // 5. Execute on-device inference
+            // Execute on-device inference
             currentInterpreter.run(inputBuffer, outputArray)
 
-            // 6. Decode output tensor into banknote candidates
+            // Decode output tensor into banknote candidates
             val candidates = decodeCurrencyOutput(outputArray[0], transform)
 
-            // 7. Non-Maximum Suppression preventing competing class predictions on same note
+            // Non-Maximum Suppression preventing competing class predictions on same note
             val nmsDetections = applyNms(candidates, currencyConfig.iouThreshold, currencyConfig.maxDetections)
 
             val elapsedMs = SystemClock.uptimeMillis() - startTime
             Log.d(TAG, "Currency inference complete in ${elapsedMs}ms: found ${nmsDetections.size} notes.")
 
             nmsDetections
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception during currency detection: ${e.localizedMessage}", e)
-            _state.value = DetectorState.InferenceError(e.localizedMessage ?: "Currency inference failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Exception during currency detection: ${t.localizedMessage}", t)
+            _state.value = DetectorState.InferenceError(t.localizedMessage ?: "Currency inference failed", t)
             emptyList()
+        } finally {
+            if (fallbackBitmap != null && !fallbackBitmap.isRecycled) {
+                fallbackBitmap.recycle()
+            }
         }
     }
 
@@ -234,12 +274,14 @@ class CurrencyDetector(
     }
 
     private fun loadModelFile(path: String): ByteBuffer {
-        val fileDescriptor = appContext.assets.openFd(path)
-        val inputStream = FileInputStream(fileDescriptor.fileDescriptor)
-        val fileChannel = inputStream.channel
-        val startOffset = fileDescriptor.startOffset
-        val declaredLength = fileDescriptor.declaredLength
-        return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength)
+        appContext.assets.openFd(path).use { fileDescriptor ->
+            FileInputStream(fileDescriptor.fileDescriptor).use { inputStream ->
+                val fileChannel = inputStream.channel
+                val startOffset = fileDescriptor.startOffset
+                val declaredLength = fileDescriptor.declaredLength
+                return fileChannel.map(FileChannel.MapMode.READ_ONLY, startOffset, declaredLength)
+            }
+        }
     }
 
     private fun loadLabels(): List<String> {
@@ -268,12 +310,21 @@ class CurrencyDetector(
     }
 
     override fun close() {
-        synchronized(initLock) {
+        synchronized(interpreterLock) {
             try {
                 interpreter?.close()
                 interpreter = null
                 cachedInputBuffer = null
                 cachedPixelArray = null
+                cachedOutputArray = null
+                cachedLetterboxCanvas = null
+                val bmp = cachedLetterboxBitmap
+                cachedLetterboxBitmap = null
+                if (bmp != null && !bmp.isRecycled) {
+                    bmp.recycle()
+                }
+                cachedRotationMatrix = null
+                cachedBoundsRect = null
                 _state.value = DetectorState.Closed
                 Log.i(TAG, "CurrencyDetector closed and resources released.")
             } catch (e: Exception) {
