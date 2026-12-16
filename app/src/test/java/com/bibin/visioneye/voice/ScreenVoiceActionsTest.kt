@@ -232,22 +232,30 @@ class ScreenVoiceActionsTest {
     fun cameraCurrency_contextualQueriesRequireValidDetection() = runBlocking {
         val currencyFlow = MutableStateFlow(CurrencyState(isReady = true))
         val fakeCamera = FakeCameraController(currencyState = currencyFlow)
+        var currentNowMs = 2000L
+        var stopSpeakingCalled = false
 
         val actions = ScreenVoiceActions.createCameraAssistanceActions(
             currentMode = VisionMode.CURRENCY,
             cameraController = fakeCamera,
             onStopCamera = {},
             getShowDebugOverlay = { false },
-            onToggleOverlay = {}
+            onToggleOverlay = {},
+            onStopSpeaking = { stopSpeakingCalled = true },
+            repeatMaxAgeMs = 5000L,
+            monotonicClock = { currentNowMs }
         )
 
-        val whatNoteAction = actions.first { it.visibleLabel == "CURRENCY" }
+        val whatNoteAction = actions.first { it.id == "currency_query_note" }
+        val repeatAction = actions.first { it.id == "currency_repeat_denomination" }
+        val statusAction = actions.first { it.id == "currency_status" }
+        val stopSpeechAction = actions.first { it.id == "camera_stop_speaking" }
 
         // When no detection yet
         val resultNoDet = whatNoteAction.onExecute() as VoiceActionResult.Success
         assertTrue(resultNoDet.message?.contains("No Indian banknote detected") == true)
 
-        // When valid confirmed detection present
+        // When fresh confirmed detection present
         currencyFlow.value = CurrencyState(
             isReady = true,
             isConfirmed = true,
@@ -258,10 +266,28 @@ class ScreenVoiceActionsTest {
                     confidence = 0.95f,
                     boundingBox = BoundingBox(0.2f, 0.2f, 0.8f, 0.8f)
                 )
-            )
+            ),
+            lastInferenceTimestamp = 1500L
         )
         val resultWithDet = whatNoteAction.onExecute() as VoiceActionResult.Success
-        assertTrue(resultWithDet.message?.contains("500") == true)
+        assertEquals("Five hundred rupees.", resultWithDet.message)
+
+        val repeatFresh = repeatAction.onExecute() as VoiceActionResult.Success
+        assertEquals("Five hundred rupees.", repeatFresh.message)
+
+        val statusFresh = statusAction.onExecute() as VoiceActionResult.Success
+        assertEquals("Five hundred rupees.", statusFresh.message)
+
+        // Advance clock past repeatMaxAgeMs -> stale detections must NOT be spoken
+        currentNowMs = 10_000L
+        val repeatStale = repeatAction.onExecute() as VoiceActionResult.Success
+        assertTrue(repeatStale.message?.contains("No Indian banknote") == true)
+        val queryStale = whatNoteAction.onExecute() as VoiceActionResult.Success
+        assertTrue(queryStale.message?.contains("No Indian banknote detected") == true)
+
+        val stopRes = stopSpeechAction.onExecute()
+        assertTrue(stopSpeakingCalled)
+        assertTrue(stopRes is VoiceActionResult.HandledSilently)
     }
 
     // =========================================================================

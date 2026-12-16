@@ -56,7 +56,7 @@ class CurrencyDecisionEngineTest {
         val result2 = engine.process(note, timestampMs = 1100L)
         assertTrue(result2.isConfirmed)
         assertEquals(listOf(CurrencyDenomination.TEN), result2.confirmedDenominations)
-        assertEquals("10 rupee note", result2.spokenAlert)
+        assertEquals("Ten rupees.", result2.spokenAlert)
         assertTrue(result2.statusMessage.contains("CONFIRMED"))
     }
 
@@ -83,7 +83,7 @@ class CurrencyDecisionEngineTest {
         engine.process(note, timestampMs = 1000L)
         // Frame 2: Confirmed and spoken
         val result2 = engine.process(note, timestampMs = 1100L)
-        assertEquals("100 rupee note", result2.spokenAlert)
+        assertEquals("One hundred rupees.", result2.spokenAlert)
 
         // Frame 3: Note remains in camera view
         val result3 = engine.process(note, timestampMs = 1200L)
@@ -103,7 +103,7 @@ class CurrencyDecisionEngineTest {
         // First session: frames at t=1000 and t=1100
         engine.process(note, timestampMs = 1000L)
         val result2 = engine.process(note, timestampMs = 1100L)
-        assertEquals("50 rupee note", result2.spokenAlert)
+        assertEquals("Fifty rupees.", result2.spokenAlert)
 
         // Note is removed from view at t=1200
         engine.process(emptyList(), timestampMs = 1200L)
@@ -126,7 +126,7 @@ class CurrencyDecisionEngineTest {
         // Frame 2 at t=3100: re-confirmed and re-announced!
         val resultReFrame2 = engine.process(note, timestampMs = 3100L)
         assertTrue(resultReFrame2.isConfirmed)
-        assertEquals("50 rupee note", resultReFrame2.spokenAlert)
+        assertEquals("Fifty rupees.", resultReFrame2.spokenAlert)
     }
 
     @Test
@@ -134,7 +134,7 @@ class CurrencyDecisionEngineTest {
         val note100 = listOf(createDetection(CurrencyDenomination.ONE_HUNDRED))
         engine.process(note100, timestampMs = 1000L)
         val result1 = engine.process(note100, timestampMs = 1100L)
-        assertEquals("100 rupee note", result1.spokenAlert)
+        assertEquals("One hundred rupees.", result1.spokenAlert)
 
         // User introduces a second note: both ₹100 and ₹500
         val notes = listOf(
@@ -150,7 +150,7 @@ class CurrencyDecisionEngineTest {
         val resultBoth2 = engine.process(notes, timestampMs = 1300L)
         assertTrue(resultBoth2.isConfirmed)
         // 500 comes before 100
-        assertEquals("500 rupee note and 100 rupee note", resultBoth2.spokenAlert)
+        assertEquals("One five-hundred-rupee note and one one-hundred-rupee note.", resultBoth2.spokenAlert)
     }
 
     @Test

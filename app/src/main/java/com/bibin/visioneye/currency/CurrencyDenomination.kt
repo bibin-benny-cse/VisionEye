@@ -16,49 +16,56 @@ enum class CurrencyDenomination(
     val numericValue: Int,
     val label: String,
     val spokenName: String,
-    val pluralSpokenName: String
+    val pluralSpokenName: String,
+    val hyphenatedWord: String
 ) {
     TEN(
         classId = 0,
         numericValue = 10,
         label = "10",
-        spokenName = "10 rupee note",
-        pluralSpokenName = "10 rupee notes"
+        spokenName = "Ten rupees.",
+        pluralSpokenName = "ten rupees",
+        hyphenatedWord = "ten"
     ),
     ONE_HUNDRED(
         classId = 1,
         numericValue = 100,
         label = "100",
-        spokenName = "100 rupee note",
-        pluralSpokenName = "100 rupee notes"
+        spokenName = "One hundred rupees.",
+        pluralSpokenName = "one hundred rupees",
+        hyphenatedWord = "one-hundred"
     ),
     TWENTY(
         classId = 2,
         numericValue = 20,
         label = "20",
-        spokenName = "20 rupee note",
-        pluralSpokenName = "20 rupee notes"
+        spokenName = "Twenty rupees.",
+        pluralSpokenName = "twenty rupees",
+        hyphenatedWord = "twenty"
     ),
     TWO_HUNDRED(
         classId = 3,
         numericValue = 200,
         label = "200",
-        spokenName = "200 rupee note",
-        pluralSpokenName = "200 rupee notes"
+        spokenName = "Two hundred rupees.",
+        pluralSpokenName = "two hundred rupees",
+        hyphenatedWord = "two-hundred"
     ),
     FIFTY(
         classId = 4,
         numericValue = 50,
         label = "50",
-        spokenName = "50 rupee note",
-        pluralSpokenName = "50 rupee notes"
+        spokenName = "Fifty rupees.",
+        pluralSpokenName = "fifty rupees",
+        hyphenatedWord = "fifty"
     ),
     FIVE_HUNDRED(
         classId = 5,
         numericValue = 500,
         label = "500",
-        spokenName = "500 rupee note",
-        pluralSpokenName = "500 rupee notes"
+        spokenName = "Five hundred rupees.",
+        pluralSpokenName = "five hundred rupees",
+        hyphenatedWord = "five-hundred"
     );
 
     companion object {
@@ -70,36 +77,54 @@ enum class CurrencyDenomination(
         fun fromLabel(label: String): CurrencyDenomination? = labelMap[label.trim()]
 
         /**
-         * Formats a clear, natural spoken utterance for a list of detected denominations.
-         * Groups identical notes (e.g. "Two 100 rupee notes") and sorts distinct notes
-         * from highest denomination to lowest (e.g. "500 rupee note and 100 rupee note").
+         * Formats a concise, unambiguous spoken utterance without calculating total value:
+         * - Single note: "Ten rupees.", "One hundred rupees.", "Five hundred rupees."
+         * - Repeated identical note: "Two notes of one hundred rupees each."
+         * - Mixed notes (highest to lowest): "One five-hundred-rupee note and one fifty-rupee note."
          */
         fun formatSpokenAnnouncement(denominations: List<CurrencyDenomination>): String {
             if (denominations.isEmpty()) return ""
 
-            // Group by denomination and sort by numerical value descending
             val counts = denominations.groupingBy { it }.eachCount()
             val sortedEntries = counts.entries.sortedByDescending { it.key.numericValue }
 
-            val phrases = sortedEntries.map { (denom, count) ->
-                when (count) {
-                    1 -> denom.spokenName
-                    2 -> "Two ${denom.pluralSpokenName}"
-                    3 -> "Three ${denom.pluralSpokenName}"
-                    4 -> "Four ${denom.pluralSpokenName}"
-                    5 -> "Five ${denom.pluralSpokenName}"
-                    else -> "$count ${denom.pluralSpokenName}"
+            if (sortedEntries.size == 1) {
+                val (denom, count) = sortedEntries.first()
+                return if (count == 1) {
+                    denom.spokenName
+                } else {
+                    "${countWord(count, capitalize = true)} notes of ${denom.pluralSpokenName} each."
                 }
             }
 
-            return when (phrases.size) {
-                1 -> phrases[0]
+            val phrases = sortedEntries.map { (denom, count) ->
+                if (count == 1) {
+                    "one ${denom.hyphenatedWord}-rupee note"
+                } else {
+                    "${countWord(count, capitalize = false)} ${denom.hyphenatedWord}-rupee notes"
+                }
+            }
+
+            val combined = when (phrases.size) {
                 2 -> "${phrases[0]} and ${phrases[1]}"
                 else -> {
                     val head = phrases.dropLast(1).joinToString(", ")
                     "$head, and ${phrases.last()}"
                 }
             }
+            return combined.replaceFirstChar { it.uppercaseChar() } + "."
+        }
+
+        private fun countWord(count: Int, capitalize: Boolean): String {
+            val lower = when (count) {
+                1 -> "one"
+                2 -> "two"
+                3 -> "three"
+                4 -> "four"
+                5 -> "five"
+                else -> count.toString()
+            }
+            return if (capitalize) lower.replaceFirstChar { it.uppercaseChar() } else lower
         }
     }
 }

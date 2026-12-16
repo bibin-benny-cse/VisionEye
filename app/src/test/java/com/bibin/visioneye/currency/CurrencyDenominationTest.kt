@@ -73,19 +73,22 @@ class CurrencyDenominationTest {
 
     @Test
     fun formatSpokenAnnouncement_singleNote_clearPhrasing() {
-        assertEquals("10 rupee note", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.TEN)))
-        assertEquals("500 rupee note", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.FIVE_HUNDRED)))
-        assertEquals("100 rupee note", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.ONE_HUNDRED)))
+        assertEquals("Ten rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.TEN)))
+        assertEquals("Twenty rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.TWENTY)))
+        assertEquals("Fifty rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.FIFTY)))
+        assertEquals("One hundred rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.ONE_HUNDRED)))
+        assertEquals("Two hundred rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.TWO_HUNDRED)))
+        assertEquals("Five hundred rupees.", CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.FIVE_HUNDRED)))
     }
 
     @Test
     fun formatSpokenAnnouncement_multipleIdenticalNotes_pluralPhrase() {
         assertEquals(
-            "Two 100 rupee notes",
+            "Two notes of one hundred rupees each.",
             CurrencyDenomination.formatSpokenAnnouncement(listOf(CurrencyDenomination.ONE_HUNDRED, CurrencyDenomination.ONE_HUNDRED))
         )
         assertEquals(
-            "Three 500 rupee notes",
+            "Three notes of five hundred rupees each.",
             CurrencyDenomination.formatSpokenAnnouncement(
                 listOf(CurrencyDenomination.FIVE_HUNDRED, CurrencyDenomination.FIVE_HUNDRED, CurrencyDenomination.FIVE_HUNDRED)
             )
@@ -94,16 +97,15 @@ class CurrencyDenominationTest {
 
     @Test
     fun formatSpokenAnnouncement_multipleDistinctNotes_sortedDescendingAndConjoined() {
-        val notes = listOf(CurrencyDenomination.TEN, CurrencyDenomination.FIVE_HUNDRED)
-        // 500 is higher than 10, so it appears first
+        val notes = listOf(CurrencyDenomination.FIFTY, CurrencyDenomination.FIVE_HUNDRED)
         assertEquals(
-            "500 rupee note and 10 rupee note",
+            "One five-hundred-rupee note and one fifty-rupee note.",
             CurrencyDenomination.formatSpokenAnnouncement(notes)
         )
 
         val threeNotes = listOf(CurrencyDenomination.TWENTY, CurrencyDenomination.FIVE_HUNDRED, CurrencyDenomination.ONE_HUNDRED)
         assertEquals(
-            "500 rupee note, 100 rupee note, and 20 rupee note",
+            "One five-hundred-rupee note, one one-hundred-rupee note, and one twenty-rupee note.",
             CurrencyDenomination.formatSpokenAnnouncement(threeNotes)
         )
     }

@@ -8,6 +8,7 @@ import com.bibin.visioneye.camera.CameraState
 import com.bibin.visioneye.camera.FrameAnalysisDiagnostics
 import com.bibin.visioneye.core.mode.VisionMode
 import com.bibin.visioneye.currency.CurrencyDenomination
+import com.bibin.visioneye.currency.CurrencyState
 import com.bibin.visioneye.emergency.EmergencyContact
 import com.bibin.visioneye.emergency.EmergencyController
 import com.bibin.visioneye.fusion.decision.AlertMessageFormatter
@@ -504,16 +505,12 @@ object ScreenVoiceActions {
                         aliases = listOf("What note is this", "What note", "Which note", "Check currency", "Currency"),
                         description = "Identify banknote currently visible in camera view",
                         onExecute = {
-                            val state = cameraController.currencyState.value
-                            val msg = if (state.isConfirmed && state.confirmedDenominations.isNotEmpty()) {
-                                CurrencyDenomination.formatSpokenAnnouncement(state.confirmedDenominations)
-                            } else if (state.detections.isNotEmpty()) {
-                                "Detecting ${state.detections.first().spokenName}. Hold steady."
-                            } else if (!state.isReady) {
-                                "Currency recognition model is initializing. Hold banknote flat."
-                            } else {
-                                "No Indian banknote detected in camera view. Hold note flat in front of camera."
-                            }
+                            val msg = buildCurrencyQueryMessage(
+                                cameraState = cameraController.state.value,
+                                state = cameraController.currencyState.value,
+                                monotonicNowMs = monotonicClock(),
+                                maxAgeMs = repeatMaxAgeMs
+                            )
                             VoiceActionResult.Success(msg)
                         }
                     )
@@ -522,19 +519,58 @@ object ScreenVoiceActions {
                     VoiceAction(
                         id = "currency_repeat_denomination",
                         screenContext = screenContext,
-                        visibleLabel = "REPEAT LAST DENOMINATION",
-                        canonicalCommand = "Repeat the last denomination",
-                        aliases = listOf("Repeat denomination", "Repeat last denomination", "Repeat note"),
-                        description = "Repeat the last confirmed currency denomination",
+                        visibleLabel = "REPEAT",
+                        canonicalCommand = "Repeat",
+                        aliases = listOf("Repeat denomination", "Repeat last denomination", "Repeat the last denomination", "Repeat note", "Say again"),
+                        description = "Repeat the currently visible currency denomination",
                         onExecute = {
+                            val cameraState = cameraController.state.value
                             val state = cameraController.currencyState.value
-                            val msg = state.lastSpokenAnnouncement
-                                ?: if (state.confirmedDenominations.isNotEmpty()) {
-                                    CurrencyDenomination.formatSpokenAnnouncement(state.confirmedDenominations)
-                                } else {
-                                    "No banknote denomination has been recognized yet."
-                                }
+                            val nowMs = monotonicClock()
+                            val msg = if (isCurrencyDetectionFresh(cameraState, state, nowMs, repeatMaxAgeMs) &&
+                                state.isConfirmed &&
+                                state.confirmedDenominations.isNotEmpty()
+                            ) {
+                                CurrencyDenomination.formatSpokenAnnouncement(state.confirmedDenominations)
+                            } else if (cameraState !is CameraState.Streaming || !state.isReady) {
+                                buildCurrencyQueryMessage(cameraState, state, nowMs, repeatMaxAgeMs)
+                            } else {
+                                "No Indian banknote is currently confirmed in view."
+                            }
                             VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "currency_status",
+                        screenContext = screenContext,
+                        visibleLabel = "STATUS",
+                        canonicalCommand = "Status",
+                        aliases = listOf("Currency status", "What is the status", "Current status"),
+                        description = "Report current currency recognition status",
+                        onExecute = {
+                            val msg = buildCurrencyStatusMessage(
+                                cameraState = cameraController.state.value,
+                                state = cameraController.currencyState.value,
+                                monotonicNowMs = monotonicClock(),
+                                maxAgeMs = repeatMaxAgeMs
+                            )
+                            VoiceActionResult.Success(msg)
+                        }
+                    )
+                )
+                actions.add(
+                    VoiceAction(
+                        id = "camera_stop_speaking",
+                        screenContext = screenContext,
+                        visibleLabel = "STOP SPEAKING",
+                        canonicalCommand = "Stop speaking",
+                        aliases = listOf("Stop speech", "Be quiet", "Silence", "Quiet"),
+                        description = "Stop current currency speech output",
+                        onExecute = {
+                            onStopSpeaking?.invoke()
+                            VoiceActionResult.HandledSilently
                         }
                     )
                 )
@@ -1523,6 +1559,67 @@ object ScreenVoiceActions {
                     "No objects detected at the moment."
                 }
             }
+        }
+    }
+
+    private fun isCurrencyDetectionFresh(
+        cameraState: CameraState,
+        state: CurrencyState,
+        monotonicNowMs: Long,
+        maxAgeMs: Long
+    ): Boolean {
+        if (cameraState !is CameraState.Streaming || !state.isReady) return false
+        val ts = state.lastInferenceTimestamp
+        return ts == 0L || (monotonicNowMs >= ts && (monotonicNowMs - ts) <= maxAgeMs)
+    }
+
+    private fun buildCurrencyStatusMessage(
+        cameraState: CameraState,
+        state: CurrencyState,
+        monotonicNowMs: Long,
+        maxAgeMs: Long
+    ): String {
+        return when {
+            cameraState is CameraState.PermissionRequired ->
+                "Camera permission is required for currency recognition."
+            cameraState is CameraState.Error ->
+                "Camera unavailable. Currency recognition stopped."
+            cameraState is CameraState.Idle || cameraState is CameraState.Paused ->
+                "Camera is not active. Currency recognition stopped."
+            cameraState is CameraState.Initializing ->
+                "Starting currency recognition."
+            state.statusCode == DetectorStatusCode.INITIALIZING ->
+                "Loading currency recognition model."
+            !state.isReady ->
+                "Currency recognition unavailable."
+            state.isConfirmed && state.confirmedDenominations.isNotEmpty() &&
+                isCurrencyDetectionFresh(cameraState, state, monotonicNowMs, maxAgeMs) ->
+                CurrencyDenomination.formatSpokenAnnouncement(state.confirmedDenominations)
+            else ->
+                "Ready. Hold an Indian banknote flat in front of the camera."
+        }
+    }
+
+    private fun buildCurrencyQueryMessage(
+        cameraState: CameraState,
+        state: CurrencyState,
+        monotonicNowMs: Long,
+        maxAgeMs: Long
+    ): String {
+        if (!isCurrencyDetectionFresh(cameraState, state, monotonicNowMs, maxAgeMs)) {
+            return if (cameraState is CameraState.Streaming && state.isReady) {
+                "No Indian banknote detected in camera view right now. Hold note flat in front of camera."
+            } else {
+                buildCurrencyStatusMessage(cameraState, state, monotonicNowMs, maxAgeMs)
+            }
+        }
+        return when {
+            state.isConfirmed && state.confirmedDenominations.isNotEmpty() ->
+                CurrencyDenomination.formatSpokenAnnouncement(state.confirmedDenominations)
+            state.detections.isNotEmpty() ->
+                "Detecting banknote. Hold steady."
+            else ->
+                "No Indian banknote detected in camera view. Hold note flat in front of camera."
         }
     }
 

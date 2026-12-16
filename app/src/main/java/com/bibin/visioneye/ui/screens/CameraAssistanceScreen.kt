@@ -467,6 +467,11 @@ fun CameraAssistanceScreen(
                                         "Model loading" to VisionStatusSeverity.WARNING
                                     currentMode == VisionMode.PATH_ASSISTANCE && !pathState.isReady ->
                                         "Unavailable" to VisionStatusSeverity.ERROR
+                                    currentMode == VisionMode.CURRENCY &&
+                                        currencyState.statusCode == DetectorStatusCode.INITIALIZING ->
+                                        "Model loading" to VisionStatusSeverity.WARNING
+                                    currentMode == VisionMode.CURRENCY && !currencyState.isReady ->
+                                        "Unavailable" to VisionStatusSeverity.ERROR
                                     currentMode == VisionMode.NAVIGATE &&
                                         yoloState.visibilityDiagnostics.warningActive ->
                                         "Low light" to VisionStatusSeverity.WARNING
@@ -925,19 +930,31 @@ private fun ModeResultAndActionPanel(
                 VisionMode.CURRENCY -> {
                     val resultText = if (currencyState.isConfirmed && currencyState.confirmedDenominations.isNotEmpty()) {
                         CurrencyDenomination.formatSpokenAnnouncement(currencyState.confirmedDenominations)
+                    } else if (currencyState.isReady && currencyState.detections.isNotEmpty()) {
+                        "Banknote detected — hold steady"
                     } else if (currencyState.isReady) {
                         "Hold banknote flat in view"
+                    } else if (currencyState.statusCode == DetectorStatusCode.INITIALIZING) {
+                        "Loading currency model"
                     } else {
-                        currencyState.statusMessage
+                        "Currency recognition unavailable"
                     }
                     Text(
                         text = resultText,
                         style = MaterialTheme.typography.titleLarge,
-                        color = if (currencyState.isConfirmed) colors.successAccent else colors.primaryText,
+                        color = when {
+                            currencyState.isConfirmed -> colors.successAccent
+                            !currencyState.isReady && currencyState.statusCode != DetectorStatusCode.INITIALIZING -> colors.emergencyAccent
+                            else -> colors.primaryText
+                        },
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
                     Text(
-                        text = "Supports Indian Rupee banknotes (10 to 500).",
+                        text = if (!currencyState.isReady && currencyState.statusCode != DetectorStatusCode.INITIALIZING) {
+                            currencyState.diagnosticDetails ?: currencyState.statusMessage
+                        } else {
+                            "Supports Indian Rupee banknotes (10 to 500)."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.supportingText
                     )
