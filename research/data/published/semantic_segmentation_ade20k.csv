@@ -1,0 +1,10 @@
+model,backbone,dataset,split,miou_ss_pct,miou_ms_pct,pixacc_pct,params_m,flops_g,eval_resolution,source_ref,source_table,notes
+FCN-MobileNetV2,MobileNetV2,ADE20K,val,19.7,,,9.8,39.6,512x512,"arXiv:2105.15203 (SegFormer)",Table 2,"Real-time baseline benchmarked on ADE20K val (64.4 FPS in SegFormer Table 2)"
+PSPNet-MobileNetV2,MobileNetV2,ADE20K,val,29.6,,,13.7,52.9,512x512,"arXiv:2105.15203 (SegFormer)",Table 2,"Real-time baseline benchmarked on ADE20K val (57.7 FPS in SegFormer Table 2)"
+DeepLabV3-MobileNetV2-ADE20K,MobileNetV2,ADE20K,val,32.04,,75.41,,,"257x257 (ckpt default); 513x513 (TFLite)","TF DeepLab Model Zoo (mobilenetv2_ade20k_train)",ADE20K Table,"Exact parent checkpoint of VisionEye active PATH_ASSISTANCE model (sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2); OS=16 single-scale no flip"
+DeepLabV3+-MobileNetV2,MobileNetV2,ADE20K,val,34.0,,,15.4,69.4,512x512,"arXiv:2105.15203 (SegFormer)",Table 2,"Includes full decoder; 43.1 FPS in SegFormer Table 2"
+SegFormer-B0,MiT-B0,ADE20K,val,37.4,38.0,,3.8,8.4,512x512,"arXiv:2105.15203 (SegFormer)",Table 1 & Table 2,"Hierarchical Transformer + MLP decoder; 50.5 FPS in Table 2"
+SegFormer-B1,MiT-B1,ADE20K,val,42.2,43.1,,13.7,15.9,512x512,"arXiv:2105.15203 (SegFormer)",Table 1,"Lightweight Transformer benchmark"
+DeepLabV3+-ResNet101,ResNet-101,ADE20K,val,44.1,,,62.7,255.1,512x512,"arXiv:2105.15203 (SegFormer)",Table 2,"Non-real-time heavy CNN reference (14.1 FPS in Table 2)"
+DeepLabV3-Xception65-ADE20K,Xception-65,ADE20K,val,45.65,,82.52,,,513x513,"TF DeepLab Model Zoo (xception65_ade20k_train)",ADE20K Table,"OS=8 multi-scale [0.5:0.25:1.75] with left-right flip"
+SegFormer-B2,MiT-B2,ADE20K,val,46.5,47.5,,27.5,62.4,512x512,"arXiv:2105.15203 (SegFormer)",Table 1,"Balanced Transformer benchmark"

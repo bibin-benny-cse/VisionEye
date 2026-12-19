@@ -1,0 +1,19 @@
+protocol_group,model,training_dataset,loss_fn,params_m,model_size_mb,madds_m,lfw_acc_pct,agedb30_acc_pct,sd820_ncnn_4t_ms,input_size,source_ref,source_table
+CASIA-Webface Uniform Protocol,MobileNetV1,CASIA-Webface,ArcFace,3.2,,,98.63,88.95,60,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,ShuffleNet (1x g=3),CASIA-Webface,ArcFace,0.83,,,98.70,89.27,27,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileNetV2,CASIA-Webface,ArcFace,2.1,,,98.58,88.81,49,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileNetV2-GDConv,CASIA-Webface,ArcFace,2.1,,,98.88,90.67,50,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet-S,CASIA-Webface,ArcFace,0.84,,,99.00,92.48,23,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet-M,CASIA-Webface,ArcFace,0.92,,,99.18,92.67,24,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet (ReLU),CASIA-Webface,ArcFace,0.98,,,99.15,92.83,23,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet (112x112),CASIA-Webface,ArcFace,0.99,,221.0,99.28,93.05,24,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet (112x96),CASIA-Webface,ArcFace,0.99,,,99.18,92.96,21,112x96,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+CASIA-Webface Uniform Protocol,MobileFaceNet (96x96),CASIA-Webface,ArcFace,0.99,,,99.08,92.63,18,96x96,"arXiv:1804.07573 (Chen et al., 2018)",Table 2
+MS-Celeb-1M Cleaned / Literature Comparison,ShiftFaceNet,Unreported,,,3.1,,96.00,,,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,MobileID,Unreported,,,4.0,,97.32,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,Center Face,0.7M,,,105.0,,99.28,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,Light CNN-29,4.0M,,,50.0,,99.33,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,ArcFace (LMobileNetE),MS-Celeb-1M (3.8M),ArcFace,,112.0,,99.50,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,MobileFaceNet (112x112),MS-Celeb-1M (3.8M),ArcFace,0.99,4.0,221.0,99.55,96.07,24,112x112,"arXiv:1804.07573 (Chen et al., 2018)",Table 3 & Sec 4.1
+MS-Celeb-1M Cleaned / Literature Comparison,FaceNet,200M,,,30.0,,99.63,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3
+MS-Celeb-1M Cleaned / Literature Comparison,ArcFace (LResNet100E-IR),MS-Celeb-1M (3.8M),ArcFace,,250.0,,99.83,,,,"arXiv:1804.07573 (Chen et al., 2018)",Table 3

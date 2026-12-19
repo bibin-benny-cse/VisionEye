@@ -1,0 +1,375 @@
+{
+  "generated_utc": "2026-12-19T12:51:07.429693+00:00",
+  "provenance": "CALCULATED_FROM_LOCAL_TFLITE_BINARIES",
+  "models_directory": "app/src/main/assets/models",
+  "tflite_models": [
+    {
+      "filename": "yolov8n.tflite",
+      "relative_path": "C:/Users/benny/College/VisionEye/app/src/main/assets/models/yolov8n.tflite",
+      "visioneye_mode": "NAVIGATE",
+      "file_size_bytes": 12841243,
+      "file_size_mib": 12.25,
+      "sha256": "85FC2DAC2FB2EB9B79926539D55F9A297CD4E21EDA6C69330599CB01BEE5D8A0",
+      "flatbuffer_identifier": "TFL3",
+      "schema_version": 3,
+      "description": "MLIR Converted.",
+      "subgraph_count": 1,
+      "tensor_count": 415,
+      "operator_node_count": 256,
+      "unique_operator_types": [
+        "ADD",
+        "CAST",
+        "CONCATENATION",
+        "CONV_2D",
+        "LOGISTIC",
+        "MAX_POOL_2D",
+        "MEAN",
+        "MUL",
+        "PRELU",
+        "RESHAPE",
+        "SOFTMAX",
+        "SUB",
+        "TRANSPOSE"
+      ],
+      "weight_tensor_dtypes": {
+        "FLOAT32": 387,
+        "INT32": 26
+      },
+      "quantization_summary": "Unquantized Float32 weights and activations",
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_args_0",
+          "shape": [
+            1,
+            3,
+            640,
+            640
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 4915200,
+          "quantized": false
+        }
+      ],
+      "outputs": [
+        {
+          "index": 414,
+          "name": "serving_default_output_0_output",
+          "shape": [
+            1,
+            84,
+            8400
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 2822400,
+          "quantized": false
+        }
+      ],
+      "input_buffer_bytes": 4915200,
+      "input_buffer_mib": 4.688,
+      "output_buffer_bytes": 2822400,
+      "output_buffer_mib": 2.69,
+      "label_file": "coco_labels.txt",
+      "label_count": 80,
+      "embedded_metadata_files": [
+        "metadata.json"
+      ]
+    },
+    {
+      "filename": "deeplabv3_ade20k.tflite",
+      "relative_path": "C:/Users/benny/College/VisionEye/app/src/main/assets/models/deeplabv3_ade20k.tflite",
+      "visioneye_mode": "PATH_ASSISTANCE (primary)",
+      "file_size_bytes": 2419921,
+      "file_size_mib": 2.31,
+      "sha256": "0ACDF37D5DB38E681646CE79557C2AF516650ECCA5377B15C9CB171F751556CB",
+      "flatbuffer_identifier": "TFL3",
+      "schema_version": 3,
+      "description": "MLIR Converted.",
+      "subgraph_count": 1,
+      "tensor_count": 278,
+      "operator_node_count": 135,
+      "unique_operator_types": [
+        "ADD",
+        "AVERAGE_POOL_2D",
+        "BATCH_TO_SPACE_ND",
+        "CONCATENATION",
+        "CONV_2D",
+        "DEPTHWISE_CONV_2D",
+        "DEQUANTIZE",
+        "MUL",
+        "OP_37",
+        "RESIZE_BILINEAR"
+      ],
+      "weight_tensor_dtypes": {
+        "INT32": 9,
+        "FLOAT32": 194,
+        "INT8": 56
+      },
+      "quantization_summary": "Weight-quantized (dynamic-range/FP16 weights with DEQUANTIZE ops)",
+      "inputs": [
+        {
+          "index": 0,
+          "name": "sub_7",
+          "shape": [
+            1,
+            513,
+            513,
+            3
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 3158028,
+          "quantized": false
+        }
+      ],
+      "outputs": [
+        {
+          "index": 260,
+          "name": "ResizeBilinear_2",
+          "shape": [
+            1,
+            513,
+            513,
+            151
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 158954076,
+          "quantized": false
+        }
+      ],
+      "input_buffer_bytes": 3158028,
+      "input_buffer_mib": 3.012,
+      "output_buffer_bytes": 158954076,
+      "output_buffer_mib": 151.59,
+      "label_file": "ade20k_labels.txt",
+      "label_count": 151,
+      "embedded_metadata_files": [
+        "labels.txt"
+      ]
+    },
+    {
+      "filename": "bisenetv2_cityscapes.tflite",
+      "relative_path": "C:/Users/benny/College/VisionEye/app/src/main/assets/models/bisenetv2_cityscapes.tflite",
+      "visioneye_mode": "PATH_ASSISTANCE (fallback)",
+      "file_size_bytes": 4997600,
+      "file_size_mib": 4.77,
+      "sha256": "9C626E7B0B7FD42565B94EB5797016926E53C4CD129BD1952C4F255C0EDCBC4E",
+      "flatbuffer_identifier": "TFL3",
+      "schema_version": 3,
+      "description": "MLIR Converted.",
+      "subgraph_count": 1,
+      "tensor_count": 311,
+      "operator_node_count": 194,
+      "unique_operator_types": [
+        "ADD",
+        "AVERAGE_POOL_2D",
+        "CONCATENATION",
+        "CONV_2D",
+        "DEPTHWISE_CONV_2D",
+        "DEQUANTIZE",
+        "LOGISTIC",
+        "MAX_POOL_2D",
+        "MEAN",
+        "MUL",
+        "OP_56",
+        "RESHAPE",
+        "RESIZE_BILINEAR",
+        "SOFTMAX"
+      ],
+      "weight_tensor_dtypes": {
+        "INT32": 4,
+        "FLOAT16": 112,
+        "FLOAT32": 80,
+        "INT64": 1
+      },
+      "quantization_summary": "Weight-quantized (dynamic-range/FP16 weights with DEQUANTIZE ops)",
+      "inputs": [
+        {
+          "index": 0,
+          "name": "input_tensor",
+          "shape": [
+            1,
+            480,
+            640,
+            3
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 3686400,
+          "quantized": false
+        }
+      ],
+      "outputs": [
+        {
+          "index": 198,
+          "name": "final_output",
+          "shape": [
+            480,
+            640
+          ],
+          "dtype": "INT64",
+          "byte_size": 2457600,
+          "quantized": false
+        }
+      ],
+      "input_buffer_bytes": 3686400,
+      "input_buffer_mib": 3.516,
+      "output_buffer_bytes": 2457600,
+      "output_buffer_mib": 2.34,
+      "label_file": "cityscapes_labels.txt",
+      "label_count": 19,
+      "embedded_metadata_files": []
+    },
+    {
+      "filename": "currency_yolo11n.tflite",
+      "relative_path": "C:/Users/benny/College/VisionEye/app/src/main/assets/models/currency_yolo11n.tflite",
+      "visioneye_mode": "CURRENCY",
+      "file_size_bytes": 10631672,
+      "file_size_mib": 10.14,
+      "sha256": "30908E9EB211043A008D20D6FDAC2FFDDE8E2808E29ECDBE07607FF78B1C1B40",
+      "flatbuffer_identifier": "TFL3",
+      "schema_version": 3,
+      "description": "MLIR Converted.",
+      "subgraph_count": 1,
+      "tensor_count": 574,
+      "operator_node_count": 355,
+      "unique_operator_types": [
+        "ADD",
+        "CAST",
+        "CONCATENATION",
+        "CONV_2D",
+        "DEPTHWISE_CONV_2D",
+        "LOGISTIC",
+        "MAX_POOL_2D",
+        "MEAN",
+        "MUL",
+        "OP_126",
+        "PRELU",
+        "RESHAPE",
+        "SOFTMAX",
+        "SUB",
+        "TRANSPOSE"
+      ],
+      "weight_tensor_dtypes": {
+        "FLOAT32": 535,
+        "INT32": 37
+      },
+      "quantization_summary": "Unquantized Float32 weights and activations",
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_args_0",
+          "shape": [
+            1,
+            3,
+            640,
+            640
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 4915200,
+          "quantized": false
+        }
+      ],
+      "outputs": [
+        {
+          "index": 573,
+          "name": "serving_default_output_0_output",
+          "shape": [
+            1,
+            10,
+            8400
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 336000,
+          "quantized": false
+        }
+      ],
+      "input_buffer_bytes": 4915200,
+      "input_buffer_mib": 4.688,
+      "output_buffer_bytes": 336000,
+      "output_buffer_mib": 0.32,
+      "label_file": "currency_labels.txt",
+      "label_count": 6,
+      "embedded_metadata_files": [
+        "metadata.json"
+      ]
+    },
+    {
+      "filename": "mobilefacenet.tflite",
+      "relative_path": "C:/Users/benny/College/VisionEye/app/src/main/assets/models/mobilefacenet.tflite",
+      "visioneye_mode": "PEOPLE",
+      "file_size_bytes": 5233552,
+      "file_size_mib": 4.99,
+      "sha256": "BE4BC7CFC53F7BC336D0F28B1AB92535F618C913A422B683210750F6B5354854",
+      "flatbuffer_identifier": "TFL3",
+      "schema_version": 3,
+      "description": "TOCO Converted.",
+      "subgraph_count": 1,
+      "tensor_count": 370,
+      "operator_node_count": 231,
+      "unique_operator_types": [
+        "ADD",
+        "CONV_2D",
+        "DEPTHWISE_CONV_2D",
+        "MUL",
+        "OP_101",
+        "OP_11",
+        "RELU",
+        "RESHAPE",
+        "SUB"
+      ],
+      "weight_tensor_dtypes": {
+        "FLOAT32": 367,
+        "INT32": 1
+      },
+      "quantization_summary": "Unquantized Float32 weights and activations",
+      "inputs": [
+        {
+          "index": 369,
+          "name": "input",
+          "shape": [
+            1,
+            112,
+            112,
+            3
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 150528,
+          "quantized": false
+        }
+      ],
+      "outputs": [
+        {
+          "index": 368,
+          "name": "embeddings",
+          "shape": [
+            1,
+            192
+          ],
+          "dtype": "FLOAT32",
+          "byte_size": 768,
+          "quantized": false
+        }
+      ],
+      "input_buffer_bytes": 150528,
+      "input_buffer_mib": 0.144,
+      "output_buffer_bytes": 768,
+      "output_buffer_mib": 0.0,
+      "label_file": null,
+      "label_count": null,
+      "embedded_metadata_files": []
+    }
+  ],
+  "mlkit_components": [
+    {
+      "component": "ML Kit Text Recognition (Latin)",
+      "maven_artifact": "com.google.mlkit:text-recognition:16.0.1",
+      "visioneye_mode": "READ",
+      "delivery": "Bundled Play Services / ML Kit native dependency"
+    },
+    {
+      "component": "ML Kit Face Detection",
+      "maven_artifact": "com.google.mlkit:face-detection:16.1.7",
+      "visioneye_mode": "PEOPLE",
+      "delivery": "Bundled Play Services / ML Kit native dependency"
+    }
+  ]
+}

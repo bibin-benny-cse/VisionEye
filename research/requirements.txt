@@ -1,0 +1,7 @@
+# VisionEye Research & Evaluation Python Environment
+# Note: Only used by standalone scripts in research/scripts/ for IEEE figure
+# generation and offline experimental evaluation. Not used by the Android app.
+numpy>=1.26.0
+pandas>=2.1.0
+matplotlib>=3.8.0
+pillow>=10.0.0
