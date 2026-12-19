@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="408.168pt" height="191.592pt" viewBox="0 0 408.168 191.592" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-19T18:27:53.587405</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 191.592
+L 408.168 191.592
+L 408.168 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #111827" x="204.084" y="16.476469" transform="rotate(-0 204.084 16.476469)">SOS Mode: Countdown-Protected Emergency Alerting &amp; Dispatch Workflow</text>
+   </g>
+   <g id="patch_2">
+    <path d="M 18.902772 89.507025
+L 81.628668 89.507025
+Q 85.623948 89.507025 85.623948 85.695525
+L 85.623948 52.535475
+Q 85.623948 48.723975 81.628668 48.723975
+L 18.902772 48.723975
+Q 14.907492 48.723975 14.907492 52.535475
+L 14.907492 85.695525
+Q 14.907492 89.507025 18.902772 89.507025
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 98.808372 89.507025
+L 181.510668 89.507025
+Q 185.505948 89.507025 185.505948 85.695525
+L 185.505948 52.535475
+Q 185.505948 48.723975 181.510668 48.723975
+L 98.808372 48.723975
+Q 94.813092 48.723975 94.813092 52.535475
+L 94.813092 85.695525
+Q 94.813092 89.507025 98.808372 89.507025
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #fff6e5; stroke: #d55e00; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 198.690372 89.507025
+L 281.392668 89.507025
+Q 285.387948 89.507025 285.387948 85.695525
+L 285.387948 52.535475
+Q 285.387948 48.723975 281.392668 48.723975
+L 198.690372 48.723975
+Q 194.695092 48.723975 194.695092 52.535475
+L 194.695092 85.695525
+Q 194.695092 89.507025 198.690372 89.507025
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #eaf4fc; stroke: #0072b2; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 298.572372 89.507025
+L 389.265228 89.507025
+Q 393.260508 89.507025 393.260508 85.695525
+L 393.260508 52.535475
+Q 393.260508 48.723975 389.265228 48.723975
+L 298.572372 48.723975
+Q 294.577092 48.723975 294.577092 52.535475
+L 294.577092 85.695525
+Q 294.577092 89.507025 298.572372 89.507025
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 98.808372 154.302525
+L 181.510668 154.302525
+Q 185.505948 154.302525 185.505948 150.491025
+L 185.505948 123.048225
+Q 185.505948 119.236725 181.510668 119.236725
+L 98.808372 119.236725
+Q 94.813092 119.236725 94.813092 123.048225
+L 94.813092 150.491025
+Q 94.813092 154.302525 98.808372 154.302525
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #f2f4f7; stroke-dasharray: 4.255,1.84; stroke-dashoffset: 0; stroke: #475569; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_2">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="50.26572" y="65.130721" transform="rotate(-0 50.26572 65.130721)">SOS Trigger</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(29.940345 75.66894)">Voice ('SOS') or</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(21.040611 82.347555)">Long Press / UI Button</text>
+   </g>
+   <g id="text_4">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="140.15952" y="65.128597" transform="rotate(-0 140.15952 65.128597)">3-Second Countdown</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(89.589715 75.66894)">Spoken Alert (IMMEDIATE_SAFETY)</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(110.991997 82.347555)">One-Tap Cancel Guard</text>
+   </g>
+   <g id="text_6">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="240.04152" y="65.130721" transform="rotate(-0 240.04152 65.130721)">Bounded GPS Fix</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(204.956426 75.66894)">LocationTimeout = 4000ms</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(205.492911 82.347555)">Proceeds Even Without Fix</text>
+   </g>
+   <g id="text_8">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="343.9188" y="65.128597" transform="rotate(-0 343.9188 65.128597)">SmsSender &amp; Contact Repo</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(305.403159 75.66894)">Local EmergencyContactPrefs</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(302.506144 82.347555)">Automated SMS + Confirmation</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="140.15952" y="133.640309" transform="rotate(-0 140.15952 133.640309)">EmergencyState.Cancelled</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(111.722895 142.06527)">Halts Coroutine Job &amp;</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(116.013786 148.743885)">Resets State Safely</text>
+   </g>
+   <g id="patch_7">
+    <path d="M 86.224215 69.1155
+Q 90.215692 69.1155 93.213418 69.1155
+" clip-path="url(#p6a159ac08f)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 88.713418 66.3155
+L 93.213418 69.1155
+L 88.713418 71.9155
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 186.106215 69.1155
+Q 190.097692 69.1155 193.095418 69.1155
+" clip-path="url(#p6a159ac08f)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 188.595418 66.3155
+L 193.095418 69.1155
+L 188.595418 71.9155
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 285.988215 69.1155
+Q 289.979692 69.1155 292.977418 69.1155
+" clip-path="url(#p6a159ac08f)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 288.477418 66.3155
+L 292.977418 69.1155
+L 288.477418 71.9155
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 140.15952 90.170176
+Q 140.15952 104.370346 140.15952 117.576767
+" clip-path="url(#p6a159ac08f)" style="fill: none; stroke-dasharray: 3.885,1.68; stroke-dashoffset: 0; stroke: #475569; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 142.95952 113.076767
+L 140.15952 117.576767
+L 137.35952 113.076767
+z
+" clip-path="url(#p6a159ac08f)" style="fill: #475569; stroke-dasharray: 3.885,1.68; stroke-dashoffset: 0; stroke: #475569; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="text_12">
+    <g id="patch_11">
+     <path d="M 180.287082 69.436755
+L 199.913957 69.436755
+Q 200.843957 69.436755 200.843957 68.506755
+L 200.843957 62.863545
+Q 200.843957 61.933545 199.913957 61.933545
+L 180.287082 61.933545
+Q 179.357082 61.933545 179.357082 62.863545
+L 179.357082 68.506755
+Q 179.357082 69.436755 180.287082 69.436755
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="190.10052" y="67.16867" transform="rotate(-0 190.10052 67.16867)">Elapsed</text>
+   </g>
+   <g id="text_13">
+    <g id="patch_12">
+     <path d="M 124.923504 104.69313
+L 155.395536 104.69313
+Q 156.325536 104.69313 156.325536 103.76313
+L 156.325536 98.11992
+Q 156.325536 97.18992 155.395536 97.18992
+L 124.923504 97.18992
+Q 123.993504 97.18992 123.993504 98.11992
+L 123.993504 103.76313
+Q 123.993504 104.69313 124.923504 104.69313
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="140.15952" y="102.425045" transform="rotate(-0 140.15952 102.425045)">User Cancel</text>
+   </g>
+   <g id="legend_1">
+    <g id="patch_13">
+     <path d="M 73.850406 184.022
+L 334.317594 184.022
+Q 335.617594 184.022 335.617594 182.722
+L 335.617594 174.169168
+Q 335.617594 172.869168 334.317594 172.869168
+L 73.850406 172.869168
+Q 72.550406 172.869168 72.550406 174.169168
+L 72.550406 182.722
+Q 72.550406 184.022 73.850406 184.022
+z
+" style="fill: #ffffff; opacity: 0.8; stroke: #cbd5e1; stroke-linejoin: miter"/>
+    </g>
+    <g id="patch_14">
+     <path d="M 75.150406 180.019168
+L 88.150406 180.019168
+L 88.150406 175.469168
+L 75.150406 175.469168
+z
+" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_14">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="93.350406" y="180.019168" transform="rotate(-0 93.350406 180.019168)">Critical Dispatch Path</text>
+    </g>
+    <g id="patch_15">
+     <path d="M 163.756578 180.019168
+L 176.756578 180.019168
+L 176.756578 175.469168
+L 163.756578 175.469168
+z
+" style="fill: #fff6e5; stroke: #d55e00; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_15">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="181.956578" y="180.019168" transform="rotate(-0 181.956578 180.019168)">Accidental Trigger Guard</text>
+    </g>
+    <g id="patch_16">
+     <path d="M 261.747125 180.019168
+L 274.747125 180.019168
+L 274.747125 175.469168
+L 261.747125 175.469168
+z
+" style="fill: #f2f4f7; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #475569; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_16">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="279.947125" y="180.019168" transform="rotate(-0 279.947125 180.019168)">Abort / Cancellation</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p6a159ac08f">
+   <rect x="4.32" y="4.32" width="399.528" height="182.952"/>
+  </clipPath>
+ </defs>
+</svg>

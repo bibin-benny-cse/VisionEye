@@ -1,0 +1,672 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="429.640938pt" height="291.384pt" viewBox="0 0 429.640938 291.384" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-19T18:27:45.722105</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 291.384
+L 429.640938 291.384
+L 429.640938 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 26.842545 70.229919
+L 402.798393 70.229919
+Q 407.592729 70.229919 407.592729 65.644881
+L 407.592729 26.289973
+Q 407.592729 21.704935 402.798393 21.704935
+L 26.842545 21.704935
+Q 22.048209 21.704935 22.048209 26.289973
+L 22.048209 65.644881
+Q 22.048209 70.229919 26.842545 70.229919
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fafafa; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #94a3b8; stroke-width: 0.9; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 26.842545 140.915919
+L 402.798393 140.915919
+Q 407.592729 140.915919 407.592729 136.330881
+L 407.592729 87.041724
+Q 407.592729 82.456686 402.798393 82.456686
+L 26.842545 82.456686
+Q 22.048209 82.456686 22.048209 87.041724
+L 22.048209 136.330881
+Q 22.048209 140.915919 26.842545 140.915919
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fafafa; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #94a3b8; stroke-width: 0.9; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 26.842545 211.601919
+L 402.798393 211.601919
+Q 407.592729 211.601919 407.592729 207.016881
+L 407.592729 156.963551
+Q 407.592729 152.378514 402.798393 152.378514
+L 26.842545 152.378514
+Q 22.048209 152.378514 22.048209 156.963551
+L 22.048209 207.016881
+Q 22.048209 211.601919 26.842545 211.601919
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fafafa; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #94a3b8; stroke-width: 0.9; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 26.842545 268.914892
+L 402.798393 268.914892
+Q 407.592729 268.914892 407.592729 264.329854
+L 407.592729 228.031638
+Q 407.592729 223.4466 402.798393 223.4466
+L 26.842545 223.4466
+Q 22.048209 223.4466 22.048209 228.031638
+L 22.048209 264.329854
+Q 22.048209 268.914892 26.842545 268.914892
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fafafa; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #94a3b8; stroke-width: 0.9; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start; fill: #475569" x="27.841365" y="31.090141" transform="rotate(-0 27.841365 31.090141)">Presentation, Accessibility &amp; Voice Interaction Layer</text>
+   </g>
+   <g id="text_2">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start; fill: #475569" x="27.841365" y="91.841893" transform="rotate(-0 27.841365 91.841893)">Mode Orchestration, CameraX Acquisition &amp; Device Sensors</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start; fill: #475569" x="27.841365" y="161.76372" transform="rotate(-0 27.841365 161.76372)">Mode-Scoped On-Device AI &amp; Service Pipelines (Mutually Exclusive Activation)</text>
+   </g>
+   <g id="text_4">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start; fill: #475569" x="27.841365" y="232.831806" transform="rotate(-0 27.841365 232.831806)">Arbitration, Single-Channel Speech &amp; Hardware Output</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #111827" x="214.820469" y="16.490516" transform="rotate(-0 214.820469 16.490516)">VisionEye Multi-Mode Assistive System Architecture</text>
+   </g>
+   <g id="patch_6">
+    <path d="M 33.634521 65.644881
+L 144.303777 65.644881
+Q 148.299057 65.644881 148.299057 61.824016
+L 148.299057 40.045086
+Q 148.299057 36.224222 144.303777 36.224222
+L 33.634521 36.224222
+Q 29.639241 36.224222 29.639241 40.045086
+L 29.639241 61.824016
+Q 29.639241 65.644881 33.634521 65.644881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #ebf2f7; stroke: #1b4965; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 159.485841 65.644881
+L 270.155097 65.644881
+Q 274.150377 65.644881 274.150377 61.824016
+L 274.150377 40.045086
+Q 274.150377 36.224222 270.155097 36.224222
+L 159.485841 36.224222
+Q 155.490561 36.224222 155.490561 40.045086
+L 155.490561 61.824016
+Q 155.490561 65.644881 159.485841 65.644881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #f3ecf6; stroke: #882255; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 285.337161 65.644881
+L 396.006417 65.644881
+Q 400.001697 65.644881 400.001697 61.824016
+L 400.001697 40.045086
+Q 400.001697 36.224222 396.006417 36.224222
+L 285.337161 36.224222
+Q 281.341881 36.224222 281.341881 40.045086
+L 281.341881 61.824016
+Q 281.341881 65.644881 285.337161 65.644881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #ebf2f7; stroke: #1b4965; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 33.634521 136.330881
+L 116.336817 136.330881
+Q 120.332097 136.330881 120.332097 132.510016
+L 120.332097 100.032665
+Q 120.332097 96.2118 116.336817 96.2118
+L 33.634521 96.2118
+Q 29.639241 96.2118 29.639241 100.032665
+L 29.639241 132.510016
+Q 29.639241 136.330881 33.634521 136.330881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #ebf2f7; stroke: #1b4965; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 133.516521 136.330881
+L 260.166897 136.330881
+Q 264.162177 136.330881 264.162177 132.510016
+L 264.162177 100.032665
+Q 264.162177 96.2118 260.166897 96.2118
+L 133.516521 96.2118
+Q 129.521241 96.2118 129.521241 100.032665
+L 129.521241 132.510016
+Q 129.521241 136.330881 133.516521 136.330881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #eaf4fc; stroke: #0072b2; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 277.346601 136.330881
+L 396.006417 136.330881
+Q 400.001697 136.330881 400.001697 132.510016
+L 400.001697 100.032665
+Q 400.001697 96.2118 396.006417 96.2118
+L 277.346601 96.2118
+Q 273.351321 96.2118 273.351321 100.032665
+L 273.351321 132.510016
+Q 273.351321 136.330881 277.346601 136.330881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #f8fafc; stroke-dasharray: 4.255,1.84; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 32.835465 207.016881
+L 76.384017 207.016881
+Q 80.379297 207.016881 80.379297 203.196016
+L 80.379297 171.482838
+Q 80.379297 167.661973 76.384017 167.661973
+L 32.835465 167.661973
+Q 28.840185 167.661973 28.840185 171.482838
+L 28.840185 203.196016
+Q 28.840185 207.016881 32.835465 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 86.372217 207.016881
+L 129.920769 207.016881
+Q 133.916049 207.016881 133.916049 203.196016
+L 133.916049 171.482838
+Q 133.916049 167.661973 129.920769 167.661973
+L 86.372217 167.661973
+Q 82.376937 167.661973 82.376937 171.482838
+L 82.376937 203.196016
+Q 82.376937 207.016881 86.372217 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 139.908969 207.016881
+L 183.457521 207.016881
+Q 187.452801 207.016881 187.452801 203.196016
+L 187.452801 171.482838
+Q 187.452801 167.661973 183.457521 167.661973
+L 139.908969 167.661973
+Q 135.913689 167.661973 135.913689 171.482838
+L 135.913689 203.196016
+Q 135.913689 207.016881 139.908969 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 193.445721 207.016881
+L 236.994273 207.016881
+Q 240.989553 207.016881 240.989553 203.196016
+L 240.989553 171.482838
+Q 240.989553 167.661973 236.994273 167.661973
+L 193.445721 167.661973
+Q 189.450441 167.661973 189.450441 171.482838
+L 189.450441 203.196016
+Q 189.450441 207.016881 193.445721 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 246.982473 207.016881
+L 290.531025 207.016881
+Q 294.526305 207.016881 294.526305 203.196016
+L 294.526305 171.482838
+Q 294.526305 167.661973 290.531025 167.661973
+L 246.982473 167.661973
+Q 242.987193 167.661973 242.987193 171.482838
+L 242.987193 203.196016
+Q 242.987193 207.016881 246.982473 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 300.519225 207.016881
+L 344.067777 207.016881
+Q 348.063057 207.016881 348.063057 203.196016
+L 348.063057 171.482838
+Q 348.063057 167.661973 344.067777 167.661973
+L 300.519225 167.661973
+Q 296.523945 167.661973 296.523945 171.482838
+L 296.523945 203.196016
+Q 296.523945 207.016881 300.519225 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #f2f4f7; stroke: #475569; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 354.055977 207.016881
+L 397.604529 207.016881
+Q 401.599809 207.016881 401.599809 203.196016
+L 401.599809 171.482838
+Q 401.599809 167.661973 397.604529 167.661973
+L 354.055977 167.661973
+Q 350.060697 167.661973 350.060697 171.482838
+L 350.060697 203.196016
+Q 350.060697 207.016881 354.055977 207.016881
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 33.634521 264.711941
+L 144.303777 264.711941
+Q 148.299057 264.711941 148.299057 260.891076
+L 148.299057 240.640492
+Q 148.299057 236.819627 144.303777 236.819627
+L 33.634521 236.819627
+Q 29.639241 236.819627 29.639241 240.640492
+L 29.639241 260.891076
+Q 29.639241 264.711941 33.634521 264.711941
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #fff6e5; stroke: #d55e00; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 161.483481 264.711941
+L 272.152737 264.711941
+Q 276.148017 264.711941 276.148017 260.891076
+L 276.148017 240.640492
+Q 276.148017 236.819627 272.152737 236.819627
+L 161.483481 236.819627
+Q 157.488201 236.819627 157.488201 240.640492
+L 157.488201 260.891076
+Q 157.488201 264.711941 161.483481 264.711941
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #f3ecf6; stroke: #882255; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 289.332441 264.711941
+L 396.006417 264.711941
+Q 400.001697 264.711941 400.001697 260.891076
+L 400.001697 240.640492
+Q 400.001697 236.819627 396.006417 236.819627
+L 289.332441 236.819627
+Q 285.337161 236.819627 285.337161 240.640492
+L 285.337161 260.891076
+Q 285.337161 264.711941 289.332441 264.711941
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #f2f4f7; stroke: #475569; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_6">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="88.969149" y="48.655114" transform="rotate(-0 88.969149 48.655114)">MainScreen &amp; Mode UI</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="88.969149" y="58.326131" transform="rotate(-0 88.969149 58.326131)">WCAG AAA Jetpack Compose (&gt;=48dp)</text>
+   </g>
+   <g id="text_8">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="214.820469" y="48.655114" transform="rotate(-0 214.820469 48.655114)">VoiceController (ASR)</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="214.820469" y="58.326131" transform="rotate(-0 214.820469 58.326131)">SpeechRecognizer + CommandRegistry</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="340.671789" y="48.655114" transform="rotate(-0 340.671789 48.655114)">TalkBack &amp; Haptic Policy</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="340.671789" y="58.326131" transform="rotate(-0 340.671789 58.326131)">LiveRegion + AssistiveHapticPolicy</text>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="74.985669" y="112.385016" transform="rotate(-0 74.985669 112.385016)">DefaultModeManager</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(43.096348 122.677265)">StateFlow&lt;VisionMode&gt;</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(41.831919 129.35588)">Single-Active-Mode Lock</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="196.841709" y="112.38714" transform="rotate(-0 196.841709 112.38714)">CameraManager &amp; Dispatcher</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(142.934873 122.677265)">CameraX Back Camera + FrameScheduler</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(158.766576 129.35588)">(5 FPS YOLO / ~1.7 Hz Path)</text>
+   </g>
+   <g id="text_16">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="336.676509" y="112.38714" transform="rotate(-0 336.676509 112.38714)">GPS, Compass &amp; UVC Diag.</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(289.938876 122.677265)">LocationEngine + OrientationEngine</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(292.152735 129.35588)">Diagnostic UVC Bridge (Deferred)</text>
+   </g>
+   <g id="text_18">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="54.609741" y="183.431255" transform="rotate(-0 54.609741 183.431255)">NAVIGATE</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(42.205444 193.722619)">YOLOv8n</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(40.916756 199.865295)">OD-3A..3D</text>
+   </g>
+   <g id="text_20">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="108.146493" y="183.429301" transform="rotate(-0 108.146493 183.429301)">PATH</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(93.974555 193.725564)">DeepLabV3</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(97.192196 199.86824)">ADE20K</text>
+   </g>
+   <g id="text_22">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="161.683245" y="183.429301" transform="rotate(-0 161.683245 183.429301)">READ</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(146.842948 193.719674)">PageDetect+</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(146.321854 199.86824)">ML Kit OCR</text>
+   </g>
+   <g id="text_24">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="215.219997" y="183.429301" transform="rotate(-0 215.219997 183.429301)">CURRENCY</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(202.923091 193.722619)">YOLO11n</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(200.559591 199.865295)">6 INR Notes</text>
+   </g>
+   <g id="text_26">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="268.756749" y="183.429301" transform="rotate(-0 268.756749 183.429301)">PEOPLE</text>
+   </g>
+   <g id="text_27">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(252.248499 193.722619)">ML Kit Face+</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(250.717389 199.871185)">MobileFaceNet</text>
+   </g>
+   <g id="text_28">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="322.293501" y="183.431255" transform="rotate(-0 322.293501 183.431255)">GPS NAV</text>
+   </g>
+   <g id="text_29">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(307.44822 193.722619)">Nominatim+</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(306.261032 199.871185)">OSRM Guide</text>
+   </g>
+   <g id="text_30">
+    <text style="font-weight: 700; font-size: 6.9px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="375.830253" y="183.429301" transform="rotate(-0 375.830253 183.429301)">SOS</text>
+   </g>
+   <g id="text_31">
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(358.992128 193.722619)">3s Countdown</text>
+    <text style="font-size: 5.8px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(357.432472 199.871185)">GPS+SMS/Call</text>
+   </g>
+   <g id="text_32">
+    <text style="font-weight: 700; font-size: 7.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="88.969149" y="248.646299" transform="rotate(-0 88.969149 248.646299)">Decision &amp; Arbitrator</text>
+   </g>
+   <g id="text_33">
+    <text style="font-size: 6px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="88.969149" y="257.749344" transform="rotate(-0 88.969149 257.749344)">Priority Queue + 2.5s Cooldown + Track TTL</text>
+   </g>
+   <g id="text_34">
+    <text style="font-weight: 700; font-size: 7.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="216.818109" y="248.64426" transform="rotate(-0 216.818109 248.64426)">DefaultSpeechController</text>
+   </g>
+   <g id="text_35">
+    <text style="font-size: 6px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="216.818109" y="257.749344" transform="rotate(-0 216.818109 257.749344)">Session Fencing + Watchdog + Mic Suspend</text>
+   </g>
+   <g id="text_36">
+    <text style="font-weight: 700; font-size: 7.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="342.669429" y="248.646299" transform="rotate(-0 342.669429 248.646299)">Audio &amp; Biometric Store</text>
+   </g>
+   <g id="text_37">
+    <text style="font-size: 6px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #334155" x="342.669429" y="257.749344" transform="rotate(-0 342.669429 257.749344)">Android TTS -&gt; Earbud | Local Prefs</text>
+   </g>
+   <g id="patch_22">
+    <path d="M 74.985669 66.308075
+Q 74.985669 80.927519 74.985669 94.553212
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 77.785669 90.053212
+L 74.985669 94.553212
+L 72.185669 90.053212
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_23">
+    <path d="M 212.847725 64.651208
+Q 153.280585 75.124556 97.755642 96.471687
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 102.960704 97.470353
+L 97.755642 96.471687
+L 100.951127 92.243346
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 120.932364 116.271341
+Q 124.92384 116.271341 127.921567 116.271341
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 123.421567 113.471341
+L 127.921567 116.271341
+L 123.421567 119.071341
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_25">
+    <path d="M 192.855294 135.234919
+Q 122.941202 143.835202 57.817229 167.955775
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 63.009587 169.018516
+L 57.817229 167.955775
+L 61.064586 163.767138
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_26">
+    <path d="M 192.982108 135.727283
+Q 151.695572 151.996219 111.333595 167.900834
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 116.546792 168.85612
+L 111.333595 167.900834
+L 114.493759 163.646029
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_27">
+    <path d="M 193.458352 136.43193
+Q 178.464755 151.995042 164.160628 166.842495
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 169.299211 165.544432
+L 164.160628 166.842495
+L 165.266311 161.659111
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_28">
+    <path d="M 195.886392 136.699675
+Q 205.231447 151.995854 214.058416 166.44402
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 214.101739 161.144197
+L 214.058416 166.44402
+L 209.322998 164.063724
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_29">
+    <path d="M 196.662867 135.825871
+Q 232.000307 151.996489 266.434115 167.753599
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 263.507299 163.33503
+L 266.434115 167.753599
+L 261.177094 168.427196
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_30">
+    <path d="M 335.916908 136.840812
+Q 329.685123 151.995566 323.831271 166.231243
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 328.132275 163.13425
+L 323.831271 166.231243
+L 322.953067 161.004508
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_31">
+    <path d="M 338.195003 136.299095
+Q 356.454436 151.997537 373.960326 167.048125
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 372.373459 161.991263
+L 373.960326 167.048125
+L 368.722664 166.237637
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_32">
+    <path d="M 86.971509 207.681661
+Q 86.971509 221.920442 86.971509 235.165472
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 89.771509 230.665472
+L 86.971509 235.165472
+L 84.171509 230.665472
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_33">
+    <path d="M 214.820469 207.681661
+Q 214.820469 221.920442 214.820469 235.165472
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 217.620469 230.665472
+L 214.820469 235.165472
+L 212.020469 230.665472
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_34">
+    <path d="M 148.899324 250.765784
+Q 152.8908 250.765784 155.888527 250.765784
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 151.388527 247.965784
+L 155.888527 250.765784
+L 151.388527 253.565784
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_35">
+    <path d="M 276.748284 250.765784
+Q 280.73976 250.765784 283.737487 250.765784
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 279.237487 247.965784
+L 283.737487 250.765784
+L 279.237487 253.565784
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_36">
+    <path d="M 374.345773 206.354533
+Q 313.083493 228.199915 249.747286 237.714576
+" clip-path="url(#pe2211f8ab0)" style="fill: none; stroke: #cc2936; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 254.613314 239.814996
+L 249.747286 237.714576
+L 253.781391 234.277135
+z
+" clip-path="url(#pe2211f8ab0)" style="fill: #cc2936; stroke: #cc2936; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="text_38">
+    <g id="patch_37">
+     <path d="M 155.864029 82.005341
+L 185.880748 82.005341
+Q 186.810748 82.005341 186.810748 81.075341
+L 186.810748 75.43213
+Q 186.810748 74.50213 185.880748 74.50213
+L 155.864029 74.50213
+Q 154.934029 74.50213 154.934029 75.43213
+L 154.934029 81.075341
+Q 154.934029 82.005341 155.864029 82.005341
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="170.872389" y="79.737255" transform="rotate(-0 170.872389 79.737255)">Voice Intent</text>
+   </g>
+   <g id="text_39">
+    <g id="patch_38">
+     <path d="M 300.828489 222.227933
+L 362.136801 222.227933
+Q 363.066801 222.227933 363.066801 221.297933
+L 363.066801 215.661019
+Q 363.066801 214.731019 362.136801 214.731019
+L 300.828489 214.731019
+Q 299.898489 214.731019 299.898489 215.661019
+L 299.898489 221.297933
+Q 299.898489 222.227933 300.828489 222.227933
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="331.482645" y="219.959847" transform="rotate(-0 331.482645 219.959847)">IMMEDIATE_SAFETY</text>
+   </g>
+   <g id="legend_1">
+    <g id="patch_39">
+     <path d="M 5.62 283.814
+L 424.020938 283.814
+Q 425.320938 283.814 425.320938 282.514
+L 425.320938 273.961168
+Q 425.320938 272.661168 424.020938 272.661168
+L 5.62 272.661168
+Q 4.32 272.661168 4.32 273.961168
+L 4.32 282.514
+Q 4.32 283.814 5.62 283.814
+z
+" style="fill: #ffffff; opacity: 0.8; stroke: #cbd5e1; stroke-linejoin: miter"/>
+    </g>
+    <g id="patch_40">
+     <path d="M 6.92 279.811168
+L 19.92 279.811168
+L 19.92 275.261168
+L 6.92 275.261168
+z
+" style="fill: #ebf2f7; stroke: #1b4965; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_40">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="25.12" y="279.811168" transform="rotate(-0 25.12 279.811168)">UI / Orchestration</text>
+    </g>
+    <g id="patch_41">
+     <path d="M 85.410547 279.811168
+L 98.410547 279.811168
+L 98.410547 275.261168
+L 85.410547 275.261168
+z
+" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_41">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="103.610547" y="279.811168" transform="rotate(-0 103.610547 279.811168)">On-Device AI Pipeline</text>
+    </g>
+    <g id="patch_42">
+     <path d="M 176.177969 279.811168
+L 189.177969 279.811168
+L 189.177969 275.261168
+L 176.177969 275.261168
+z
+" style="fill: #f3ecf6; stroke: #882255; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_42">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="194.377969" y="279.811168" transform="rotate(-0 194.377969 279.811168)">Arbitration / Speech</text>
+    </g>
+    <g id="patch_43">
+     <path d="M 260.085859 279.811168
+L 273.085859 279.811168
+L 273.085859 275.261168
+L 260.085859 275.261168
+z
+" style="fill: #f8fafc; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_43">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="278.285859" y="279.811168" transform="rotate(-0 278.285859 279.811168)">Deferred / Optional HW</text>
+    </g>
+    <g id="patch_44">
+     <path d="M 354.636484 279.811168
+L 367.636484 279.811168
+L 367.636484 275.261168
+L 354.636484 275.261168
+z
+" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_44">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="372.836484" y="279.811168" transform="rotate(-0 372.836484 279.811168)">Emergency Bypass</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pe2211f8ab0">
+   <rect x="15.056469" y="4.32" width="399.528" height="282.744"/>
+  </clipPath>
+ </defs>
+</svg>

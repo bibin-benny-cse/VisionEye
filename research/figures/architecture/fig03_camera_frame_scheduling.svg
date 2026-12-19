@@ -1,0 +1,482 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="411.434288pt" height="208.224pt" viewBox="0 0 411.434288 208.224" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-19T18:27:47.437437</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 208.224
+L 411.434288 208.224
+L 411.434288 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #111827" x="207.350288" y="16.51645" transform="rotate(-0 207.350288 16.51645)">CameraX Frame Acquisition, Scheduling &amp; Zero-Leaks Resource Lifecycle</text>
+   </g>
+   <g id="patch_2">
+    <path d="M 22.16906 78.588277
+L 88.890236 78.588277
+Q 92.885516 78.588277 92.885516 74.750123
+L 92.885516 45.196338
+Q 92.885516 41.358185 88.890236 41.358185
+L 22.16906 41.358185
+Q 18.17378 41.358185 18.17378 45.196338
+L 18.17378 74.750123
+Q 18.17378 78.588277 22.16906 78.588277
+z
+" clip-path="url(#p914db87179)" style="fill: #eaf4fc; stroke: #0072b2; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 110.06522 78.588277
+L 188.772236 78.588277
+Q 192.767516 78.588277 192.767516 74.750123
+L 192.767516 45.196338
+Q 192.767516 41.358185 188.772236 41.358185
+L 110.06522 41.358185
+Q 106.06994 41.358185 106.06994 45.196338
+L 106.06994 74.750123
+Q 106.06994 78.588277 110.06522 78.588277
+z
+" clip-path="url(#p914db87179)" style="fill: #ebf2f7; stroke: #1b4965; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 209.94722 78.588277
+L 284.658956 78.588277
+Q 288.654236 78.588277 288.654236 74.750123
+L 288.654236 45.196338
+Q 288.654236 41.358185 284.658956 41.358185
+L 209.94722 41.358185
+Q 205.95194 41.358185 205.95194 45.196338
+L 205.95194 74.750123
+Q 205.95194 78.588277 209.94722 78.588277
+z
+" clip-path="url(#p914db87179)" style="fill: #fff6e5; stroke: #d55e00; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 305.83394 78.588277
+L 392.531516 78.588277
+Q 396.526796 78.588277 396.526796 74.750123
+L 396.526796 45.196338
+Q 396.526796 41.358185 392.531516 41.358185
+L 305.83394 41.358185
+Q 301.83866 41.358185 301.83866 45.196338
+L 301.83866 74.750123
+Q 301.83866 78.588277 305.83394 78.588277
+z
+" clip-path="url(#p914db87179)" style="fill: #e6f5f0; stroke: #009e73; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 110.06522 143.836892
+L 188.772236 143.836892
+Q 192.767516 143.836892 192.767516 139.998738
+L 192.767516 114.283108
+Q 192.767516 110.444954 188.772236 110.444954
+L 110.06522 110.444954
+Q 106.06994 110.444954 106.06994 114.283108
+L 106.06994 139.998738
+Q 106.06994 143.836892 110.06522 143.836892
+z
+" clip-path="url(#p914db87179)" style="fill: #eaf4fc; stroke: #0072b2; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 209.94722 143.836892
+L 284.658956 143.836892
+Q 288.654236 143.836892 288.654236 139.998738
+L 288.654236 114.283108
+Q 288.654236 110.444954 284.658956 110.444954
+L 209.94722 110.444954
+Q 205.95194 110.444954 205.95194 114.283108
+L 205.95194 139.998738
+Q 205.95194 143.836892 209.94722 143.836892
+z
+" clip-path="url(#p914db87179)" style="fill: #f8fafc; stroke-dasharray: 4.255,1.84; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 305.83394 143.836892
+L 392.531516 143.836892
+Q 396.526796 143.836892 396.526796 139.998738
+L 396.526796 114.283108
+Q 396.526796 110.444954 392.531516 110.444954
+L 305.83394 110.444954
+Q 301.83866 110.444954 301.83866 114.283108
+L 301.83866 139.998738
+Q 301.83866 143.836892 305.83394 143.836892
+z
+" clip-path="url(#p914db87179)" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 22.16906 143.836892
+L 88.890236 143.836892
+Q 92.885516 143.836892 92.885516 139.998738
+L 92.885516 114.283108
+Q 92.885516 110.444954 88.890236 110.444954
+L 22.16906 110.444954
+Q 18.17378 110.444954 18.17378 114.283108
+L 18.17378 139.998738
+Q 18.17378 143.836892 22.16906 143.836892
+z
+" clip-path="url(#p914db87179)" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 6.4px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #b91c1c" x="247.303088" y="104.877244" transform="rotate(-0 247.303088 104.877244)">Rejected frames close immediately (no backlog)</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="55.529648" y="56.524194" transform="rotate(-0 55.529648 56.524194)">CameraX Provider</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(4.32 65.740915)">Back Camera (LENS_FACING_BACK)</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(17.681414 72.41953)">Preview + Analysis + Capture</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="149.418728" y="56.524194" transform="rotate(-0 149.418728 56.524194)">FrameAnalysisDispatcher</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(121.339432 65.740915)">Measures receivedFps</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(112.587846 72.41953)">Holds Active Mode Analyzer</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="247.303088" y="56.52207" transform="rotate(-0 247.303088 56.52207)">FrameScheduler</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(207.875424 65.740915)">minIntervalMs (200ms YOLO)</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(212.569417 72.41953)">AtomicBoolean Drop-Busy</text>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="349.182728" y="56.524194" transform="rotate(-0 349.182728 56.524194)">Active Mode Execution</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(316.003385 65.740915)">Yolo / Path (VisionFrame)</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(307.105127 72.41953)">Read / Currency / People (Proxy)</text>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="149.418728" y="124.265485" transform="rotate(-0 149.418728 124.265485)">CameraXFrameAdapter</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(121.671166 132.064213)">Non-copy Plane View</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(113.953174 138.742829)">Rotation + Timestamp Meta</text>
+   </g>
+   <g id="text_13">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="247.303088" y="124.267609" transform="rotate(-0 247.303088 124.267609)">Diagnostic UVC Bridge</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(217.730003 132.064213)">Debug Feasibility Only</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(214.942252 138.742829)">(Deferred for Production)</text>
+   </g>
+   <g id="text_15">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="349.182728" y="124.269367" transform="rotate(-0 349.182728 124.269367)">finally { release/close }</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(324.6334 132.064213)">ImageProxy.close()</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(307.977775 138.742829)">scheduler.onAnalysisComplete()</text>
+   </g>
+   <g id="text_17">
+    <text style="font-weight: 700; font-size: 7.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #0f172a" x="55.529648" y="124.265485" transform="rotate(-0 55.529648 124.265485)">CameraState Observer</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(23.427703 132.064213)">Error / Unexpected Close</text>
+    <text style="font-size: 6.3px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; fill: #334155" transform="translate(22.524539 138.742829)">-&gt; Clears Stale Detections</text>
+   </g>
+   <g id="patch_10">
+    <path d="M 93.48871 59.973231
+Q 99.480202 59.973231 104.477943 59.973231
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 99.977943 57.173231
+L 104.477943 59.973231
+L 99.977943 62.773231
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 193.37071 59.973231
+Q 199.362202 59.973231 204.359943 59.973231
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 199.859943 57.173231
+L 204.359943 59.973231
+L 199.859943 62.773231
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 289.25743 59.973231
+Q 295.248922 59.973231 300.246663 59.973231
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 295.746663 57.173231
+L 300.246663 59.973231
+L 295.746663 62.773231
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 247.303088 79.247163
+Q 247.303088 87.800336 247.303088 95.359759
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 250.103088 90.859759
+L 247.303088 95.359759
+L 244.503088 90.859759
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 149.418728 79.247866
+Q 149.418728 94.519073 149.418728 108.79653
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 152.218728 104.29653
+L 149.418728 108.79653
+L 146.618728 104.29653
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 192.960457 125.927502
+Q 241.503569 89.188398 300.296888 77.806733
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 295.346745 75.913035
+L 300.296888 77.806733
+L 296.411077 81.410962
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 349.182728 79.247866
+Q 349.182728 94.519073 349.182728 108.79653
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 351.982728 104.29653
+L 349.182728 108.79653
+L 346.382728 104.29653
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 55.529648 79.247866
+Q 55.529648 94.519073 55.529648 108.79653
+" clip-path="url(#p914db87179)" style="fill: none; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 58.329648 104.29653
+L 55.529648 108.79653
+L 52.729648 104.29653
+z
+" clip-path="url(#p914db87179)" style="fill: #334155; stroke: #334155; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 285.82159 125.743672
+Q 245.98447 87.242234 194.221647 70.483776
+" clip-path="url(#p914db87179)" style="fill: none; stroke-dasharray: 3.885,1.68; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.05; stroke-linecap: round"/>
+    <path d="M 197.640424 74.533709
+L 194.221647 70.483776
+L 199.365305 69.205972
+z
+" clip-path="url(#p914db87179)" style="fill: #64748b; stroke-dasharray: 3.885,1.68; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.05; stroke-linecap: round"/>
+   </g>
+   <g id="text_19">
+    <g id="patch_19">
+     <path d="M 80.361385 60.267349
+L 118.594072 60.267349
+Q 119.524072 60.267349 119.524072 59.337349
+L 119.524072 53.700435
+Q 119.524072 52.770435 118.594072 52.770435
+L 80.361385 52.770435
+Q 79.431385 52.770435 79.431385 53.700435
+L 79.431385 59.337349
+Q 79.431385 60.267349 80.361385 60.267349
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="99.477728" y="57.999263" transform="rotate(-0 99.477728 57.999263)">YUV_420_888</text>
+   </g>
+   <g id="text_20">
+    <g id="patch_20">
+     <path d="M 179.556057 60.270498
+L 219.1634 60.270498
+Q 220.0934 60.270498 220.0934 59.340498
+L 220.0934 53.697287
+Q 220.0934 52.767287 219.1634 52.767287
+L 179.556057 52.767287
+Q 178.626057 52.767287 178.626057 53.697287
+L 178.626057 59.340498
+Q 178.626057 60.270498 179.556057 60.270498
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="199.359728" y="58.002412" transform="rotate(-0 199.359728 58.002412)">shouldProcess()</text>
+   </g>
+   <g id="text_21">
+    <g id="patch_21">
+     <path d="M 283.536683 60.270498
+L 306.956214 60.270498
+Q 307.886214 60.270498 307.886214 59.340498
+L 307.886214 53.697287
+Q 307.886214 52.767287 306.956214 52.767287
+L 283.536683 52.767287
+Q 282.606683 52.767287 282.606683 53.697287
+L 282.606683 59.340498
+Q 282.606683 60.270498 283.536683 60.270498
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="295.246448" y="58.002412" transform="rotate(-0 295.246448 58.002412)">Admitted</text>
+   </g>
+   <g id="text_22">
+    <g id="patch_22">
+     <path d="M 141.451728 94.810734
+L 157.385728 94.810734
+Q 158.315728 94.810734 158.315728 93.880734
+L 158.315728 88.24382
+Q 158.315728 87.31382 157.385728 87.31382
+L 141.451728 87.31382
+Q 140.521728 87.31382 140.521728 88.24382
+L 140.521728 93.880734
+Q 140.521728 94.810734 141.451728 94.810734
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="149.418728" y="92.542648" transform="rotate(-0 149.418728 92.542648)">Wraps</text>
+   </g>
+   <g id="text_23">
+    <g id="patch_23">
+     <path d="M 215.32064 98.268221
+L 247.323297 98.268221
+Q 248.253297 98.268221 248.253297 97.338221
+L 248.253297 91.69501
+Q 248.253297 90.76501 247.323297 90.76501
+L 215.32064 90.76501
+Q 214.39064 90.76501 214.39064 91.69501
+L 214.39064 97.338221
+Q 214.39064 98.268221 215.32064 98.268221
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="231.321968" y="96.000135" transform="rotate(-0 231.321968 96.000135)">VisionFrame</text>
+   </g>
+   <g id="text_24">
+    <g id="patch_24">
+     <path d="M 339.71126 94.813882
+L 358.654197 94.813882
+Q 359.584197 94.813882 359.584197 93.883882
+L 359.584197 88.240671
+Q 359.584197 87.310671 358.654197 87.310671
+L 339.71126 87.310671
+Q 338.78126 87.310671 338.78126 88.240671
+L 338.78126 93.883882
+Q 338.78126 94.813882 339.71126 94.813882
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="349.182728" y="92.545796" transform="rotate(-0 349.182728 92.545796)">Always</text>
+   </g>
+   <g id="text_25">
+    <g id="patch_25">
+     <path d="M 35.904227 94.813882
+L 75.15507 94.813882
+Q 76.08507 94.813882 76.08507 93.883882
+L 76.08507 88.240671
+Q 76.08507 87.310671 75.15507 87.310671
+L 35.904227 87.310671
+Q 34.974227 87.310671 34.974227 88.240671
+L 34.974227 93.883882
+Q 34.974227 94.813882 35.904227 94.813882
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="55.529648" y="92.545796" transform="rotate(-0 55.529648 92.545796)">AttachObserver</text>
+   </g>
+   <g id="text_26">
+    <g id="patch_26">
+     <path d="M 224.761419 98.652036
+L 253.863638 98.652036
+Q 254.793638 98.652036 254.793638 97.722036
+L 254.793638 92.078825
+Q 254.793638 91.148825 253.863638 91.148825
+L 224.761419 91.148825
+Q 223.831419 91.148825 223.831419 92.078825
+L 223.831419 97.722036
+Q 223.831419 98.652036 224.761419 98.652036
+z
+" style="fill: #ffffff; opacity: 0.85"/>
+    </g>
+    <text style="font-size: 6.2px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: middle; fill: #1e293b" x="239.312528" y="96.38395" transform="rotate(-0 239.312528 96.38395)">Debug only</text>
+   </g>
+   <g id="legend_1">
+    <g id="patch_27">
+     <path d="M 14.687242 200.654
+L 400.013335 200.654
+Q 401.313335 200.654 401.313335 199.354
+L 401.313335 190.801168
+Q 401.313335 189.501168 400.013335 189.501168
+L 14.687242 189.501168
+Q 13.387242 189.501168 13.387242 190.801168
+L 13.387242 199.354
+Q 13.387242 200.654 14.687242 200.654
+z
+" style="fill: #ffffff; opacity: 0.8; stroke: #cbd5e1; stroke-linejoin: miter"/>
+    </g>
+    <g id="patch_28">
+     <path d="M 15.987242 196.651168
+L 28.987242 196.651168
+L 28.987242 192.101168
+L 15.987242 192.101168
+z
+" style="fill: #eaf4fc; stroke: #0072b2; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_27">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="34.187242" y="196.651168" transform="rotate(-0 34.187242 196.651168)">CameraX Production Path</text>
+    </g>
+    <g id="patch_29">
+     <path d="M 115.425054 196.651168
+L 128.425054 196.651168
+L 128.425054 192.101168
+L 115.425054 192.101168
+z
+" style="fill: #fff6e5; stroke: #d55e00; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_28">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="133.625054" y="196.651168" transform="rotate(-0 133.625054 196.651168)">Throttling Gate</text>
+    </g>
+    <g id="patch_30">
+     <path d="M 186.878335 196.651168
+L 199.878335 196.651168
+L 199.878335 192.101168
+L 186.878335 192.101168
+z
+" style="fill: #fdecec; stroke: #cc2936; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_29">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="205.078335" y="196.651168" transform="rotate(-0 205.078335 196.651168)">Guaranteed Resource Release / Error</text>
+    </g>
+    <g id="patch_31">
+     <path d="M 314.452007 196.651168
+L 327.452007 196.651168
+L 327.452007 192.101168
+L 314.452007 192.101168
+z
+" style="fill: #f8fafc; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #64748b; stroke-width: 1.1; stroke-linejoin: miter"/>
+    </g>
+    <g id="text_30">
+     <text style="font-size: 6.5px; font-family: 'Times New Roman', 'DejaVu Serif', 'Liberation Serif', serif; text-anchor: start" x="332.652007" y="196.651168" transform="rotate(-0 332.652007 196.651168)">Deferred Diagnostic Path</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p914db87179">
+   <rect x="7.586288" y="4.32" width="399.528" height="199.584"/>
+  </clipPath>
+ </defs>
+</svg>
